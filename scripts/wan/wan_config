@@ -7,9 +7,9 @@
 fnc_wan_config_guardar_dhcp() {
 	#echo fnc_wan_config_guardar_dhcp
 
-	MSG="Error: opcio desconeguda falta nom de la interfaç"
+	MSG="Error: opción desconocida, falta el nombre de la interfaz"
 
-	# Comprovem que hi hagi almenys un argument
+	# Comprobamos que haya al menos un argumento
 	if [ $# -lt 1 ]; then
 		echo "$MSG"
 		exit 1
@@ -26,9 +26,9 @@ fnc_wan_config_guardar_dhcp() {
 fnc_wan_config_guardar_manual() {
 	#echo fnc_wan_config_guardar_manual
 	
-	MSG="Error: opcio desconeguda falta int ip/masc p.e dns"
+	MSG="Error: opción desconocida, falta int ip/másc p.e dns"
 
-	# Comprovem que hi hagi almenys un argument
+	# Comprobamos que haya al menos un argumento
 	if [ $# -lt 4 ]; then
 		echo "$MSG"
 		exit 1
@@ -40,15 +40,15 @@ fnc_wan_config_guardar_manual() {
 	WAN_DNS=$4
 
 	if ! fnc_valida_ip_cidr "$WAN_IP_MASC"; then
-		echo "Error: IP/màscara no vàlida. Format: 192.168.1.10/24"
+		echo "Error: IP/máscara no válida. Formato: 192.168.1.10/24"
 		exit 1
 	fi
 	if ! fnc_valida_ip "$WAN_PE"; then
-		echo "Error: porta d'enllaç no vàlida. Format: 192.168.1.1"
+		echo "Error: puerta de enlace no válida. Formato: 192.168.1.1"
 		exit 1
 	fi
 	if ! fnc_valida_ip "$WAN_DNS"; then
-		echo "Error: DNS no vàlid. Format: 8.8.8.8"
+		echo "Error: DNS no válido. Formato: 8.8.8.8"
 		exit 1
 	fi
 
@@ -74,6 +74,6 @@ fnc_wan_config_mostrar_parametres() {
 fnc_wan_config_mostrar_interfaces() {
 	#echo fnc_wan_config_mostrar_interfaces
 
-	# Només ports físics cablejats (sense lo, Wi-Fi, bridges ni VLANs)
+	# Solo puertos físicos cableados (sin lo, Wi-Fi, bridges ni VLANs)
 	fnc_interfaces_fisiques
 }

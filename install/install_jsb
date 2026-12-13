@@ -1,65 +1,65 @@
 #!/bin/bash
 
-# Instal·lador de JSBach per a Ubuntu 24.04
-# Ús: sudo ./install_jsb [-f|-a|-w|-u|-s|-t]   (sense opcions: tot)
-#     sudo ./install_jsb -d [-y]                desinstal·la JSBach (uninstall_jsb)
+# Instalador de JSBach para Ubuntu 24.04
+# Uso: sudo ./install_jsb [-f|-a|-w|-u|-s|-t]   (sin opciones: todo)
+#      sudo ./install_jsb -d [-y]                desinstala JSBach (uninstall_jsb)
 
-# Treballem sempre des del directori de l'instal·lador
+# Trabajamos siempre desde el directorio del instalador
 cd "$(dirname "$(readlink -f "$0")")" || exit 1
 
 source install_variables.conf
 
 ######################################################################
-###  Funcions
+###  Funciones
 ######################################################################
 
 fnc_copia_fitxers() {
 
-	echo "📁 Copiant fitxers a $DESTI_FINAL..."
+	echo "📁 Copiando ficheros a $DESTI_FINAL..."
 
 	local origen_abs desti_abs tmp f
 	origen_abs=$(readlink -f "$ORIGEN")
 	desti_abs=$(readlink -f "$DESTI_FINAL" 2>/dev/null)
 
 	if [ "$origen_abs" = "$desti_abs" ]; then
-		echo "ℹ️ L'instal·lador ja s'executa des de $DESTI_FINAL: no cal copiar"
+		echo "ℹ️ El instalador ya se ejecuta desde $DESTI_FINAL: no hace falta copiar"
 	else
-		# Es conserven les dades d'una instal·lació anterior
+		# Se conservan los datos de una instalación anterior
 		tmp=$(mktemp -d)
 		for f in $FITXERS_CONSERVAR; do
 			[ -f "$DESTI_FINAL/$f" ] && install -D -m 600 "$DESTI_FINAL/$f" "$tmp/$f"
 		done
 
-		# Es copia tot menys el .git i la base de dades del repositori: una
-		# instal·lació nova comença neta (VLANs Admin i DMZ per defecte)
+		# Se copia todo menos el .git y la base de datos del repositorio: una
+		# instalación nueva empieza limpia (VLANs Admin y DMZ por defecto)
 		mkdir -p "$DESTI_FINAL"
 		tar -C "$origen_abs" --exclude=./.git --exclude=./scripts/bd/jsbach.db -cf - . | tar -C "$DESTI_FINAL" -xf -
 
 		for f in $FITXERS_CONSERVAR; do
 			if [ -f "$tmp/$f" ]; then
 				cp -a "$tmp/$f" "$DESTI_FINAL/$f"
-				echo "   conservat: $f"
+				echo "   conservado: $f"
 			fi
 		done
 		rm -rf "$tmp"
 	fi
 
-	# Salts de línia de Windows (CRLF) si s'ha editat des de Windows
+	# Saltos de línea de Windows (CRLF) si se ha editado desde Windows
 	find "$DESTI_FINAL" -type f -not -name '*.db' \
 		\( -path '*/scripts/*' -o -path '*/system/*' -o -path '*/install/*' -o -name '*.cgi' -o -name '*.css' -o -name '*.js' \) \
 		-exec sed -i 's/\r$//' {} +
 
-	# Propietari i permisos: tot de root; executables els scripts i els CGI
+	# Propietario y permisos: todo de root; ejecutables los scripts y los CGI
 	chown -R root:root "$DESTI_FINAL"/cgi-bin "$DESTI_FINAL"/scripts "$DESTI_FINAL"/system "$DESTI_FINAL"/install
 	find "$DESTI_FINAL" -type d -not -path "$DESTI_FINAL/auth*" -exec chmod 755 {} +
 	find "$DESTI_FINAL"/cgi-bin "$DESTI_FINAL"/scripts "$DESTI_FINAL"/system "$DESTI_FINAL"/install -type f -exec chmod 644 {} +
 	find "$DESTI_FINAL"/cgi-bin -type f -name '*.cgi' -exec chmod 755 {} +
 	find "$DESTI_FINAL"/scripts "$DESTI_FINAL"/system -type f -not -name '*.conf' -not -name '*.db' -exec chmod 755 {} +
 	chmod 755 "$DESTI_FINAL"/install/install_jsb
-	# La base de dades només la toca jsbach_srv (root)
+	# La base de datos solo la toca jsbach_srv (root)
 	[ -f "$DESTI_FINAL/scripts/bd/jsbach.db" ] && chmod 600 "$DESTI_FINAL/scripts/bd/jsbach.db"
 
-	# Base de dades nova si no n'hi havia (taules + VLANs Admin i DMZ)
+	# Base de datos nueva si no había ninguna (tablas + VLANs Admin y DMZ)
 	if [ ! -f "$DESTI_FINAL/scripts/bd/jsbach.db" ] && command -v sqlite3 >/dev/null; then
 		(
 			source "$DESTI_FINAL/scripts/utils/variables.conf"
@@ -67,31 +67,31 @@ fnc_copia_fitxers() {
 			fnc_lan_inici_bd
 		)
 		chmod 600 "$DESTI_FINAL/scripts/bd/jsbach.db"
-		echo "   base de dades nova: VLANs Admin (1) i DMZ (2)"
+		echo "   base de datos nueva: VLANs Admin (1) y DMZ (2)"
 	fi
 
-	echo "✅ Fitxers copiats"
+	echo "✅ Ficheros copiados"
 }
 
 ######################################################################
-###  Registre de canvis al sistema (per a uninstall_jsb)
+###  Registro de cambios en el sistema (para uninstall_jsb)
 ######################################################################
 
-# Afegeix "tipus valor" al registre si no hi és
+# Añade "tipo valor" al registro si no está
 fnc_registra() {
 	grep -qxF "$1 $2" "$REGISTRE" 2>/dev/null || echo "$1 $2" >> "$REGISTRE"
 }
 
-# Crea el registre. Si JSBach ja estava instal·lat d'abans sense registre,
-# no se sap què hi havia: s'hi posa el que Ubuntu no porta de sèrie
+# Crea el registro. Si JSBach ya estaba instalado de antes sin registro,
+# no se sabe qué había: se pone lo que Ubuntu no trae de serie
 fnc_registre_inicial() {
 	local p m
 	[ -f "$REGISTRE" ] && return 0
 	mkdir -p "$(dirname "$REGISTRE")"
-	echo "# Canvis de l'instal·lador de JSBach al sistema (els desfà uninstall_jsb)" > "$REGISTRE"
+	echo "# Cambios del instalador de JSBach en el sistema (los deshace uninstall_jsb)" > "$REGISTRE"
 	chmod 644 "$REGISTRE"
 	if [ -e "$APACHE_SITE" ] || [ -e "$SERVICE_DEST" ]; then
-		echo "# Instal·lació anterior sense registre: valors per defecte d'Ubuntu" >> "$REGISTRE"
+		echo "# Instalación anterior sin registro: valores por defecto de Ubuntu" >> "$REGISTRE"
 		for p in $PAQUETS_NO_UBUNTU; do fnc_registra paquet "$p"; done
 		for p in $DEPENDENCIES_NO_UBUNTU; do fnc_registra dep "$p"; done
 		for m in $MODULS_NO_UBUNTU; do fnc_registra modul "$m"; done
@@ -99,8 +99,8 @@ fnc_registre_inicial() {
 	fi
 }
 
-# Activa mòduls d'Apache. Si se n'activa algun de nou cal un restart (no
-# n'hi ha prou amb un reload: p. ex. el daemon de mod_cgid no arrenca)
+# Activa módulos de Apache. Si se activa alguno nuevo hace falta un restart (no
+# basta con un reload: p. ej. el daemon de mod_cgid no arranca)
 REINICIAR_APACHE=0
 fnc_activa_moduls() {
 	local abans
@@ -110,12 +110,12 @@ fnc_activa_moduls() {
 	[ "$abans" = "$(ls /etc/apache2/mods-enabled 2>/dev/null)" ] || REINICIAR_APACHE=1
 }
 
-# Apunta els mòduls d'Apache que encara no estan activats (abans d'activar-los)
+# Anota los módulos de Apache que aún no están activados (antes de activarlos)
 fnc_registra_moduls() {
 	local m
 	for m in "$@"; do
 		[ -e "/etc/apache2/mods-enabled/$m.load" ] && continue
-		# Amb mpm_event, "a2enmod cgi" activa cgid
+		# Con mpm_event, "a2enmod cgi" activa cgid
 		[ "$m" = cgi ] && [ -e /etc/apache2/mods-enabled/cgid.load ] && continue
 		fnc_registra modul "$m"
 		[ "$m" = cgi ] && fnc_registra modul cgid
@@ -130,40 +130,40 @@ fnc_instala_aplicacions() {
 	done
 
 	if [ -z "$falten" ]; then
-		echo "✅ Aplicacions ja instal·lades: $APPS"
+		echo "✅ Aplicaciones ya instaladas: $APPS"
 		return 0
 	fi
 
-	### Comprovar connexió a internet
-	echo "🔍 Comprovant connexió a internet..."
+	### Comprobar conexión a internet
+	echo "🔍 Comprobando conexión a internet..."
 	servidors_dns=$(resolvectl status 2>/dev/null | grep 'DNS Servers' | grep -oE '([0-9]{1,3}\.){3}[0-9]{1,3}')
 
 	connexio=0
 
 	for dns in $servidors_dns; do
-		echo "Provant $dns ..."
+		echo "Probando $dns ..."
 		if ping -c1 -W1 "$dns" >/dev/null 2>&1; then
 			connexio=1
 			break
 		fi
 	done
-	# Alternativa: resoldre el repositori d'Ubuntu
+	# Alternativa: resolver el repositorio de Ubuntu
 	[ "$connexio" -eq 0 ] && getent hosts archive.ubuntu.com >/dev/null 2>&1 && connexio=1
 
 	if [ "$connexio" -eq 0 ]; then
-		echo "❌ Error: No s'ha detectat connexió a internet. L'instal·lació d'aplicacions s'ha aturat."
+		echo "❌ Error: No se ha detectado conexión a internet. La instalación de aplicaciones se ha detenido."
 		exit 1
 	fi
-	echo "✅ Connexió a internet detectada"
+	echo "✅ Conexión a internet detectada"
 
-	### instal·lar aplicacions
-	echo "⚙️ Instal·lant:$falten"
+	### instalar aplicaciones
+	echo "⚙️ Instalando:$falten"
 	apt-get update
 	local abans nous
 	abans=$(fnc_paquets_instalats)
 	DEBIAN_FRONTEND=noninteractive apt-get install -y $falten || exit 1
-	# Es registra tot el que ha instal·lat apt: els paquets demanats i les
-	# dependències (el desinstal·lador només traurà això)
+	# Se registra todo lo que ha instalado apt: los paquetes pedidos y las
+	# dependencias (el desinstalador solo quitará esto)
 	nous=$(comm -13 <(echo "$abans") <(fnc_paquets_instalats))
 	for app in $falten; do fnc_registra paquet "$app"; done
 	for app in $nous; do
@@ -171,23 +171,23 @@ fnc_instala_aplicacions() {
 	done
 }
 
-# Paquets instal·lats (ordenats)
+# Paquetes instalados (ordenados)
 fnc_paquets_instalats() {
 	dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' 2>/dev/null | awk '$1=="ii" {print $2}' | sort -u
 }
 
-# Certificat TLS autofirmat per a l'HTTPS de la web ("forca" el regenera)
+# Certificado TLS autofirmado para el HTTPS de la web ("forca" lo regenera)
 fnc_configura_tls() {
 	local host san adreca
 	if [ -s "$TLS_CERT" ] && [ -s "$TLS_CLAU" ] && [ "$1" != "forca" ]; then
-		echo "✅ Certificat TLS existent: $TLS_CERT"
+		echo "✅ Certificado TLS existente: $TLS_CERT"
 		return 0
 	fi
-	echo "🔒 Generant el certificat TLS autofirmat..."
+	echo "🔒 Generando el certificado TLS autofirmado..."
 
 	host=$(hostname)
 	san="DNS:localhost,DNS:$host,IP:127.0.0.1,IP:::1,IP:10.0.1.1"
-	# També les adreces configurades i les que té ara el PC (per entrar per IP)
+	# También las direcciones configuradas y las que tiene ahora el PC (para entrar por IP)
 	for adreca in "${IPS_WEB[@]}" $(hostname -I 2>/dev/null); do
 		adreca=${adreca#[}
 		adreca=${adreca%]}
@@ -203,26 +203,26 @@ fnc_configura_tls() {
 		-addext "subjectAltName=$san" -addext "extendedKeyUsage=serverAuth" \
 		-addext "basicConstraints=critical,CA:FALSE" -addext "keyUsage=critical,digitalSignature" \
 		-keyout "$TLS_CLAU" -out "$TLS_CERT" 2>/dev/null; then
-		echo "❌ Error: no s'ha pogut generar el certificat TLS"
+		echo "❌ Error: no se ha podido generar el certificado TLS"
 		exit 1
 	fi
 	chown root:root "$TLS_CLAU" "$TLS_CERT"
 	chmod 600 "$TLS_CLAU"
 	chmod 644 "$TLS_CERT"
-	echo "   Vàlid per a: ${san//,/ }"
-	echo "   Empremta: $(openssl x509 -in "$TLS_CERT" -noout -fingerprint -sha256 | cut -d= -f2)"
+	echo "   Válido para: ${san//,/ }"
+	echo "   Huella: $(openssl x509 -in "$TLS_CERT" -noout -fingerprint -sha256 | cut -d= -f2)"
 }
 
 fnc_configura_apache() {
-	### Lloc web d'Apache: HTTPS (CGI + login amb sessió) i HTTP que redirigeix
-	echo "🌐 Configurant Apache..."
+	### Sitio web de Apache: HTTPS (CGI + login con sesión) y HTTP que redirige
+	echo "🌐 Configurando Apache..."
 
 	local adreca port ip_http="" ip_https="" sufix=""
 
 	fnc_configura_tls
 	fnc_activa_moduls $MODULS
 
-	# Clau de xifrat de la sessió del login
+	# Clave de cifrado de la sesión del login
 	if [ ! -s "$SESSIO_CLAU" ]; then
 		mkdir -p "$(dirname "$SESSIO_CLAU")"
 		openssl rand -base64 48 > "$SESSIO_CLAU"
@@ -230,7 +230,7 @@ fnc_configura_apache() {
 	chown root:root "$SESSIO_CLAU"
 	chmod 600 "$SESSIO_CLAU"
 
-	# Sense els llocs per defecte: per qualsevol adreça s'arriba a JSBach
+	# Sin los sitios por defecto: por cualquier dirección se llega a JSBach
 	[ -e /etc/apache2/sites-enabled/000-default.conf ] && fnc_registra lloc 000-default
 	[ -e /etc/apache2/sites-enabled/default-ssl.conf ] && fnc_registra lloc default-ssl
 	a2dissite -q 000-default default-ssl 2>/dev/null
@@ -251,7 +251,7 @@ fnc_configura_apache() {
 		-e "s#SESSIO_CLAU#$SESSIO_CLAU#" \
 		"$APACHE_PLANTILLA" > "$APACHE_SITE"
 
-	# Ports que no siguin els estàndard (80 i 443 de ports.conf): cal un Listen
+	# Puertos que no sean los estándar (80 y 443 de ports.conf): hace falta un Listen
 	for port in "$APACHE_PORT_HTTP" "$APACHE_PORT_HTTPS"; do
 		if ! grep -qsE "^\s*Listen\s+([0-9.]+:)?$port\s*$" /etc/apache2/ports.conf; then
 			for adreca in "${IPS_WEB[@]}"; do
@@ -263,12 +263,12 @@ fnc_configura_apache() {
 	a2ensite -q "$(basename "$APACHE_SITE" .conf)"
 
 	if ! apache2ctl configtest; then
-		echo "❌ Error: la configuració d'Apache no és vàlida"
+		echo "❌ Error: la configuración de Apache no es válida"
 		exit 1
 	fi
 	systemctl enable -q apache2
-	# Mòduls nous o Apache aturat: restart. Si no, reload: conserva els sockets
-	# (si el router és en marxa amb IPv6 desactivat, un restart deixaria Apache només en IPv4)
+	# Módulos nuevos o Apache detenido: restart. Si no, reload: conserva los sockets
+	# (si el router está en marcha con IPv6 desactivado, un restart dejaría Apache solo en IPv4)
 	if [ "$REINICIAR_APACHE" = 1 ] || ! systemctl is-active --quiet apache2; then
 		systemctl restart apache2
 		sleep 1
@@ -276,16 +276,16 @@ fnc_configura_apache() {
 		systemctl reload apache2
 		sleep 1
 	fi
-	# Un reload no obre ports nous (p. ex. el 443 en activar mod_ssl)
+	# Un reload no abre puertos nuevos (p. ej. el 443 al activar mod_ssl)
 	if ! ss -Hltn "sport = :$APACHE_PORT_HTTPS" | grep -q .; then
 		systemctl restart apache2
 		sleep 1
 	fi
 	if ! ss -Hltn "sport = :$APACHE_PORT_HTTPS" | grep -q .; then
-		echo "❌ Error: Apache no escolta al port $APACHE_PORT_HTTPS"
+		echo "❌ Error: Apache no escucha en el puerto $APACHE_PORT_HTTPS"
 		exit 1
 	fi
-	# La pàgina de login (un CGI) ha de respondre
+	# La página de login (un CGI) debe responder
 	if command -v curl >/dev/null; then
 		local codi
 		codi=$(curl -sk -m 10 -o /dev/null -w '%{http_code}' "https://127.0.0.1:$APACHE_PORT_HTTPS/jsbach/login/login.cgi")
@@ -295,38 +295,38 @@ fnc_configura_apache() {
 			codi=$(curl -sk -m 10 -o /dev/null -w '%{http_code}' "https://127.0.0.1:$APACHE_PORT_HTTPS/jsbach/login/login.cgi")
 		fi
 		if [ "$codi" = 200 ]; then
-			echo "✅ Pàgina de login: OK"
+			echo "✅ Página de login: OK"
 		elif [ "$codi" != 000 ]; then
-			echo "⚠️ La pàgina de login respon $codi: revisa /var/log/apache2/error_jsbach.log"
+			echo "⚠️ La página de login responde $codi: revisa /var/log/apache2/error_jsbach.log"
 		fi
 	fi
 	if [ "$APACHE_IPS" = "*" ]; then
-		echo "✅ Apache: HTTPS al port $APACHE_PORT_HTTPS de totes les interfícies (HTTP $APACHE_PORT_HTTP redirigeix a HTTPS)"
+		echo "✅ Apache: HTTPS en el puerto $APACHE_PORT_HTTPS de todas las interfaces (HTTP $APACHE_PORT_HTTP redirige a HTTPS)"
 	else
-		echo "✅ Apache: HTTPS a $ip_https(HTTP $APACHE_PORT_HTTP redirigeix a HTTPS)"
+		echo "✅ Apache: HTTPS en $ip_https(HTTP $APACHE_PORT_HTTP redirige a HTTPS)"
 	fi
 }
 
 fnc_configura_auth() {
-	### Usuaris de la web (fitxer htpasswd; usuari inicial admin/admin)
-	echo "🔐 Configurant l'autenticació web..."
+	### Usuarios de la web (fichero htpasswd; usuario inicial admin/admin)
+	echo "🔐 Configurando la autenticación web..."
 
 	if ! command -v htpasswd >/dev/null 2>&1; then
-		echo "❌ Error: falta htpasswd (paquet apache2-utils)"
+		echo "❌ Error: falta htpasswd (paquete apache2-utils)"
 		return 1
 	fi
 
 	mkdir -p "$AUTH_DIR"
 
-	# No es sobreescriu: es mantenen els usuaris i contrasenyes existents
+	# No se sobrescribe: se mantienen los usuarios y contraseñas existentes
 	if [ -s "$AUTH_FITXER" ]; then
-		echo "ℹ️ $AUTH_FITXER ja existeix: es mantenen els usuaris actuals"
+		echo "ℹ️ $AUTH_FITXER ya existe: se mantienen los usuarios actuales"
 	else
 		htpasswd -c -b -B "$AUTH_FITXER" "$AUTH_USUARI" "$AUTH_CONTRASENYA"
-		echo "⚠️ Usuari inicial $AUTH_USUARI / $AUTH_CONTRASENYA: canvia la contrasenya des del menú ☰"
+		echo "⚠️ Usuario inicial $AUTH_USUARI / $AUTH_CONTRASENYA: cambia la contraseña desde el menú ☰"
 	fi
 
-	# Les pàgines CGI (www-data) han de poder modificar el fitxer
+	# Las páginas CGI (www-data) deben poder modificar el fichero
 	chown -R "$APACHE_USUARI:$APACHE_USUARI" "$AUTH_DIR"
 	chmod 750 "$AUTH_DIR"
 	chmod 640 "$AUTH_FITXER"
@@ -336,7 +336,7 @@ fnc_configura_auth() {
 
 fnc_instala_servei() {
 	### activar JSBach
-	echo "✅ Activant JSBach..."
+	echo "✅ Activando JSBach..."
 
 	install -m 644 -o root -g root "$SERVICE_SOURCE" "$SERVICE_DEST"
 	systemctl daemon-reload
@@ -345,9 +345,9 @@ fnc_instala_servei() {
 
 	sleep 1
 	if systemctl is-active --quiet jsbach_srv; then
-		echo "✅ Servei jsbach_srv actiu ($(echo prompt | nc 127.0.0.1 1234))"
+		echo "✅ Servicio jsbach_srv activo ($(echo prompt | nc 127.0.0.1 1234))"
 	else
-		echo "❌ Error: el servei jsbach_srv no s'ha pogut iniciar"
+		echo "❌ Error: el servicio jsbach_srv no se ha podido iniciar"
 		systemctl status jsbach_srv --no-pager
 		exit 1
 	fi
@@ -357,16 +357,16 @@ fnc_instala_servei() {
 ###  Main
 ######################################################################
 
-# Adreces de la web en un array: "*" no s'ha d'expandir com a patró de fitxers
+# Direcciones de la web en un array: "*" no se debe expandir como patrón de ficheros
 read -r -a IPS_WEB <<< "$APACHE_IPS"
 
 if [[ "$EUID" -ne 0 ]]; then
-	echo "Aquest script s'ha d'executar com a root" >&2
+	echo "Este script se debe ejecutar como root" >&2
 	exit 1
 fi
 
-# Desinstal·lar: amb el desinstal·lador d'aquest repositori (serveix també per
-# a instal·lacions de versions antigues). Abans de crear cap registre
+# Desinstalar: con el desinstalador de este repositorio (sirve también para
+# instalaciones de versiones antiguas). Antes de crear ningún registro
 case "$1" in
 -d|--uninstall|--desinstalar)
 	shift
@@ -376,7 +376,7 @@ esac
 
 fnc_registre_inicial
 
-# si no hi ha arguments ho fa tot
+# si no hay argumentos lo hace todo
 if [ $# -lt 1 ]; then
 	fnc_instala_aplicacions
 	fnc_copia_fitxers
@@ -384,15 +384,15 @@ if [ $# -lt 1 ]; then
 	fnc_configura_apache
 	fnc_instala_servei
 	echo ""
-	echo "🎵 JSBach instal·lat: https://localhost  (usuari admin / admin)"
-	echo "   El certificat és autofirmat: el navegador avisarà la primera vegada."
+	echo "🎵 JSBach instalado: https://localhost  (usuario admin / admin)"
+	echo "   El certificado es autofirmado: el navegador avisará la primera vez."
 	exit 0
 fi
 
 OPCIO_1=$1
 shift
 
-# Fem switch per executar la funció que toca
+# Hacemos un switch para ejecutar la función que toca
 case "$OPCIO_1" in
 -f)
 	fnc_copia_fitxers
@@ -414,12 +414,12 @@ case "$OPCIO_1" in
 	systemctl is-active --quiet apache2 && systemctl reload apache2
 	;;
 *)
-	echo "-f sols instal·la els fitxer"
-	echo "-a sols instal·la les aplicacion amb apt"
-	echo "-w sols configura el lloc web d'Apache"
-	echo "-s sols instal·la i arranca el servei jsbach_srv"
-	echo "-u sols configura l'autenticació web (usuari inicial admin/admin)"
-	echo "-t regenera el certificat TLS autofirmat de l'HTTPS"
-	echo "-d desinstal·la JSBach i torna a la configuració per defecte d'Ubuntu (-d -y: sense preguntar)"
+	echo "-f solo instala los ficheros"
+	echo "-a solo instala las aplicaciones con apt"
+	echo "-w solo configura el sitio web de Apache"
+	echo "-s solo instala y arranca el servicio jsbach_srv"
+	echo "-u solo configura la autenticación web (usuario inicial admin/admin)"
+	echo "-t regenera el certificado TLS autofirmado del HTTPS"
+	echo "-d desinstala JSBach y vuelve a la configuración por defecto de Ubuntu (-d -y: sin preguntar)"
 	;;
 esac

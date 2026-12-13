@@ -8,8 +8,8 @@ INICIAL=$(fnc_web_html "${USUARI_ACTUAL:0:1}")
 ENLLAC_GESTIO=""
 ENLLAC_DESINSTALAR=""
 if [ "$USUARI_ACTUAL" = "$USUARI_ADMIN" ]; then
-	ENLLAC_GESTIO="<a href=\"#\" onclick=\"return obreCompte('usuaris-gestio.cgi')\">Gestionar usuaris</a>"
-	ENLLAC_DESINSTALAR="<a href=\"#\" class=\"compte-perill\" onclick=\"return obreCompte('usuaris-desinstalar.cgi')\">Desinstal·lar JSBach</a>"
+	ENLLAC_GESTIO="<a href=\"#\" onclick=\"return obreCompte('usuaris-gestio.cgi')\">Gestionar usuarios</a>"
+	ENLLAC_DESINSTALAR="<a href=\"#\" class=\"compte-perill\" onclick=\"return obreCompte('usuaris-desinstalar.cgi')\">Desinstalar JSBach</a>"
 fi
 
 echo "Content-type: text/html; charset=utf-8"
@@ -18,7 +18,7 @@ echo ""
 
 /bin/cat <<EOM
 <!DOCTYPE html>
-<html lang="ca" class="main-layout">
+<html lang="es" class="main-layout">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -38,18 +38,18 @@ cat ../utils/styles.css
         </div>
     </div>
 
-    <!-- Menú del compte (hamburguesa): fora dels iframes perquè no quedi retallat -->
+    <!-- Menú de la cuenta (hamburguesa): fuera de los iframes para que no quede recortado -->
     <div class="compte-fons" onclick="tancaCompte()"></div>
     <div class="compte-menu" role="menu">
         <div class="compte-cap">
             <span class="avatar">$INICIAL</span>
-            <div><b>$(fnc_web_html "$USUARI_ACTUAL")</b><br><span class="muted">Sessió iniciada</span></div>
+            <div><b>$(fnc_web_html "$USUARI_ACTUAL")</b><br><span class="muted">Sesión iniciada</span></div>
         </div>
-        <a href="#" onclick="return obreCompte('usuaris-contrasenya.cgi')">Canviar contrasenya</a>
+        <a href="#" onclick="return obreCompte('usuaris-contrasenya.cgi')">Cambiar contraseña</a>
         $ENLLAC_GESTIO
         $ENLLAC_DESINSTALAR
         <div class="compte-sep"></div>
-        <a href="/jsbach/sortir" class="compte-sortir">Tancar sessió</a>
+        <a href="/jsbach/sortir" class="compte-sortir">Cerrar sesión</a>
     </div>
 
     <script>

@@ -1,59 +1,59 @@
 #!/bin/bash
 
-# Desinstal·lar JSBach des de la web: només el compte admin.
-# Apache ja ho restringeix (<Location .../usuaris-desinstalar.cgi> Require user admin)
-# i aquí es torna a comprovar. Cal escriure la frase de confirmació, que també
-# comprova el desinstal·lador (install/uninstall_jsb --web).
+# Desinstalar JSBach desde la web: solo la cuenta admin.
+# Apache ya lo restringe (<Location .../usuaris-desinstalar.cgi> Require user admin)
+# y aquí se vuelve a comprobar. Hay que escribir la frase de confirmación, que también
+# comprueba el desinstalador (install/uninstall_jsb --web).
 
 source ../../scripts/utils/web_usuaris
 
 FRASE=$(sed -n 's/^FRASE_DESINSTALAR="\(.*\)"$/\1/p' ../../install/install_variables.conf 2>/dev/null)
 FRASE="${FRASE:-Si estoy seguro de que deseo borrarlo}"
 
-fnc_web_capcalera "Desinstal·lar JSBach"
+fnc_web_capcalera "Desinstalar JSBach"
 
-fnc_web_titol "Desinstal·lar JSBach" "Esborra el programa del PC i torna a la configuració per defecte d'Ubuntu"
+fnc_web_titol "Desinstalar JSBach" "Borra el programa del PC y vuelve a la configuración por defecto de Ubuntu"
 
 if [ "$USUARI_ACTUAL" != "$USUARI_ADMIN" ]; then
-	fnc_web_error "Només el compte $USUARI_ADMIN pot desinstal·lar JSBach."
+	fnc_web_error "Solo la cuenta $USUARI_ADMIN puede desinstalar JSBach."
 	fnc_web_peu
 	exit 0
 fi
 
 ######################################################################
-###  Acció: desinstal·lar
+###  Acción: desinstalar
 ######################################################################
 
 fnc_web_llegir_post
 if [ "$REQUEST_METHOD" = "POST" ]; then
 	if ! fnc_web_mateix_origen; then
-		fnc_web_error "Petició rebutjada: origen no vàlid."
+		fnc_web_error "Petición rechazada: origen no válido."
 	elif [ "$(fnc_web_camp accio)" != "desinstalar" ]; then
-		fnc_web_error "Acció desconeguda."
+		fnc_web_error "Acción desconocida."
 	elif [ "$(fnc_web_camp confirmacio)" != "$FRASE" ]; then
-		fnc_web_error "La frase de confirmació no és correcta: no s'ha desinstal·lat res."
+		fnc_web_error "La frase de confirmación no es correcta: no se ha desinstalado nada."
 	else
 		resposta=$(fnc_jsbach desinstalar confirmar "$FRASE")
 		if [[ "$resposta" == OK* ]]; then
-			# La pàgina final substitueix tota la finestra (el menú i els marcs
-			# deixaran de funcionar quan s'esborri Apache)
+			# La página final sustituye toda la ventana (el menú y los marcos
+			# dejarán de funcionar cuando se borre Apache)
 			cat << 'EOM'
-<div class="msg-ok">Desinstal·lació en marxa.</div>
+<div class="msg-ok">Desinstalación en marcha.</div>
 <template id="final">
   <main class="login-caixa desinstal-final">
     <div class="login-marca">
       <span class="brand-logo login-logo">J</span>
-      <div><div class="login-nom">JSBach</div><div class="muted">Desinstal·lació</div></div>
+      <div><div class="login-nom">JSBach</div><div class="muted">Desinstalación</div></div>
     </div>
     <div class="card login-card">
-      <h3 id="d-titol">S'està desinstal·lant...</h3>
-      <div id="d-estat" class="desinstal-estat"><span class="spinner"></span>Aturant el router i esborrant els fitxers</div>
+      <h3 id="d-titol">Desinstalando...</h3>
+      <div id="d-estat" class="desinstal-estat"><span class="spinner"></span>Deteniendo el router y borrando los archivos</div>
       <ul class="desinstal-passos muted">
-        <li>Router aturat: sense NAT ni bridge, IPv6 i NetworkManager tornen a funcionar</li>
-        <li>Servei jsbach_srv, web, certificat i fitxers esborrats</li>
-        <li>Paquets que va instal·lar JSBach desinstal·lats</li>
+        <li>Router detenido: sin NAT ni bridge, IPv6 y NetworkManager vuelven a funcionar</li>
+        <li>Servicio jsbach_srv, web, certificado y archivos borrados</li>
+        <li>Paquetes que instaló JSBach desinstalados</li>
       </ul>
-      <p class="muted">Registre: <code>/var/log/jsbach-desinstalacio.log</code></p>
+      <p class="muted">Registro: <code>/var/log/jsbach-desinstalacio.log</code></p>
     </div>
   </main>
 </template>
@@ -65,8 +65,8 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
     var fet = false;
     function acaba() {
       if (fet) return; fet = true;
-      document.getElementById("d-titol").textContent = "JSBach s'ha desinstal·lat";
-      document.getElementById("d-estat").innerHTML = "<span class=\"ok-gran\">&#10004;</span>El PC torna a tenir la configuració per defecte d'Ubuntu. Ja pots tancar aquesta pestanya.";
+      document.getElementById("d-titol").textContent = "JSBach se ha desinstalado";
+      document.getElementById("d-estat").innerHTML = "<span class=\"ok-gran\">&#10004;</span>El PC vuelve a tener la configuración por defecto de Ubuntu. Ya puedes cerrar esta pestaña.";
     }
     setInterval(function () {
       fetch("/jsbach/login/login.cgi", { cache: "no-store", redirect: "manual" })
@@ -76,7 +76,7 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
   } + ")();";
   var doc = window.top.document;
   doc.open();
-  doc.write("<!DOCTYPE html><html lang=\"ca\"><head><meta charset=\"utf-8\"><title>JSBach · Desinstal·lació</title>" +
+  doc.write("<!DOCTYPE html><html lang=\"es\"><head><meta charset=\"utf-8\"><title>JSBach · Desinstalación</title>" +
     estils + "</head><body class=\"login\">" + html + "<scr" + "ipt>" + comprova + "</scr" + "ipt></body></html>");
   doc.close();
 })();
@@ -85,13 +85,13 @@ EOM
 			fnc_web_peu
 			exit 0
 		else
-			fnc_web_error "No s'ha pogut iniciar la desinstal·lació: $resposta"
+			fnc_web_error "No se ha podido iniciar la desinstalación: $resposta"
 		fi
 	fi
 fi
 
 ######################################################################
-###  Pàgina
+###  Página
 ######################################################################
 
 fnc_desc_pla() {
@@ -100,9 +100,9 @@ fnc_desc_pla() {
 		valor=$(fnc_web_html "$valor")
 		case "$tipus" in
 		router) echo "<li><b>Router</b>: $valor</li>" ;;
-		servei) echo "<li><b>Servei</b>: $valor</li>" ;;
+		servei) echo "<li><b>Servicio</b>: $valor</li>" ;;
 		web) echo "<li><b>Web</b>: $valor</li>" ;;
-		fitxers) echo "<li><b>Fitxers</b>: <code>$valor</code></li>" ;;
+		fitxers) echo "<li><b>Archivos</b>: <code>$valor</code></li>" ;;
 		paquet) PAQUETS+="<span class=\"chip\">$valor</span> " ;;
 		es-mante) MANTE+="<li>$valor</li>" ;;
 		modul) MODULS+="<span class=\"chip\">$valor</span> " ;;
@@ -113,30 +113,30 @@ fnc_desc_pla() {
 }
 
 PAQUETS="" MODULS="" LLOCS="" REGISTRE="" MANTE=""
-echo "<div class=\"card zona-perill\"><h3>Zona perillosa</h3>"
-echo "<p>Desinstal·la JSBach completament. <b>No es pot desfer.</b> Es farà això:</p>"
+echo "<div class=\"card zona-perill\"><h3>Zona peligrosa</h3>"
+echo "<p>Desinstala JSBach por completo. <b>No se puede deshacer.</b> Se hará lo siguiente:</p>"
 echo "<ul class=\"desinstal-passos\">"
 fnc_desc_pla < <(fnc_jsbach desinstalar pla)
-[ -n "$PAQUETS" ] && echo "<li><b>Paquets que va instal·lar JSBach</b> (es desinstal·len, amb les dependències que va instal·lar i ja no fa servir res): $PAQUETS</li>"
-[ -n "$MANTE" ] && echo "<li><b>Paquets que es mantenen</b> perquè els fan servir altres programes:<ul>$MANTE</ul></li>"
-[ -n "$MODULS" ] && echo "<li><b>Mòduls d'Apache</b> que va activar (es desactiven): $MODULS</li>"
-[ -n "$LLOCS" ] && echo "<li><b>Lloc per defecte d'Apache</b> (es torna a activar): $LLOCS</li>"
+[ -n "$PAQUETS" ] && echo "<li><b>Paquetes que instaló JSBach</b> (se desinstalan, junto con las dependencias que instaló y que ya no usa nada): $PAQUETS</li>"
+[ -n "$MANTE" ] && echo "<li><b>Paquetes que se mantienen</b> porque los usan otros programas:<ul>$MANTE</ul></li>"
+[ -n "$MODULS" ] && echo "<li><b>Módulos de Apache</b> que activó (se desactivan): $MODULS</li>"
+[ -n "$LLOCS" ] && echo "<li><b>Sitio por defecto de Apache</b> (se vuelve a activar): $LLOCS</li>"
 echo "</ul>"
-[ -n "$REGISTRE" ] && echo "<p class=\"muted\">Segons el registre de la instal·lació: <code>$(fnc_web_html "$REGISTRE")</code>. La carpeta on vas fer el <code>git clone</code> no s'esborra.</p>"
-echo "<button type=\"button\" class=\"btn-perill\" id=\"obre-desinstal\">Desinstal·lar JSBach...</button>"
+[ -n "$REGISTRE" ] && echo "<p class=\"muted\">Según el registro de la instalación: <code>$(fnc_web_html "$REGISTRE")</code>. La carpeta donde hiciste el <code>git clone</code> no se borra.</p>"
+echo "<button type=\"button\" class=\"btn-perill\" id=\"obre-desinstal\">Desinstalar JSBach...</button>"
 echo "</div>"
 
 FRASE_HTML=$(fnc_web_html "$FRASE")
 cat << EOM
 <dialog id="dialeg-desinstal" class="dialeg">
   <form method="POST" action="usuaris-desinstalar.cgi" autocomplete="off">
-    <h3>Desinstal·lar JSBach</h3>
-    <p>S'esborrarà JSBach d'aquest PC i es tornarà a la configuració per defecte d'Ubuntu. La web deixarà de funcionar.</p>
-    <label for="confirmacio">Per confirmar, escriu: <b class="frase">$FRASE_HTML</b></label>
+    <h3>Desinstalar JSBach</h3>
+    <p>Se borrará JSBach de este PC y se volverá a la configuración por defecto de Ubuntu. La web dejará de funcionar.</p>
+    <label for="confirmacio">Para confirmar, escribe: <b class="frase">$FRASE_HTML</b></label>
     <input type="text" id="confirmacio" name="confirmacio" spellcheck="false" autocapitalize="off" data-frase="$FRASE_HTML">
     <input type="hidden" name="accio" value="desinstalar">
     <div class="dialeg-botons">
-      <button type="button" class="btn-sm" id="cancela-desinstal">Cancel·lar</button>
+      <button type="button" class="btn-sm" id="cancela-desinstal">Cancelar</button>
       <button type="submit" class="btn-perill" id="ok-desinstal" disabled>OK</button>
     </div>
   </form>
@@ -153,7 +153,7 @@ cat << EOM
   camp.addEventListener("input", function () { ok.disabled = camp.value !== camp.getAttribute("data-frase"); });
   d.querySelector("form").addEventListener("submit", function (e) {
     if (camp.value !== camp.getAttribute("data-frase")) { e.preventDefault(); return; }
-    ok.disabled = true; ok.textContent = "Desinstal·lant...";
+    ok.disabled = true; ok.textContent = "Desinstalando...";
   });
 })();
 </script>

@@ -9,9 +9,9 @@ source "$SCRIPT_DIR/../utils/variables.conf"
 
 fnc_model_configurar() {
 	echo fnc_model_configurar
-	MSG="Error: opcio desconeguda falta [ guardar | mostrar ]"
+	MSG="Error: opción desconocida, falta [ guardar | mostrar ]"
 
-	# Comprovem que hi hagi almenys un argument
+	# Comprobamos que haya al menos un argumento
 	if [ $# -lt 1 ]; then
 		echo "$MSG"
 		exit 1
@@ -39,9 +39,9 @@ fnc_model_configurar() {
 
 fnc_model_config_guardar() {
 	echo fnc_model_config_guardar
-	MSG="Error: opcio desconeguda falta [ opcio1 | opcio2 ]"
+	MSG="Error: opción desconocida, falta [ opcio1 | opcio2 ]"
 
-	# Comprovem que hi hagi almenys un argument
+	# Comprobamos que haya al menos un argumento
 	if [ $# -lt 1 ]; then
 		echo "$MSG"
 		exit 1
@@ -49,7 +49,7 @@ fnc_model_config_guardar() {
 
 	OPCIO_1=$1
 	shift
-	# Fem switch IFW_PEr executar la funció que toca
+	# Hacemos un switch para ejecutar la función que corresponde
 	case "$OPCIO_1" in
 	opcio1)
 		source "$DIR_MODEL/model_config"
@@ -70,9 +70,9 @@ fnc_model_config_guardar() {
 ######################################################################
 
 fnc_model_config_mostrar() {
-	MSG="Error: opcio desconeguda falta [ opcio1 | opcio2 ]"
+	MSG="Error: opción desconocida, falta [ opcio1 | opcio2 ]"
 
-	# Comprovem que hi hagi almenys un argument
+	# Comprobamos que haya al menos un argumento
 	if [ $# -lt 1 ]; then
 		echo "$MSG"
 		exit 1
@@ -80,7 +80,7 @@ fnc_model_config_mostrar() {
 
 	OPCIO_1=$1
 	shift
-	# Fem switch IFW_PEr executar la funció que toca
+	# Hacemos un switch para ejecutar la función que corresponde
 	case "$OPCIO_1" in
 	opcio1)
 		source "$DIR_MODEL/model_config"
@@ -105,9 +105,9 @@ fnc_lan_inici_bd
 
 source "$DIR_MODEL/model.conf"
 
-MSG="Error: opcio desconeguda falta [ iniciar | aturar | configurar | estat ]"
+MSG="Error: opción desconocida, falta [ iniciar | aturar | configurar | estat ]"
 
-# Comprovem que hi hagi almenys un argument
+# Comprobamos que haya al menos un argumento
 if [ $# -lt 1 ]; then
 	echo "$MSG"
 	exit 1

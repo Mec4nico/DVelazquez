@@ -4,8 +4,8 @@ Description=JSBACH CLI TCP Service
 [Service]
 ExecStart=/usr/bin/socat TCP-LISTEN:1234,bind=*,reuseaddr,fork EXEC:/usr/local/JSBach/system/jsbach_cli
 Restart=always
-# En aturar o reiniciar el servei només s'atura socat: els dimonis que han
-# llançat les ordres (dhcpcd de la WAN) continuen funcionant
+# Al detener o reiniciar el servicio solo se detiene socat: los demonios que han
+# lanzado las órdenes (dhcpcd de la WAN) siguen funcionando
 KillMode=process
 
 [Install]

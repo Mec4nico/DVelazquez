@@ -10,9 +10,9 @@ source "$SCRIPT_DIR/../utils/utils"
 
 fnc_lan_configurar() {
 	#echo fnc_lan_configurar
-	MSG="Error: opcio desconeguda falta [ vlan | bridge ]"
+	MSG="Error: opción desconocida, falta [ vlan | bridge ]"
 
-	# Comprovem que hi hagi almenys un argument
+	# Comprobamos que haya al menos un argumento
 	if [ $# -lt 1 ]; then
 		echo "$MSG"
 		exit 1
@@ -40,9 +40,9 @@ fnc_lan_configurar() {
 
 fnc_lan_config_vlan() {
 	#echo fnc_lan_config_vlan
-	MSG="Error: opcio desconeguda falta [ guardar | esborrar | modificar | mostrar | ports ]"
+	MSG="Error: opción desconocida, falta [ guardar | esborrar | modificar | mostrar | ports ]"
 
-	# Comprovem que hi hagi almenys un argument
+	# Comprobamos que haya al menos un argumento
 	if [ $# -lt 1 ]; then
 		echo "$MSG"
 		exit 1
@@ -50,7 +50,7 @@ fnc_lan_config_vlan() {
 
 	OPCIO_1=$1
 	shift
-	# Fem switch IFW_PEr executar la funció que toca
+	# Hacemos un switch para ejecutar la función que corresponde
 	case "$OPCIO_1" in
 	guardar)
 		source "$DIR_LAN/lan_config_vlan"
@@ -83,10 +83,10 @@ fnc_lan_config_vlan() {
 ######################################################################
 
 fnc_lan_config_bridge() {
-	MSG="Error: opcio desconeguda falta [ guardar | esborrar | modificar | establir | mostrar ]"
+	MSG="Error: opción desconocida, falta [ guardar | esborrar | modificar | establir | mostrar ]"
 
 
-	# Comprovem que hi hagi almenys un argument
+	# Comprobamos que haya al menos un argumento
 	if [ $# -lt 1 ]; then
 		echo "$MSG"
 		exit 1
@@ -94,7 +94,7 @@ fnc_lan_config_bridge() {
 
 	OPCIO_1=$1
 	shift
-	# Fem switch IFW_PEr executar la funció que toca
+	# Hacemos un switch para ejecutar la función que corresponde
 	case "$OPCIO_1" in
 	guardar)
 		source "$DIR_LAN/lan_config_bridge"
@@ -115,7 +115,7 @@ fnc_lan_config_bridge() {
 	mostrar)
 		source "$DIR_LAN/lan_config_bridge"
 		
-		# Comprovem si demana 'tot' o 'interfaces'
+		# Comprobamos si pide 'tot' o 'interfaces'
 		OPCIO_MOSTRAR=$1
 		case "$OPCIO_MOSTRAR" in
 		tot)
@@ -148,9 +148,9 @@ fnc_lan_inici_bd
 
 source "$DIR_LAN/lan.conf"
 
-MSG="Error: opcio desconeguda falta [ iniciar | aturar | reiniciar | configurar | estat | bridge | dhcp ]"
+MSG="Error: opción desconocida, falta [ iniciar | aturar | reiniciar | configurar | estat | bridge | dhcp ]"
 
-# Comprovem que hi hagi almenys un argument
+# Comprobamos que haya al menos un argumento
 if [ $# -lt 1 ]; then
 	echo "$MSG"
 	exit 1

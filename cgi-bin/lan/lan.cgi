@@ -8,26 +8,31 @@ comand=$(fnc_web_get comand)
 
 case $comand in
 iniciar|aturar|reiniciar)
-	fnc_web_titol "LAN · ${comand^}" "Resultat de l'acció"
+	case $comand in
+	iniciar) txt_comand="Iniciar" ;;
+	aturar) txt_comand="Detener" ;;
+	*) txt_comand="Reiniciar" ;;
+	esac
+	fnc_web_titol "LAN · $txt_comand" "Resultado de la acción"
 	sortida=$(fnc_jsbach lan "$comand" 2>&1)
 	estat=$(fnc_jsbach lan estat)
 	fnc_web_resposta "$(head -n 1 <<< "$estat")"
-	[ -n "$sortida" ] && echo "<h3>Sortida</h3><pre>$(fnc_web_html "$sortida")</pre>"
+	[ -n "$sortida" ] && echo "<h3>Salida</h3><pre>$(fnc_web_html "$sortida")</pre>"
 	;;
 *)
 	estat=$(fnc_jsbach lan estat)
 	fnc_lan_carregar
-	fnc_web_titol "LAN" "Bridge br0 amb ${#VLAN_VIDS[@]} VLANs"
+	fnc_web_titol "LAN" "Bridge br0 con ${#VLAN_VIDS[@]} VLANs"
 	fnc_web_resposta "$(head -n 1 <<< "$estat")"
 
-	echo "<div class=\"card\"><div class=\"card-head\"><h3>Ports</h3><a class=\"btn btn-sm\" href=\"lan_configurar_bridge.cgi\">Configurar</a></div>"
+	echo "<div class=\"card\"><div class=\"card-head\"><h3>Puertos</h3><a class=\"btn btn-sm\" href=\"lan_configurar_bridge.cgi\">Configurar</a></div>"
 	fnc_lan_frontal_resum
 	fnc_lan_llegenda
 	echo "</div>"
 
 	detall=$(tail -n +2 <<< "$estat")
 	if [ -n "$(tr -d '[:space:]=' <<< "$detall")" ]; then
-		echo "<h3>Detall del sistema</h3><pre>$(fnc_web_html "$detall")</pre>"
+		echo "<h3>Detalle del sistema</h3><pre>$(fnc_web_html "$detall")</pre>"
 	fi
 	;;
 esac

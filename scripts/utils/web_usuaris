@@ -1,31 +1,31 @@
 #!/bin/bash
 
 ######################################################################
-###  Funcions compartides per les pàgines CGI de gestió d'usuaris
-###  (autenticació bàsica d'Apache amb fitxer htpasswd)
+###  Funciones compartidas por las páginas CGI de gestión de usuarios
+###  (autenticación básica de Apache con fichero htpasswd)
 ######################################################################
 
-# Ha de coincidir amb AuthUserFile del vhost d'Apache
+# Debe coincidir con AuthUserFile del vhost de Apache
 HTPASSWD_FILE="/usr/local/JSBach/auth/jsbach.htpasswd"
 USUARI_ADMIN="admin"
 CONTRASENYA_MIN=8
 
-# Usuari autenticat per Apache
+# Usuario autenticado por Apache
 USUARI_ACTUAL="$REMOTE_USER"
 
-# Funcions HTML/HTTP comunes (escapat, POST, CSRF, capçalera, missatges)
+# Funciones HTML/HTTP comunes (escapado, POST, CSRF, cabecera, mensajes)
 source "$(dirname "${BASH_SOURCE[0]}")/web_comu"
 
 ######################################################################
-###  Usuaris (htpasswd)
+###  Usuarios (htpasswd)
 ######################################################################
 
-# Noms: lletres, xifres, _ . - (màx. 32). Evita ':' i salts de línia.
+# Nombres: letras, cifras, _ . - (máx. 32). Evita ':' y saltos de línea.
 fnc_usuari_valid() {
 	[[ "$1" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,31}$ ]]
 }
 
-# Contrasenya: mínim CONTRASENYA_MIN caràcters i cap caràcter de control
+# Contraseña: mínimo CONTRASENYA_MIN caracteres y ningún carácter de control
 fnc_contrasenya_valida() {
 	[ "${#1}" -ge "$CONTRASENYA_MIN" ] && [[ ! "$1" =~ [[:cntrl:]] ]]
 }
@@ -38,12 +38,12 @@ fnc_usuari_existeix() {
 	fnc_usuaris_llista | grep -qxF -- "$1"
 }
 
-# Comprova la contrasenya d'un usuari (es passa per stdin, no per argument)
+# Comprueba la contraseña de un usuario (se pasa por stdin, no por argumento)
 fnc_usuari_verifica() {
 	printf '%s\n' "$2" | htpasswd -v -i "$HTPASSWD_FILE" "$1" >/dev/null 2>&1
 }
 
-# Crea l'usuari o li canvia la contrasenya (bcrypt)
+# Crea el usuario o le cambia la contraseña (bcrypt)
 fnc_usuari_posar() {
 	printf '%s\n' "$2" | htpasswd -i -B "$HTPASSWD_FILE" "$1" >/dev/null 2>&1
 }

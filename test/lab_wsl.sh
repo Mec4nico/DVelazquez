@@ -1,20 +1,20 @@
 #!/bin/bash
 
-# Laboratori de proves per a WSL (o qualsevol Linux sense 6 NIC reals).
+# Laboratorio de pruebas para WSL (o cualquier Linux sin 6 NIC reales).
 #
-# Simula el PC router amb 6 "ports físics" fets amb parells veth:
+# Simula el PC router con 6 "puertos físicos" hechos con pares veth:
 #
-#   wan0  <──>  isp0   (netns isp: "Internet" 203.0.113.1 amb DHCP i DNS - dnsmasq)
+#   wan0  <──>  isp0   (netns isp: "Internet" 203.0.113.1 con DHCP y DNS - dnsmasq)
 #   port1 <──>  eth0   (netns pc1)
 #   port2 <──>  eth0   (netns pc2)
 #   port3 <──>  eth0   (netns pc3)
 #   port4 <──>  eth0   (netns pc4)
 #   port5 <──>  eth0   (netns pc5)
 #
-# Els extrems wan0/port1..5 queden al namespace principal, on s'executa
-# JSBach. Mai es toca la interfície real de WSL (eth0).
+# Los extremos wan0/port1..5 quedan en el namespace principal, donde se ejecuta
+# JSBach. Nunca se toca la interfaz real de WSL (eth0).
 #
-# Ús: sudo ./lab_wsl.sh crear|destruir|estat
+# Uso: sudo ./lab_wsl.sh crear|destruir|estat
 
 JSBACH="${JSBACH:-/usr/local/JSBach}"
 PORTS="wan0 port1 port2 port3 port4 port5"
@@ -38,7 +38,7 @@ fnc_crear() {
 		--address=/jsbach.test/203.0.113.1 \
 		--dhcp-leasefile=/run/jsbach-lab.leases --pid-file="$PID_DNSMASQ"
 
-	# --- Clients de la LAN ---
+	# --- Clientes de la LAN ---
 	local i
 	for i in 1 2 3 4 5; do
 		ip netns add "pc$i"
@@ -48,13 +48,13 @@ fnc_crear() {
 		ip link set "port$i" up
 	done
 
-	# --- JSBach: els 6 ports del laboratori són els "ports físics" ---
+	# --- JSBach: los 6 puertos del laboratorio son los "puertos físicos" ---
 	if [ -f "$JSBACH/scripts/utils/variables.conf" ]; then
 		sed -i "s/^INTERFICIES_FISIQUES=.*/INTERFICIES_FISIQUES=\"$PORTS\"/" "$JSBACH/scripts/utils/variables.conf"
-		echo "INTERFICIES_FISIQUES=\"$PORTS\" a $JSBACH/scripts/utils/variables.conf"
+		echo "INTERFICIES_FISIQUES=\"$PORTS\" en $JSBACH/scripts/utils/variables.conf"
 	fi
 
-	echo "Laboratori creat:"
+	echo "Laboratorio creado:"
 	fnc_estat
 }
 
@@ -66,7 +66,7 @@ fnc_destruir() {
 	for ns in isp $CLIENTS; do
 		ip netns del "$ns" 2>/dev/null
 	done
-	# En esborrar els namespaces desapareixen també els parells veth
+	# Al borrar los namespaces desaparecen también los pares veth
 	for p in $PORTS; do
 		ip link del "$p" 2>/dev/null
 	done
@@ -74,16 +74,16 @@ fnc_destruir() {
 	if [ -f "$JSBACH/scripts/utils/variables.conf" ]; then
 		sed -i 's/^INTERFICIES_FISIQUES=.*/INTERFICIES_FISIQUES=""/' "$JSBACH/scripts/utils/variables.conf"
 	fi
-	echo "Laboratori esborrat"
+	echo "Laboratorio borrado"
 }
 
 fnc_estat() {
-	ip -br link show | grep -E "^(wan0|port[1-5]|br0)" || echo "(cap port del laboratori)"
+	ip -br link show | grep -E "^(wan0|port[1-5]|br0)" || echo "(ningún puerto del laboratorio)"
 	echo "Namespaces: $(ip netns list | awk '{print $1}' | tr '\n' ' ')"
 }
 
 if [[ "$EUID" -ne 0 ]]; then
-	echo "Aquest script s'ha d'executar com a root" >&2
+	echo "Este script se debe ejecutar como root" >&2
 	exit 1
 fi
 
@@ -91,5 +91,5 @@ case "$1" in
 crear) fnc_destruir >/dev/null 2>&1; fnc_crear ;;
 destruir) fnc_destruir ;;
 estat) fnc_estat ;;
-*) echo "Ús: $0 crear|destruir|estat" ;;
+*) echo "Uso: $0 crear|destruir|estat" ;;
 esac

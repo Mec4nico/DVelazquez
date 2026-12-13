@@ -1,33 +1,33 @@
 #!/bin/bash
 
 ######################################################################
-###  DEBUG-LOG: registre de tot el que passa pel servei jsbach
+###  DEBUG-LOG: registro de todo lo que pasa por el servicio jsbach
 ###
-###  jsbach_cli registra cada ordre rebuda i, mentre s'executa, les
-###  comandes de Linux que llancen els scripts (ip, bridge, iptables...)
-###  amb la seva sortida, els errors i el codi de retorn.
+###  jsbach_cli registra cada orden recibida y, mientras se ejecuta, los
+###  comandos de Linux que lanzan los scripts (ip, bridge, iptables...)
+###  con su salida, los errores y el código de retorno.
 ###
-###  Format: una línia per esdeveniment, camps separats per | (el text
-###  és l'últim camp i pot contenir |):
+###  Formato: una línea por evento, campos separados por | (el texto
+###  es el último campo y puede contener |):
 ###
 ###    data|tipus|id|classe|extra|text
 ###
-###    tipus  REQ ordre rebuda
-###           CMD comanda de Linux          extra = codi de retorn
-###           OUT sortida de la comanda
-###           ERR error de la comanda       extra = s si l'script el silenciava
-###           RES resposta enviada al client
-###           SER error del propi script (stderr de bash)
-###           END fi de l'ordre             extra = codi, text = durada en ms
-###    id     PID del jsbach_cli (agrupa les línies d'una mateixa ordre)
-###    classe A = acció, C = consulta (estat, mostrar...)
+###    tipus  REQ orden recibida
+###           CMD comando de Linux          extra = código de retorno
+###           OUT salida del comando
+###           ERR error del comando         extra = s si el script lo silenciaba
+###           RES respuesta enviada al cliente
+###           SER error del propio script (stderr de bash)
+###           END fin de la orden           extra = código, text = duración en ms
+###    id     PID del jsbach_cli (agrupa las líneas de una misma orden)
+###    classe A = acción, C = consulta (estat, mostrar...)
 ######################################################################
 
 LOG_DEBUG="${LOG_DEBUG:-/var/log/jsbach/debug.log}"
-LOG_DEBUG_MAX=2097152           # 2 MB: aleshores es rota a debug.log.1
-LOG_LINIES_SORTIDA=40           # línies de sortida que es guarden per comanda
+LOG_DEBUG_MAX=2097152           # 2 MB: entonces se rota a debug.log.1
+LOG_LINIES_SORTIDA=40           # líneas de salida que se guardan por comando
 
-# Comandes de Linux que es registren
+# Comandos de Linux que se registran
 JSBACH_COMANDES_LOG="ip bridge iptables sysctl sqlite3 dhcpcd nmcli resolvectl systemctl systemd-run ping"
 
 fnc_debug_escriu() {
@@ -36,7 +36,7 @@ fnc_debug_escriu() {
 	printf '%s|%s|%s|%s|%s|%s\n' "$data" "$1" "$JSBACH_LOG_ID" "$JSBACH_LOG_CLASSE" "$2" "$3" >> "$LOG_DEBUG" 2>/dev/null
 }
 
-# Registra el contingut d'un fitxer línia a línia (com a màxim LOG_LINIES_SORTIDA)
+# Registra el contenido de un fichero línea a línea (como máximo LOG_LINIES_SORTIDA)
 fnc_debug_fitxer() {
 	local tipus="$1" extra="$2" fitxer="$3" linia n=0 total
 	[ -s "$fitxer" ] || return 0
@@ -44,15 +44,15 @@ fnc_debug_fitxer() {
 		n=$((n + 1))
 		if [ "$n" -gt "$LOG_LINIES_SORTIDA" ]; then
 			total=$(wc -l < "$fitxer")
-			fnc_debug_escriu "$tipus" "$extra" "… ($((total - LOG_LINIES_SORTIDA)) línies més)"
+			fnc_debug_escriu "$tipus" "$extra" "… ($((total - LOG_LINIES_SORTIDA)) líneas más)"
 			break
 		fi
 		fnc_debug_escriu "$tipus" "$extra" "$linia"
 	done < "$fitxer"
 }
 
-# Executa una comanda de Linux registrant-la. Torna la mateixa sortida,
-# errors i codi de retorn que la comanda original.
+# Ejecuta un comando de Linux registrándolo. Devuelve la misma salida,
+# errores y código de retorno que el comando original.
 fnc_debug_comanda() {
 	local o e rc arg linia="" silenci="" especials=$'[[:space:]\'";&|<>$()]'
 	o=$(mktemp) e=$(mktemp)
@@ -70,7 +70,7 @@ fnc_debug_comanda() {
 	linia=${linia//$'\t'/ }
 	while [[ "$linia" == *"  "* ]]; do linia=${linia//  / }; done
 
-	# Errors que l'script descartava (2>/dev/null): normalment comprovacions
+	# Errores que el script descartaba (2>/dev/null): normalmente comprobaciones
 	[ /proc/self/fd/2 -ef /dev/null ] && silenci="s"
 
 	fnc_debug_escriu CMD "$rc" "${linia% }"
@@ -78,13 +78,13 @@ fnc_debug_comanda() {
 	fnc_debug_fitxer ERR "$silenci" "$e"
 
 	cat "$o"
-	# L'stderr que només aniria al registre de l'script ja s'ha desat
+	# El stderr que solo iría al registro del script ya se ha guardado
 	[ /proc/self/fd/2 -ef "$JSBACH_LOG_SERR" ] || cat "$e" >&2
 	rm -f "$o" "$e"
 	return "$rc"
 }
 
-# Consulta (només llegeix) o acció (canvia alguna cosa)
+# Consulta (solo lee) o acción (cambia algo)
 fnc_debug_classe() {
 	local consulta=' (estat|mostrar|prompt|help|pla|concessions|reserves) ' bridge='^lan bridge (ports|interficies|fdb)'
 	if [[ " $1 " =~ $consulta ]] || [[ "$1" =~ $bridge ]]; then
@@ -94,7 +94,7 @@ fnc_debug_classe() {
 	fi
 }
 
-# Executa una ordre del servei registrant-la: fnc_debug_executa "ordre" funció...
+# Ejecuta una orden del servicio registrándola: fnc_debug_executa "orden" función...
 fnc_debug_executa() {
 	local ordre="$1" out inici rc c
 	shift
@@ -109,8 +109,8 @@ fnc_debug_executa() {
 	JSBACH_LOG_SERR=$(mktemp)
 	out=$(mktemp)
 
-	# Les comandes es substitueixen per funcions que les registren; els
-	# scripts fills (wan, lan, enrutar...) les hereten amb export -f
+	# Los comandos se sustituyen por funciones que los registran; los
+	# scripts hijos (wan, lan, enrutar...) las heredan con export -f
 	for c in $JSBACH_COMANDES_LOG; do
 		eval "$c() { fnc_debug_comanda $c \"\$@\"; }"
 		export -f "$c"
@@ -134,7 +134,7 @@ fnc_debug_executa() {
 	return "$rc"
 }
 
-# Ordre "log" del servei (no es registra)
+# Orden "log" del servicio (no se registra)
 fnc_debug_cli() {
 	local n
 	case "$1" in
@@ -150,13 +150,13 @@ fnc_debug_cli() {
 	buidar)
 		: > "$LOG_DEBUG"
 		rm -f "$LOG_DEBUG.1"
-		echo "Log buidat"
+		echo "Log vaciado"
 		;;
 	mida)
 		stat -c %s "$LOG_DEBUG" 2>/dev/null || echo 0
 		;;
 	*)
-		echo "Error: opcio desconeguda falta [ mostrar [N] [accions|tot] | buidar | mida ]"
+		echo "Error: opción desconocida, falta [ mostrar [N] [accions|tot] | buidar | mida ]"
 		;;
 	esac
 }

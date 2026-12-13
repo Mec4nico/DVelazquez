@@ -5,9 +5,9 @@ source "$DIR_SCRIPTS/utils/debug_log"
 	
 
 MSG="[ wan  enrutar  lan  log  desinstalar ]"#nou_comand
-MSG_ERROR="Error: opcio desconeguda falta $MSG"
+MSG_ERROR="Error: opción desconocida, falta $MSG"
 
-# Executa l'ordre rebuda (es registra al DEBUG-LOG)
+# Ejecuta la orden recibida (se registra en el DEBUG-LOG)
 fnc_cli_ordre() {
 	case "$Comando" in
 	"prompt")
@@ -27,7 +27,7 @@ fnc_cli_ordre() {
 		case "${Arguments%% *}" in
 		pla) bash "$DIR/$DIR_PROJECTE/install/uninstall_jsb" --pla ;;
 		confirmar) bash "$DIR/$DIR_PROJECTE/install/uninstall_jsb" --web ${Arguments#confirmar } ;;
-		*) echo "Ús: desinstalar pla | desinstalar confirmar <frase>" ;;
+		*) echo "Uso: desinstalar pla | desinstalar confirmar <frase>" ;;
 		esac
 		;;
 	#nova funcio
@@ -46,7 +46,7 @@ if [[ -n $ordre ]]; then
 	Arguments=$(echo $ordre | awk '{for (i=2; i<=NF; ++i)  printf $i " " }')
 
 	if [ "$Comando" = "log" ]; then
-		# Lectura del propi log: no es registra
+		# Lectura del propio log: no se registra
 		fnc_debug_cli $Arguments
 	else
 		fnc_debug_executa "$ordre" fnc_cli_ordre

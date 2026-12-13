@@ -1,24 +1,24 @@
 #!/bin/bash
 
 ######################################################################
-###  Estat
+###  Estado
 ######################################################################
 fnc_lan_estat() {
 	#echo fnc_lan_estat
 	
-	# Comprovem si el bridge br0 existeix i està actiu (UP) al sistema
+	# Comprobamos si el bridge br0 existe y está activo (UP) en el sistema
 	if ip link show br0 2>/dev/null | grep -q "UP"; then
 		echo "$ACTIVAT"
 		echo ""
 		echo "=================================================="
-		echo " ESTAT  INTERFÀCIES"
+		echo " ESTADO  INTERFACES"
 		echo "=================================================="
 		ip -br a l
 		echo "=================================================="
-		echo " ESTAT DETALLAT DEL BRIDGE "
+		echo " ESTADO DETALLADO DEL BRIDGE "
 		echo "=================================================="
 		echo ""
-		echo "--- VLANs configurades al Bridge ---"
+		echo "--- VLANs configuradas en el Bridge ---"
 		bridge vlan show
 	else
 		echo "$DESACTIVAT"

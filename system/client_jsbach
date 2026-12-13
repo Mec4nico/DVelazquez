@@ -4,7 +4,7 @@ IP="127.0.0.1"
 
 HISTFILE="$HOME/.jbs_cli_history"
 
-# Carrega historial existent
+# Carga el historial existente
 history -r "$HISTFILE" 2>/dev/null
 
 PROMPT=$(echo "prompt" | nc $IP 1234)
@@ -16,7 +16,7 @@ while true; do
 		cmd="help"
 	fi
 
-	# Guarda en historial (evita duplicats consecutius si vols)
+	# Guarda en el historial (evita duplicados consecutivos si quieres)
 	history -s "$cmd"
 	history -a "$HISTFILE"
 

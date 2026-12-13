@@ -1,7 +1,7 @@
 #!/bin/bash
 
 if [ $# -ne 1 ]; then
-	echo "Ús: $0 <nom_nou>"
+	echo "Uso: $0 <nombre_nuevo>"
 	exit 1
 fi
 
@@ -13,13 +13,13 @@ PLANTILLA="model"
 # Copiar la carpeta
 cp -R "$PLANTILLA" "$NOU_NOM"
 
-# Substituir el contingut dels fitxers
+# Sustituir el contenido de los ficheros
 find "$NOU_NOM" -type f -exec sed -i \
 	-e "s/model/$NOU_NOM/g" \
 	-e "s/MODEL/$NOU_NOM_UPPER/g" \
 	{} +
 
-#Afegir a jsbach_cli
+#Añadir a jsbach_cli
 sed -i "/#nova funcio/i\\
 \t\"$NOU_NOM\")\\
 \t\t\"\$DIR_$NOU_NOM_UPPER/$NOU_NOM\" \$Arguments\\
@@ -28,12 +28,12 @@ sed -i "/#nova funcio/i\\
 sed -i "s/]\"#nou_comand/ $NOU_NOM ]\"#nou_comand/" ../system/jsbach_cli
 
 
-#Afegir a variables
+#Añadir a variables
 sed -i "/#nou dir/i\\
 DIR_$NOU_NOM_UPPER=\"\$DIR_SCRIPTS/$NOU_NOM\"
 " ./utils/variables.conf
 
-# Renombrar fitxers i directoris
+# Renombrar ficheros y directorios
 find "$NOU_NOM" -depth | while read -r item; do
 	base=$(basename "$item")
 	dir=$(dirname "$item")
@@ -47,4 +47,4 @@ find "$NOU_NOM" -depth | while read -r item; do
 	fi
 done
 
-echo "Funcio creada a '$NOU_NOM'"
+echo "Función creada en '$NOU_NOM'"

@@ -2,11 +2,11 @@
 
 source ../../scripts/utils/web_comu
 
-fnc_web_capcalera "Inici" sidebar
+fnc_web_capcalera "Inicio" sidebar
 
 /bin/cat << EOM
-<div class="nav-title">Inici</div>
-<a class="nav-item actiu" href="/jsbach/main/estat.cgi" target="body"><span class="ico">&#9673;</span>Tauler</a>
+<div class="nav-title">Inicio</div>
+<a class="nav-item actiu" href="/jsbach/main/estat.cgi" target="body"><span class="ico">&#9673;</span>Panel</a>
 EOM
 
 fnc_web_peu

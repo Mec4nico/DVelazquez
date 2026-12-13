@@ -8,9 +8,9 @@ source "$SCRIPT_DIR/../utils/variables.conf"
 ###  MAIN
 ######################################################################
 
-MSG="Error: opcio desconeguda falta [ iniciar | aturar | configurar | estat ]"
+MSG="Error: opción desconocida, falta [ iniciar | aturar | configurar | estat ]"
 
-# Comprovem que hi hagi almenys un argument
+# Comprobamos que haya al menos un argumento
 if [ $# -lt 1 ]; then
 	echo "$MSG"
 	exit 1

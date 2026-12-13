@@ -72,13 +72,13 @@ Al final debe salir:
 ```
 🔒 Generant el certificat TLS autofirmat...
    Vàlid per a: DNS:localhost DNS:<nombre-del-pc> IP:127.0.0.1 IP:::1 IP:10.0.1.1
-   Empremta: 1B:0E:27:...
+   Huella: 1B:0E:27:...
 ...
 ✅ Servei jsbach_srv actiu (JSBACH_v0.x.y)
 🎵 JSBach instal·lat: https://localhost  (usuari admin / admin)
 ```
 
-Apunta la **empremta** (huella SHA-256 del certificado): sirve para comprobar en el navegador que el certificado es el de tu router.
+Apunta la **huella** (SHA-256 del certificado): sirve para comprobar en el navegador que el certificado es el de tu router.
 
 Apache y `jsbach_srv` quedan habilitados: **arrancan solos al encender el PC**.
 
@@ -89,21 +89,21 @@ Apache y `jsbach_srv` quedan habilitados: **arrancan solos al encender el PC**.
 ### Paso 4 — Entrar y cambiar la contraseña
 
 1. En el navegador: **localhost** (en el propio PC) o **la IP del PC** (desde otro equipo). Da igual cómo entres (`http://`, `https://`, con o sin ruta): siempre acabas en la **página de login** por HTTPS.
-2. La primera vez el navegador avisa de que **la conexión no es privada**: es normal, el certificado es **autofirmado** (lo ha creado el instalador, no una autoridad de Internet). La conexión sí va cifrada. Pulsa **Configuración avanzada → Continuar a localhost**. Si quieres comprobarlo, en el candado → certificado, la huella SHA-256 debe coincidir con la "Empremta" del instalador (`openssl x509 -in /etc/jsbach/tls/jsbach.crt -noout -fingerprint -sha256`).
+2. La primera vez el navegador avisa de que **la conexión no es privada**: es normal, el certificado es **autofirmado** (lo ha creado el instalador, no una autoridad de Internet). La conexión sí va cifrada. Pulsa **Configuración avanzada → Continuar a localhost**. Si quieres comprobarlo, en el candado → certificado, la huella SHA-256 debe coincidir con la "Huella" del instalador (`openssl x509 -in /etc/jsbach/tls/jsbach.crt -noout -fingerprint -sha256`).
 3. En la página de login: usuario `admin`, contraseña `admin` → **Entrar**.
-4. Arriba a la derecha, menú **☰ → Canviar contrasenya** (mínimo 8 caracteres).
+4. Arriba a la derecha, menú **☰ → Cambiar contraseña** (mínimo 8 caracteres).
    Después vuelve a entrar con la nueva contraseña.
 
-La sesión dura 1 hora; para salir: **☰ → Tancar sessió**.
+La sesión dura 1 hora; para salir: **☰ → Cerrar sesión**.
 
-Desde **☰ → Gestionar usuaris** (solo `admin`) puedes crear más usuarios. Los usuarios normales pueden usar la web pero no gestionar usuarios.
+Desde **☰ → Gestionar usuarios** (solo `admin`) puedes crear más usuarios. Los usuarios normales pueden usar la web pero no gestionar usuarios.
 
 ### Paso 5 — Elegir el puerto WAN
 
-1. Pestaña **WAN → Configuració**.
+1. Pestaña **WAN → Configuración**.
 2. Haz clic en el **puerto conectado a Internet** (el de tu router/ISP). Se marca en naranja.
 3. Modo **DHCP** (lo normal) o **Manual** (IP/máscara, puerta de enlace y DNS).
-4. **Desar**.
+4. **Guardar**.
 
 Los números de puerto (1, 2, 3…) siguen el orden de las tarjetas (`enp1s0`, `enp2s0`…). Para saber cuál es cuál, conecta un cable: el puerto con cable muestra el **punto verde**.
 
@@ -118,7 +118,7 @@ Pestaña **LAN → VLANs**. Ya existen **Admin (1)** y **DMZ (2)** (están prote
 
 ### Paso 7 — Puertos
 
-Pestaña **LAN → Ports**: frontal con todos los puertos. Haz clic en un puerto (o en **Modificar**) para ver todas las VLANs de ese puerto y elegir para cada una **Untagged / Tagged / —**.
+Pestaña **LAN → Puertos**: frontal con todos los puertos. Haz clic en un puerto (o en **Modificar**) para ver todas las VLANs de ese puerto y elegir para cada una **Untagged / Tagged / —**.
 
 - **Untagged (VLAN nativa)**: para un PC, impresora, etc. Solo puede haber **una** por puerto.
 - **Tagged**: para un switch gestionable, un punto de acceso o un servidor con VLANs (trunk).
@@ -156,7 +156,7 @@ Pestaña **LAN → DHCP**. Como en un router con switch gestionado, el DHCP es *
 
 - Cada puerto recibe las IPs de la VLAN que tiene **untagged** (PCs, impresoras...).
 - En un puerto **trunk**, cada VLAN **tagged** recibe las suyas (switch gestionable, punto de acceso con varias SSID).
-- Para que un puerto concreto reparta IPs de un rango: pon ese puerto *untagged* en una VLAN (LAN → Ports) y activa el DHCP de esa VLAN. La tarjeta de cada VLAN dice qué puertos recibirán IP.
+- Para que un puerto concreto reparta IPs de un rango: pon ese puerto *untagged* en una VLAN (LAN → Puertos) y activa el DHCP de esa VLAN. La tarjeta de cada VLAN dice qué puertos recibirán IP.
 
 En cada VLAN:
 
@@ -169,8 +169,8 @@ En cada VLAN:
 
 Abajo:
 
-- **Equips amb IP**: cada equipo que ha recibido IP, con su nombre, MAC, VLAN, **puerto** del router y cuándo caduca. **Fixar IP** le reserva esa IP.
-- **Reserves (IP fixa)**: una MAC siempre recibe la misma IP (servidores, impresoras). Mejor fuera del rango.
+- **Equipos con IP**: cada equipo que ha recibido IP, con su nombre, MAC, VLAN, **puerto** del router y cuándo caduca. **Fijar IP** le reserva esa IP.
+- **Reservas (IP fija)**: una MAC siempre recibe la misma IP (servidores, impresoras). Mejor fuera del rango.
 
 Los cambios se aplican al momento si la LAN está activa. El servidor (dnsmasq, solo DHCP) arranca y se para con la LAN.
 
@@ -188,8 +188,8 @@ Pestaña **DEBUG-LOG** (a la derecha de LAN): una terminal con todo lo que hace 
 ```
 
 - `jsbach>` orden recibida · `#` comando de Linux (con su **código** si falla) · en rojo los **errores** · atenuados los errores esperados (comprobaciones que el script ignora) · `→` respuesta a la web.
-- **Només errors** deja solo las órdenes que han fallado; el buscador filtra por cualquier texto (`br0`, `iptables`, `Error`...).
-- Por defecto se ven las **acciones**; "Tot" muestra también las consultas de estado que hace la web al cargar cada página.
+- **Solo errores** deja solo las órdenes que han fallado; el buscador filtra por cualquier texto (`br0`, `iptables`, `Error`...).
+- Por defecto se ven las **acciones**; "Todo (con consultas)" muestra también las consultas de estado que hace la web al cargar cada página.
 - El fichero es `/var/log/jsbach/debug.log` y se puede descargar desde la web.
 
 ### Paso 8 — Arrancar el router (en este orden)
@@ -198,11 +198,11 @@ Pestaña **DEBUG-LOG** (a la derecha de LAN): una terminal con todo lo que hace 
    ⚠️ Para NetworkManager y desactiva IPv6: el PC pierde la red "normal" de Ubuntu y pasa a gestionarla JSBach.
 2. **LAN → Iniciar** — crea `br0`, las VLANs y añade los puertos.
 3. **ENRUTAR → Iniciar** — activa el reenvío IPv4 y el NAT (MASQUERADE) por la interfaz WAN.
-   En **ENRUTAR → Estat** se ve el detalle: reenvío, NAT, interfaz de salida y conexiones traducidas.
+   En **ENRUTAR → Estado** se ve el detalle: reenvío, NAT, interfaz de salida y conexiones traducidas.
 
-En **INICI** (tablero) las tres tarjetas deben estar en verde **Actiu**.
+En **INICIO** (panel) las tres tarjetas deben estar en verde **Activo**.
 
-> Si cambias VLANs o puertos con la LAN ya activa, aparece **"Aplicar ara"**: reinicia la LAN para aplicar los cambios.
+> Si cambias VLANs o puertos con la LAN ya activa, aparece **"Aplicar ahora"**: reinicia la LAN para aplicar los cambios.
 
 ### Paso 9 — Conectar equipos
 
@@ -223,7 +223,7 @@ Comprueba con `ping 10.0.1.1` (router) y `ping 8.8.8.8` (Internet).
 | Qué | Cómo |
 |---|---|
 | Tras reiniciar el PC | La web y el servicio arrancan solos. La configuración se conserva, pero **WAN, LAN y Enrutar hay que iniciarlos** (paso 8). |
-| Parar el router | ENRUTAR → Aturar, LAN → Aturar, WAN → Aturar (vuelve NetworkManager). |
+| Parar el router | ENRUTAR → Detener, LAN → Detener, WAN → Detener (vuelve NetworkManager). |
 | Línea de comandos | `bash /usr/local/JSBach/system/client_jsbach` → `wan estat`, `lan estat`, `help`… |
 | Ver el log desde la consola | `sudo tail -f /var/log/jsbach/debug.log` |
 | Actualizar | `cd JSBach && git pull && sudo bash install/install_jsb` — se conservan la base de datos (VLANs y puertos), la WAN, el bridge y los usuarios. |
@@ -255,8 +255,8 @@ sudo bash install/install_jsb -d    # DESINSTALAR JSBach (pide la frase de confi
 
 Borra todo el programa y deja el PC con la configuración por defecto de Ubuntu.
 
-- **Desde la web** (solo el usuario `admin`): menú **☰ → Desinstal·lar JSBach**. La página muestra todo lo que se va a borrar. Pulsa **Desinstal·lar JSBach...**, escribe exactamente
-  `Si estoy seguro de que deseo borrarlo` y pulsa el botón rojo **OK** (no se activa hasta que la frase coincide). La web pasa a una pantalla de "Desinstal·lant..." y deja de responder en unos segundos.
+- **Desde la web** (solo el usuario `admin`): menú **☰ → Desinstalar JSBach**. La página muestra todo lo que se va a borrar. Pulsa **Desinstalar JSBach...**, escribe exactamente
+  `Si estoy seguro de que deseo borrarlo` y pulsa el botón rojo **OK** (no se activa hasta que la frase coincide). La web pasa a una pantalla de "Desinstalando..." y deja de responder en unos segundos.
 - **Desde la terminal**, con el instalador:
 
   ```bash
@@ -291,8 +291,8 @@ El instalador apunta lo que cambia en `/etc/jsbach/instalacio.conf`. Si JSBach s
 | La web se queda en blanco o da error 500 | `systemctl status jsbach_srv apache2` y `sudo tail /var/log/apache2/error_jsbach.log` |
 | No aparecen los puertos | Se muestran las tarjetas **cableadas** (también las de una VM: virtio, e1000, Hyper-V), no la Wi-Fi ni las interfaces virtuales (bridges, veth, docker). Si falta alguna, lístalas a mano en `/usr/local/JSBach/scripts/utils/variables.conf`: `INTERFICIES_FISIQUES="enp1s0 enp2s0 ..."` |
 | En una VM los equipos de la LAN no llegan a `10.0.x.1` | El hipervisor descarta las tramas que no son para la MAC de la tarjeta: activa el **modo promiscuo** (VirtualBox) o la **suplantación de MAC** (Hyper-V) en las tarjetas LAN. Ver la sección 6. |
-| He perdido la red al iniciar la WAN | Es normal (para NetworkManager). **WAN → Aturar** lo devuelve. Revisa que el puerto WAN elegido sea el del cable de Internet. |
-| WAN en DHCP pero "Inactiu" | El cable no llega a un router con DHCP, o el DNS no responde. Mira el detalle en **WAN → Estat**. |
+| He perdido la red al iniciar la WAN | Es normal (para NetworkManager). **WAN → Detener** lo devuelve. Revisa que el puerto WAN elegido sea el del cable de Internet. |
+| WAN en DHCP pero "Inactivo" | El cable no llega a un router con DHCP, o el DNS no responde. Mira el detalle en **WAN → Estado**. |
 | He olvidado la contraseña de admin | `sudo htpasswd -B /usr/local/JSBach/auth/jsbach.htpasswd admin` |
 
 ---
@@ -326,7 +326,7 @@ Imprescindible en las tarjetas **LAN** (2, 3, 4), o el bridge no recibirá el tr
 **Pasos**: instala JSBach (sección 2) y sigue los pasos 4 a 9. Consejos:
 
 - Trabaja desde la **consola de la VM**: al iniciar la WAN se para NetworkManager y una sesión SSH por la WAN se puede cortar.
-- La tarjeta 1 es la WAN: en **WAN → Configuració** elige ese puerto (normalmente `enp0s3` en VirtualBox, `eth0` en Hyper-V).
+- La tarjeta 1 es la WAN: en **WAN → Configuración** elige ese puerto (normalmente `enp0s3` en VirtualBox, `eth0` en Hyper-V).
 - Si algo falla, mira la pestaña **DEBUG-LOG**.
 
 ### Opción B — Sin tarjetas extra: laboratorio virtual (WSL o una VM con una sola tarjeta)

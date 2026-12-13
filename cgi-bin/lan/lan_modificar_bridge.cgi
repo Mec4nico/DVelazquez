@@ -13,15 +13,15 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
 fi
 
 if [ -z "${PORT_NUM[$iface]}" ] || [ "${PORT_ROL[$iface]}" != "lan" ]; then
-	fnc_web_capcalera "Port"
-	fnc_web_titol "Port"
-	fnc_web_error "El port indicat no existeix o no és un port LAN."
-	echo "<a class=\"btn\" href=\"lan_configurar_bridge.cgi\">Tornar als ports</a>"
+	fnc_web_capcalera "Puerto"
+	fnc_web_titol "Puerto"
+	fnc_web_error "El puerto indicado no existe o no es un puerto LAN."
+	echo "<a class=\"btn\" href=\"lan_configurar_bridge.cgi\">Volver a los puertos</a>"
 	fnc_web_peu
 	exit 0
 fi
 
-# VLANs que es mostren: les definides + les que el port tingui sense definir
+# VLANs que se muestran: las definidas + las que el puerto tenga sin definir
 mapfile -t VIDS_PORT < <( {
 	printf '%s\n' "${VLAN_VIDS[@]}"
 	[ "${PORT_UNTAG[$iface]}" != "0" ] && echo "${PORT_UNTAG[$iface]}"
@@ -30,7 +30,7 @@ mapfile -t VIDS_PORT < <( {
 
 if [ "$REQUEST_METHOD" = "POST" ]; then
 	if ! fnc_web_mateix_origen; then
-		ERROR="Petició rebutjada: origen no vàlid."
+		ERROR="Petición rechazada: origen no válido."
 	else
 		untag=0
 		tags=()
@@ -50,11 +50,11 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
 	fi
 fi
 
-fnc_web_capcalera "Port $iface"
-fnc_web_titol "Port ${PORT_NUM[$iface]} · $iface" "Tria la VLAN nativa (untagged) i les VLANs etiquetades (tagged) del port"
+fnc_web_capcalera "Puerto $iface"
+fnc_web_titol "Puerto ${PORT_NUM[$iface]} · $iface" "Elige la VLAN nativa (untagged) y las VLANs etiquetadas (tagged) del puerto"
 [ -n "$ERROR" ] && fnc_web_error "$ERROR"
 
-# Frontal: el port seleccionat ressaltat; els altres porten al seu editor
+# Frontal: el puerto seleccionado resaltado; los demás llevan a su editor
 echo "<div class=\"card\">"
 echo "<div class=\"faceplate\">"
 for p in "${PORT_IFACES[@]}"; do
@@ -74,7 +74,7 @@ echo "</div>"
 echo "<form method=\"POST\" action=\"lan_modificar_bridge.cgi\">"
 echo "<input type=\"hidden\" name=\"interface\" value=\"$(fnc_web_html "$iface")\">"
 echo "<table data-editor=\"port\">"
-echo "<tr><th>VLAN</th><th>VID</th><th>Xarxa</th><th>Pertinença</th></tr>"
+echo "<tr><th>VLAN</th><th>VID</th><th>Red</th><th>Pertenencia</th></tr>"
 for vid in "${VIDS_PORT[@]}"; do
 	estat=$(fnc_web_port_estat_vlan "${PORT_UNTAG[$iface]}" "${PORT_TAGS[$iface]}" "$vid")
 	nom_vlan=$(fnc_web_html "$(fnc_lan_nom_vlan "$vid")")
@@ -83,7 +83,7 @@ for vid in "${VIDS_PORT[@]}"; do
 		echo "  <td><b>$(fnc_web_html "${VLAN_NOM[$vid]}")</b></td>"
 		echo "  <td>$vid</td><td class=\"mono\">$(fnc_web_html "${VLAN_XARXA[$vid]}")</td>"
 	else
-		echo "  <td><b>VLAN $vid</b> <span class=\"chip\">sense xarxa</span></td><td>$vid</td><td class=\"muted\">—</td>"
+		echo "  <td><b>VLAN $vid</b> <span class=\"chip\">sin red</span></td><td>$vid</td><td class=\"muted\">—</td>"
 	fi
 	echo "  <td><div class=\"seg\" role=\"radiogroup\" aria-label=\"$nom_vlan\">"
 	for opcio in U T N; do
@@ -94,11 +94,11 @@ for vid in "${VIDS_PORT[@]}"; do
 	echo "  </div></td>"
 	echo "</tr>"
 done
-[ ${#VIDS_PORT[@]} -eq 0 ] && echo "<tr><td colspan=\"4\" class=\"muted\">No hi ha cap VLAN definida.</td></tr>"
+[ ${#VIDS_PORT[@]} -eq 0 ] && echo "<tr><td colspan=\"4\" class=\"muted\">No hay ninguna VLAN definida.</td></tr>"
 echo "</table>"
 echo "<div class=\"form-actions\">"
-echo "  <button type=\"submit\">Desar port</button>"
-echo "  <a class=\"btn\" href=\"lan_configurar_bridge.cgi\">Cancel·lar</a>"
+echo "  <button type=\"submit\">Guardar puerto</button>"
+echo "  <a class=\"btn\" href=\"lan_configurar_bridge.cgi\">Cancelar</a>"
 echo "</div>"
 echo "</form>"
 

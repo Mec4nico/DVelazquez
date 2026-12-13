@@ -1,22 +1,22 @@
 #!/bin/bash
 
 ######################################################################
-###  Servidor DHCP de la LAN (dnsmasq, només DHCP: sense DNS)
+###  Servidor DHCP de la LAN (dnsmasq, solo DHCP: sin DNS)
 ######################################################################
 #
-# Com en un router amb switch gestionat, el DHCP és per xarxa (VLAN): cada
-# VLAN pot repartir adreces d'un rang. Un port rep les adreces de la seva
-# VLAN untagged; en un port trunk, cada VLAN tagged rep les seves.
+# Como en un router con switch gestionado, el DHCP es por red (VLAN): cada
+# VLAN puede repartir direcciones de un rango. Un puerto recibe las direcciones de su
+# VLAN untagged; en un puerto trunk, cada VLAN tagged recibe las suyas.
 #
-# Ordres (lan dhcp ...):
-#   mostrar                                  vid|actiu|inici|fi|hores|dns (totes les VLANs)
+# Órdenes (lan dhcp ...):
+#   mostrar                                  vid|actiu|inici|fi|hores|dns (todas las VLANs)
 #   guardar <vid> <0|1> <inici> <fi> <hores> <dns1[,dns2]>
 #   reserves                                 mac|ip|nom|vid
-#   reservar <mac> <ip> [nom]                IP fixa per a un equip
-#   alliberar <mac>                          esborra una reserva
+#   reservar <mac> <ip> [nom]                IP fija para un equipo
+#   alliberar <mac>                          borra una reserva
 #   concessions                              mac|ip|nom|caduca(epoch)|vid|port
-#   estat                                    clau|valor (actiu, vlans, concessions)
-#   aplicar                                  torna a generar la configuració i reinicia el servidor
+#   estat                                    clave|valor (actiu, vlans, concessions)
+#   aplicar                                  vuelve a generar la configuración y reinicia el servidor
 
 DHCP_UNITAT="jsbach-dhcp"
 DHCP_DIR_RUN="/run/jsbach"
@@ -28,7 +28,7 @@ DHCP_DNS_DEFECTE="1.1.1.1,8.8.8.8"
 DHCP_HORES_DEFECTE=12
 
 ######################################################################
-###  Càlculs d'adreces
+###  Cálculos de direcciones
 ######################################################################
 
 fnc_ip2n() {
@@ -42,7 +42,7 @@ fnc_n2ip() {
 	echo "$((($1 >> 24) & 255)).$((($1 >> 16) & 255)).$((($1 >> 8) & 255)).$(($1 & 255))"
 }
 
-# Xarxa d'una adreça CIDR: escriu "xarxa broadcast màscara prefix" en números
+# Red de una dirección CIDR: escribe "red broadcast máscara prefijo" en números
 fnc_dhcp_xarxa() {
 	local ip="${1%/*}" prefix="${1#*/}" n mascara xarxa
 	n=$(fnc_ip2n "$ip")
@@ -51,12 +51,12 @@ fnc_dhcp_xarxa() {
 	echo "$xarxa $((xarxa | (~mascara & 0xFFFFFFFF))) $mascara $prefix"
 }
 
-# Dades d'una VLAN de la BD: "xarxa_cidr gateway_cidr" (buit si no existeix)
+# Datos de una VLAN de la BD: "xarxa_cidr gateway_cidr" (vacío si no existe)
 fnc_dhcp_vlan() {
 	sqlite3 "$DIR_BD/$BD" "SELECT lan.ip_xarxa, lan.ip_gateway FROM vlan JOIN lan ON vlan.lan_id = lan.id WHERE vlan.vid = $1;" | tr '|' ' '
 }
 
-# Rang per defecte d'una VLAN: .100 - .200 (o la meitat alta en xarxes petites)
+# Rango por defecto de una VLAN: .100 - .200 (o la mitad alta en redes pequeñas)
 fnc_dhcp_rang_defecte() {
 	local xarxa_cidr="$1" gw="${2%/*}" xarxa broadcast mascara prefix inici fi g
 	read -r xarxa broadcast mascara prefix <<< "$(fnc_dhcp_xarxa "$xarxa_cidr")"
@@ -73,27 +73,27 @@ fnc_dhcp_rang_defecte() {
 	echo "$(fnc_n2ip "$inici") $(fnc_n2ip "$fi")"
 }
 
-# Comprova un rang per a una VLAN. Escriu l'error (si n'hi ha) i retorna 1
+# Comprueba un rango para una VLAN. Escribe el error (si lo hay) y devuelve 1
 fnc_dhcp_valida_rang() {
 	local xarxa_cidr="$1" gw="${2%/*}" inici="$3" fi="$4" xarxa broadcast mascara prefix a b g
 	read -r xarxa broadcast mascara prefix <<< "$(fnc_dhcp_xarxa "$xarxa_cidr")"
 	a=$(fnc_ip2n "$inici"); b=$(fnc_ip2n "$fi"); g=$(fnc_ip2n "$gw")
 	if [ "$a" -le "$xarxa" ] || [ "$a" -ge "$broadcast" ] || [ "$b" -le "$xarxa" ] || [ "$b" -ge "$broadcast" ]; then
-		echo "Error: el rang ha de ser dins de la xarxa $xarxa_cidr (sense l'adreça de xarxa ni la de broadcast)"
+		echo "Error: el rango debe estar dentro de la red $xarxa_cidr (sin la dirección de red ni la de broadcast)"
 		return 1
 	fi
 	if [ "$a" -gt "$b" ]; then
-		echo "Error: l'adreça inicial ha de ser més petita o igual que la final"
+		echo "Error: la dirección inicial debe ser menor o igual que la final"
 		return 1
 	fi
 	if [ "$g" -ge "$a" ] && [ "$g" -le "$b" ]; then
-		echo "Error: el rang no pot incloure la porta d'enllaç ($gw)"
+		echo "Error: el rango no puede incluir la puerta de enlace ($gw)"
 		return 1
 	fi
 	return 0
 }
 
-# VLAN a la qual pertany una IP (buit si cap)
+# VLAN a la que pertenece una IP (vacío si ninguna)
 fnc_dhcp_vid_de_ip() {
 	local ip="$1" n vid xarxa_cidr gw xarxa broadcast resta
 	n=$(fnc_ip2n "$ip")
@@ -108,19 +108,19 @@ fnc_dhcp_vid_de_ip() {
 }
 
 ######################################################################
-###  Validacions
+###  Validaciones
 ######################################################################
 
 fnc_dhcp_valida_mac() {
 	[[ "$1" =~ ^[0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5}$ ]]
 }
 
-# Nom d'equip (hostname): lletres, xifres i guions
+# Nombre de equipo (hostname): letras, cifras y guiones
 fnc_dhcp_valida_nom() {
 	[[ "$1" =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$ ]]
 }
 
-# Llista de DNS: 1 a 3 IPv4 separades per comes
+# Lista de DNS: 1 a 3 IPv4 separadas por comas
 fnc_dhcp_valida_dns() {
 	local d
 	[[ "$1" =~ ^[0-9.]+(,[0-9.]+){0,2}$ ]] || return 1
@@ -130,10 +130,10 @@ fnc_dhcp_valida_dns() {
 }
 
 ######################################################################
-###  Configuració
+###  Configuración
 ######################################################################
 
-# vid|actiu|inici|fi|hores|dns de cada VLAN (valors per defecte si no s'ha configurat)
+# vid|actiu|inici|fi|hores|dns de cada VLAN (valores por defecto si no se ha configurado)
 fnc_dhcp_mostrar() {
 	local vid xarxa_cidr gw actiu inici fi hores dns
 	while IFS='|' read -r vid xarxa_cidr gw actiu inici fi hores dns; do
@@ -154,40 +154,40 @@ fnc_dhcp_guardar() {
 	local vid="$1" actiu="$2" inici="$3" fi="$4" hores="$5" dns="$6" dades xarxa_cidr gw
 
 	if [ $# -lt 6 ]; then
-		echo "Error: arguments: vid 0|1 inici fi hores dns"
+		echo "Error: argumentos: vid 0|1 inici fi hores dns"
 		return 1
 	fi
 	if ! fnc_valida_vid "$vid"; then
-		echo "Error: VID no vàlid. Ha de ser un número entre 1 i 4094"
+		echo "Error: VID no válido. Debe ser un número entre 1 y 4094"
 		return 1
 	fi
 	dades=$(fnc_dhcp_vlan "$vid")
 	if [ -z "$dades" ]; then
-		echo "Error: la VLAN $vid no existeix"
+		echo "Error: la VLAN $vid no existe"
 		return 1
 	fi
 	read -r xarxa_cidr gw <<< "$dades"
 	if [[ ! "$actiu" =~ ^[01]$ ]]; then
-		echo "Error: estat no vàlid (0 desactivat, 1 activat)"
+		echo "Error: estado no válido (0 desactivado, 1 activado)"
 		return 1
 	fi
 	if ! fnc_valida_ip "$inici" || ! fnc_valida_ip "$fi"; then
-		echo "Error: adreces del rang no vàlides. Format: 10.0.1.100"
+		echo "Error: direcciones del rango no válidas. Formato: 10.0.1.100"
 		return 1
 	fi
 	fnc_dhcp_valida_rang "$xarxa_cidr" "$gw" "$inici" "$fi" || return 1
 	if [[ ! "$hores" =~ ^[1-9][0-9]{0,3}$ ]] || [ "$hores" -gt 720 ]; then
-		echo "Error: durada de la concessió no vàlida (1 a 720 hores)"
+		echo "Error: duración de la concesión no válida (1 a 720 horas)"
 		return 1
 	fi
 	if ! fnc_dhcp_valida_dns "$dns"; then
-		echo "Error: DNS no vàlids. Una a tres IPv4 separades per comes: 1.1.1.1,8.8.8.8"
+		echo "Error: DNS no válidos. De una a tres IPv4 separadas por comas: 1.1.1.1,8.8.8.8"
 		return 1
 	fi
 
 	sqlite3 "$DIR_BD/$BD" "INSERT OR REPLACE INTO dhcp (vid, actiu, inici, fi, hores, dns)
 		VALUES ($vid, $actiu, '$inici', '$fi', $hores, '$dns');"
-	echo "OK DHCP VLAN $vid: $([ "$actiu" = 1 ] && echo "activat $inici - $fi" || echo desactivat)"
+	echo "OK DHCP VLAN $vid: $([ "$actiu" = 1 ] && echo "activado $inici - $fi" || echo desactivado)"
 	fnc_dhcp_aplicar >/dev/null
 }
 
@@ -203,34 +203,34 @@ fnc_dhcp_reservar() {
 	local mac="${1,,}" ip="$2" nom="$3" vid dades xarxa_cidr gw n ocupada
 
 	if [ $# -lt 2 ]; then
-		echo "Error: arguments: mac ip [nom]"
+		echo "Error: argumentos: mac ip [nom]"
 		return 1
 	fi
 	if ! fnc_dhcp_valida_mac "$mac"; then
-		echo "Error: MAC no vàlida. Format: 00:11:22:33:44:55"
+		echo "Error: MAC no válida. Formato: 00:11:22:33:44:55"
 		return 1
 	fi
 	if ! fnc_valida_ip "$ip"; then
-		echo "Error: IP no vàlida. Format: 10.0.1.50"
+		echo "Error: IP no válida. Formato: 10.0.1.50"
 		return 1
 	fi
 	if [ -n "$nom" ] && ! fnc_dhcp_valida_nom "$nom"; then
-		echo "Error: nom no vàlid. Lletres, xifres i guions (màxim 63)"
+		echo "Error: nombre no válido. Letras, cifras y guiones (máximo 63)"
 		return 1
 	fi
 	vid=$(fnc_dhcp_vid_de_ip "$ip")
 	if [ -z "$vid" ]; then
-		echo "Error: la IP $ip no és de cap VLAN"
+		echo "Error: la IP $ip no pertenece a ninguna VLAN"
 		return 1
 	fi
 	read -r xarxa_cidr gw <<< "$(fnc_dhcp_vlan "$vid")"
 	if [ "$ip" = "${gw%/*}" ]; then
-		echo "Error: $ip és la porta d'enllaç de la VLAN $vid"
+		echo "Error: $ip es la puerta de enlace de la VLAN $vid"
 		return 1
 	fi
 	ocupada=$(sqlite3 "$DIR_BD/$BD" "SELECT mac FROM dhcp_reserva WHERE ip = '$ip' AND mac <> '$mac';")
 	if [ -n "$ocupada" ]; then
-		echo "Error: la IP $ip ja està reservada per a $ocupada"
+		echo "Error: la IP $ip ya está reservada para $ocupada"
 		return 1
 	fi
 	sqlite3 "$DIR_BD/$BD" "INSERT OR REPLACE INTO dhcp_reserva (mac, ip, nom) VALUES ('$mac', '$ip', '$nom');"
@@ -242,19 +242,19 @@ fnc_dhcp_reservar() {
 fnc_dhcp_alliberar() {
 	local mac="${1,,}"
 	if ! fnc_dhcp_valida_mac "$mac"; then
-		echo "Error: MAC no vàlida. Format: 00:11:22:33:44:55"
+		echo "Error: MAC no válida. Formato: 00:11:22:33:44:55"
 		return 1
 	fi
 	if [ -z "$(sqlite3 "$DIR_BD/$BD" "SELECT mac FROM dhcp_reserva WHERE mac = '$mac';")" ]; then
-		echo "Error: no hi ha cap reserva per a $mac"
+		echo "Error: no hay ninguna reserva para $mac"
 		return 1
 	fi
 	sqlite3 "$DIR_BD/$BD" "DELETE FROM dhcp_reserva WHERE mac = '$mac';"
-	echo "OK reserva esborrada: $mac"
+	echo "OK reserva borrada: $mac"
 	fnc_dhcp_aplicar >/dev/null
 }
 
-# Quan una VLAN canvia de xarxa: si el rang ja no hi cap, es posa el per defecte
+# Cuando una VLAN cambia de red: si el rango ya no cabe, se pone el de por defecto
 fnc_dhcp_revisa_vlan() {
 	local vid="$1" xarxa_cidr gw inici fi
 	read -r xarxa_cidr gw <<< "$(fnc_dhcp_vlan "$vid")"
@@ -264,7 +264,7 @@ fnc_dhcp_revisa_vlan() {
 	if ! fnc_dhcp_valida_rang "$xarxa_cidr" "$gw" "$inici" "$fi" >/dev/null; then
 		read -r inici fi <<< "$(fnc_dhcp_rang_defecte "$xarxa_cidr" "$gw")"
 		sqlite3 "$DIR_BD/$BD" "UPDATE dhcp SET inici = '$inici', fi = '$fi' WHERE vid = $vid;"
-		echo "Avís: el rang DHCP de la VLAN $vid no cabia a la xarxa nova: ara és $inici - $fi"
+		echo "Aviso: el rango DHCP de la VLAN $vid no cabía en la red nueva: ahora es $inici - $fi"
 	fi
 }
 
@@ -283,28 +283,28 @@ fnc_dhcp_actiu() {
 fnc_dhcp_aturar() {
 	if fnc_dhcp_actiu; then
 		systemctl stop "$DHCP_UNITAT"
-		echo "Servidor DHCP aturat"
+		echo "Servidor DHCP detenido"
 	fi
 	systemctl reset-failed "$DHCP_UNITAT" 2>/dev/null
 	return 0
 }
 
-# Genera la configuració de dnsmasq i (re)arrenca el servidor si cal
+# Genera la configuración de dnsmasq y (re)arranca el servidor si hace falta
 fnc_dhcp_aplicar() {
 	local vid actiu inici fi hores dns xarxa_cidr gw xarxa broadcast mascara prefix
 	local mac ip nom n=0 conf
 
-	# Sense LAN no hi ha interfícies on servir
+	# Sin LAN no hay interfaces donde servir
 	if ! ip link show br0 &>/dev/null; then
 		fnc_dhcp_aturar
 		return 0
 	fi
 	if [ ! -x "$DHCP_DNSMASQ" ]; then
-		echo "Error: falta dnsmasq (paquet dnsmasq-base): sudo apt install dnsmasq-base"
+		echo "Error: falta dnsmasq (paquete dnsmasq-base): sudo apt install dnsmasq-base"
 		return 1
 	fi
 
-	conf="# Generat per JSBach (lan dhcp): no l'editis a mà
+	conf="# Generado por JSBach (lan dhcp): no lo edites a mano
 port=0
 dhcp-authoritative
 dhcp-leasefile=$DHCP_LEASES
@@ -312,7 +312,7 @@ log-facility=-
 "
 	while IFS='|' read -r vid actiu inici fi hores dns; do
 		[ "$actiu" = "1" ] || continue
-		# Només VLANs amb interfície creada (una VLAN nova s'activa en reiniciar la LAN)
+		# Solo VLANs con interfaz creada (una VLAN nueva se activa al reiniciar la LAN)
 		ip link show "br0.$vid" &>/dev/null || continue
 		read -r xarxa_cidr gw <<< "$(fnc_dhcp_vlan "$vid")"
 		read -r xarxa broadcast mascara prefix <<< "$(fnc_dhcp_xarxa "$xarxa_cidr")"
@@ -342,24 +342,24 @@ dhcp-option=tag:v$vid,option:dns-server,$dns
 
 	fnc_dhcp_actiu && systemctl stop "$DHCP_UNITAT"
 	systemctl reset-failed "$DHCP_UNITAT" 2>/dev/null
-	# Unitat pròpia: no depèn de jsbach_srv (si es reinicia el servei, el DHCP continua)
+	# Unidad propia: no depende de jsbach_srv (si se reinicia el servicio, el DHCP sigue)
 	systemd-run --quiet --collect --unit="$DHCP_UNITAT" \
 		--description="JSBach: servidor DHCP de la LAN" \
 		"$DHCP_DNSMASQ" --keep-in-foreground --conf-file="$DHCP_CONF"
 	sleep 0.5
 	if fnc_dhcp_actiu; then
-		echo "Servidor DHCP actiu: $n VLAN(s)"
+		echo "Servidor DHCP activo: $n VLAN(s)"
 	else
-		echo "Error: el servidor DHCP no ha arrencat: $(journalctl -u "$DHCP_UNITAT" -n 3 -o cat --no-pager 2>/dev/null | tr '\n' ' ')"
+		echo "Error: el servidor DHCP no ha arrancado: $(journalctl -u "$DHCP_UNITAT" -n 3 -o cat --no-pager 2>/dev/null | tr '\n' ' ')"
 		return 1
 	fi
 }
 
 ######################################################################
-###  Estat i concessions
+###  Estado y concesiones
 ######################################################################
 
-# mac|ip|nom|caduca|vid|port de les concessions vigents
+# mac|ip|nom|caduca|vid|port de las concesiones vigentes
 fnc_dhcp_concessions() {
 	local ara caduca mac ip nom resta vid
 	local -A port=()
@@ -390,7 +390,7 @@ fnc_dhcp_estat() {
 }
 
 ######################################################################
-###  Ordres
+###  Órdenes
 ######################################################################
 
 fnc_lan_dhcp() {
@@ -405,6 +405,6 @@ fnc_lan_dhcp() {
 	concessions) fnc_dhcp_concessions ;;
 	estat) fnc_dhcp_estat ;;
 	aplicar) fnc_dhcp_aplicar ;;
-	*) echo "Error: opció desconeguda falta [ mostrar | guardar | reserves | reservar | alliberar | concessions | estat | aplicar ]" ;;
+	*) echo "Error: opción desconocida, falta [ mostrar | guardar | reserves | reservar | alliberar | concessions | estat | aplicar ]" ;;
 	esac
 }

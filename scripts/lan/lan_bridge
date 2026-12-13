@@ -1,8 +1,8 @@
 #!/bin/bash
 
 ######################################################################
-###  Bridge br0: estat, ports, interfícies de VLAN, taula MAC i
-###  configuració (STP i temps de memòria de les MAC)
+###  Bridge br0: estado, puertos, interfaces de VLAN, tabla MAC y
+###  configuración (STP y tiempo de memoria de las MAC)
 ######################################################################
 
 BRIDGE_NOM="br0"
@@ -13,7 +13,7 @@ fnc_bridge_ageing_valid() {
 	[[ "$1" =~ ^[1-9][0-9]{0,6}$ ]] && [ "$1" -ge 10 ] && [ "$1" -le 1000000 ]
 }
 
-# Llegeix bridge.conf sense executar-lo (només valors vàlids)
+# Lee bridge.conf sin ejecutarlo (solo valores válidos)
 fnc_bridge_llegir_conf() {
 	local v
 	BRIDGE_STP=0
@@ -30,7 +30,7 @@ fnc_bridge_actiu() {
 	[ -d "$BRIDGE_SYS/bridge" ]
 }
 
-# lan bridge estat: clau|valor
+# lan bridge estat: clave|valor
 fnc_bridge_estat() {
 	fnc_bridge_llegir_conf
 	if fnc_bridge_actiu; then
@@ -46,7 +46,7 @@ fnc_bridge_estat() {
 	echo "ageing_conf|$BRIDGE_AGEING"
 }
 
-# lan bridge ports: interfície|estat dels ports membres del bridge
+# lan bridge ports: interfaz|estado de los puertos miembros del bridge
 fnc_bridge_ports() {
 	local f estat
 	fnc_bridge_actiu || return 0
@@ -58,13 +58,13 @@ fnc_bridge_ports() {
 		2) estat="learning" ;;
 		3) estat="forwarding" ;;
 		4) estat="blocking" ;;
-		*) estat="desconegut" ;;
+		*) estat="desconocido" ;;
 		esac
 		echo "${f##*/}|$estat"
 	done
 }
 
-# lan bridge interficies: interfície|vid|adreça|estat de les subinterfícies br0.<vid>
+# lan bridge interficies: interfaz|vid|dirección|estado de las subinterfaces br0.<vid>
 fnc_bridge_interficies() {
 	local f nom
 	for f in /sys/class/net/"$BRIDGE_NOM".*; do
@@ -75,7 +75,7 @@ fnc_bridge_interficies() {
 	done
 }
 
-# lan bridge fdb: mac|port|vlan|ip dels equips apresos pel bridge
+# lan bridge fdb: mac|puerto|vlan|ip de los equipos aprendidos por el bridge
 fnc_bridge_fdb() {
 	local -A ips=()
 	local ip mac resta port vlan
@@ -92,31 +92,31 @@ fnc_bridge_fdb() {
 	done
 }
 
-# lan bridge configurar <stp 0|1> <segons>
+# lan bridge configurar <stp 0|1> <segundos>
 fnc_bridge_configurar() {
 	local stp="$1" ageing="$2"
 	if ! [[ "$stp" =~ ^[01]$ ]]; then
-		echo "Error: STP ha de ser 0 (desactivat) o 1 (activat)"
+		echo "Error: STP debe ser 0 (desactivado) o 1 (activado)"
 		exit 1
 	fi
 	if ! fnc_bridge_ageing_valid "$ageing"; then
-		echo "Error: el temps de memòria de les MAC ha de ser entre 10 i 1000000 segons"
+		echo "Error: el tiempo de memoria de las MAC debe estar entre 10 y 1000000 segundos"
 		exit 1
 	fi
 
 	{
-		echo "# Configuració del bridge br0 (es desa des de la web: LAN → Bridge)"
-		echo "# BRIDGE_STP: 0 = Spanning Tree desactivat, 1 = activat"
-		echo "# BRIDGE_AGEING: segons que el bridge recorda la MAC d'un equip (10-1000000)"
+		echo "# Configuración del bridge br0 (se guarda desde la web: LAN → Bridge)"
+		echo "# BRIDGE_STP: 0 = Spanning Tree desactivado, 1 = activado"
+		echo "# BRIDGE_AGEING: segundos que el bridge recuerda la MAC de un equipo (10-1000000)"
 		echo "BRIDGE_STP=$stp"
 		echo "BRIDGE_AGEING=$ageing"
 	} > "$BRIDGE_CONF"
-	echo "Configuració del bridge desada"
+	echo "Configuración del bridge guardada"
 
 	if fnc_bridge_actiu; then
 		ip link set dev "$BRIDGE_NOM" type bridge stp_state "$stp" ageing_time $((ageing * 100))
-		# Sense STP el kernel deixa els ports en listening/learning fins que
-		# venç el temporitzador (~30 s): es passen a forwarding de seguida
+		# Sin STP el kernel deja los puertos en listening/learning hasta que
+		# vence el temporizador (~30 s): se pasan a forwarding enseguida
 		if [ "$stp" = "0" ]; then
 			local f
 			for f in "$BRIDGE_SYS"/brif/*; do
@@ -126,22 +126,22 @@ fnc_bridge_configurar() {
 				esac
 			done
 		fi
-		echo "Aplicada al bridge actiu"
+		echo "Aplicada al bridge activo"
 	fi
 }
 
-# lan bridge buidar: oblida les MAC apreses
+# lan bridge buidar: olvida las MAC aprendidas
 fnc_bridge_buidar() {
 	if ! fnc_bridge_actiu; then
-		echo "Error: la LAN està aturada"
+		echo "Error: la LAN está detenida"
 		exit 1
 	fi
 	ip link set dev "$BRIDGE_NOM" type bridge fdb_flush
-	echo "Taula MAC buidada"
+	echo "Tabla MAC vaciada"
 }
 
 fnc_lan_bridge() {
-	local msg="Error: opcio desconeguda falta [ estat | ports | interficies | fdb | configurar | buidar ]"
+	local msg="Error: opción desconocida, falta [ estat | ports | interficies | fdb | configurar | buidar ]"
 	local opcio="$1"
 	shift
 	case "$opcio" in

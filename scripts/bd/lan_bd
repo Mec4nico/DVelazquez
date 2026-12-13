@@ -5,7 +5,7 @@ fnc_lan_inici_bd() {
 	#echo fnc_lan_inici_bd
 		
 	######################################################################
-	# Creacio de taules
+	# Creación de tablas
 	######################################################################
 	
 	sqlite3 "$DIR_BD/$BD" "
@@ -29,7 +29,7 @@ fnc_lan_inici_bd() {
 		vlan_untag INTEGER DEFAULT '0', 
 		vlans_tag TEXT DEFAULT '0');
 
-	-- Servidor DHCP: un rang per VLAN (LAN → DHCP)
+	-- Servidor DHCP: un rango por VLAN (LAN → DHCP)
 	CREATE TABLE IF NOT EXISTS dhcp (
 		vid INTEGER PRIMARY KEY,
 		actiu INTEGER NOT NULL DEFAULT 0,
@@ -38,7 +38,7 @@ fnc_lan_inici_bd() {
 		hores INTEGER NOT NULL DEFAULT 12,
 		dns TEXT NOT NULL DEFAULT '1.1.1.1,8.8.8.8');
 
-	-- Reserves DHCP: IP fixa per a una MAC
+	-- Reservas DHCP: IP fija para una MAC
 	CREATE TABLE IF NOT EXISTS dhcp_reserva (
 		mac TEXT PRIMARY KEY,
 		ip TEXT NOT NULL UNIQUE,

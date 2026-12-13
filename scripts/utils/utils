@@ -1,37 +1,37 @@
 #!/bin/bash
 
 ######################################################################
-###  Validacions d'entrada
+###  Validaciones de entrada
 ######################################################################
 
-# Octet IPv4 0-255 sense zeros a l'esquerra (evita 010 = octal)
+# Octeto IPv4 0-255 sin ceros a la izquierda (evita 010 = octal)
 OCTET='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
 REGEX_IP="^${OCTET}\.${OCTET}\.${OCTET}\.${OCTET}$"
 REGEX_IP_CIDR="^${OCTET}\.${OCTET}\.${OCTET}\.${OCTET}/(3[0-2]|[12]?[0-9])$"
-# VID 1-4094: el regex descarta zeros a l'esquerra i més de 4 xifres
+# VID 1-4094: el regex descarta ceros a la izquierda y más de 4 cifras
 REGEX_VID='^[1-9][0-9]{0,3}$'
 
-# IPv4 sense màscara. p.e. 192.168.1.1
+# IPv4 sin máscara. p. ej. 192.168.1.1
 fnc_valida_ip() {
 	[[ "$1" =~ $REGEX_IP ]]
 }
 
-# IPv4 amb màscara CIDR /0-/32. p.e. 10.0.1.1/24
+# IPv4 con máscara CIDR /0-/32. p. ej. 10.0.1.1/24
 fnc_valida_ip_cidr() {
 	[[ "$1" =~ $REGEX_IP_CIDR ]]
 }
 
-# VLAN ID vàlid: 1-4094 (0 i 4095 són reservats)
+# VLAN ID válido: 1-4094 (0 y 4095 están reservados)
 fnc_valida_vid() {
 	[[ "$1" =~ $REGEX_VID ]] && [ "$1" -le 4094 ]
 }
 
-# VID o 0 (0 = sense VLAN untag al port del bridge)
+# VID o 0 (0 = sin VLAN untag en el puerto del bridge)
 fnc_valida_vid_o_zero() {
 	[ "$1" = "0" ] || fnc_valida_vid "$1"
 }
 
-# Llista de VIDs separats per comes (p.e. 10,20,30) o 0 (cap VLAN tag)
+# Lista de VIDs separados por comas (p. ej. 10,20,30) o 0 (ninguna VLAN tag)
 fnc_valida_llista_vids() {
 	local llista="$1" vid
 
@@ -43,21 +43,21 @@ fnc_valida_llista_vids() {
 	done
 }
 
-# Nom de VLAN: lletres, xifres, _ . - (sense espais: el CLI separa per espais)
+# Nombre de VLAN: letras, cifras, _ . - (sin espacios: el CLI separa por espacios)
 fnc_valida_nom_vlan() {
 	[[ "$1" =~ ^[A-Za-z0-9_.-]{1,32}$ ]]
 }
 
 ######################################################################
-###  Ports físics
+###  Puertos físicos
 ######################################################################
 
-# Directori de sysfs de les interfícies (configurable per a proves)
+# Directorio de sysfs de las interfaces (configurable para pruebas)
 SYS_NET="${SYS_NET:-/sys/class/net}"
 
-# Interfícies físiques cablejades. Si INTERFICIES_FISIQUES (variables.conf)
-# té valor, s'utilitza aquesta llista; si no, es detecten les que tenen
-# dispositiu real (/sys/class/net/X/device) i no són Wi-Fi.
+# Interfaces físicas cableadas. Si INTERFICIES_FISIQUES (variables.conf)
+# tiene valor, se usa esa lista; si no, se detectan las que tienen
+# dispositivo real (/sys/class/net/X/device) y no son Wi-Fi.
 fnc_interfaces_fisiques() {
 	local iface nom
 
@@ -74,7 +74,7 @@ fnc_interfaces_fisiques() {
 	done | sort -V
 }
 
-# Interfície WAN configurada (buida si no n'hi ha)
+# Interfaz WAN configurada (vacía si no hay ninguna)
 fnc_interface_wan() {
 	(
 		source "$DIR_WAN/wan.conf" 2>/dev/null
@@ -82,7 +82,7 @@ fnc_interface_wan() {
 	)
 }
 
-# Ports disponibles per al bridge LAN: físics excepte la WAN
+# Puertos disponibles para el bridge LAN: físicos excepto la WAN
 fnc_ports_lan() {
 	local wan
 	wan=$(fnc_interface_wan)

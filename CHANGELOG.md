@@ -13,6 +13,19 @@ Cada versión tiene su etiqueta git `v<versión>`. Las versiones publicadas ante
 
 ---
 
+## 0.7.0 — 2026-12-13 (beta)
+
+JSBach pasa del catalán al español.
+
+- **Web**: todas las páginas, menús, botones, avisos y mensajes (`lang="es"`). Ejemplos: Estado, Detener, Guardar, Puertos, Equipos con IP, Fijar IP, Cerrar sesión, Desinstalar JSBach.
+- **Mensajes del router**: errores de validación, avisos y respuestas de WAN, LAN, DHCP, Enrutar y DEBUG-LOG ("Ya está activo", "VID no válido"...).
+- **Instalador y desinstalador**: mensajes, ayuda (`-h`) y plan de desinstalación. El desinstalador reconoce también el registro de instalaciones antiguas escrito en catalán.
+- **Comentarios** del código y **pruebas** (descripciones y secciones).
+- **No cambian**, para no romper nada: las órdenes de la consola (`wan iniciar`, `lan aturar`, `enrutar estat`...), los nombres de funciones, ficheros y variables, la base de datos y los estados `ACTIVAT`/`DESACTIVAT` que se intercambian internamente.
+- Corrección: `wan configurar` con una opción desconocida mostraba el nombre de una función pegado al mensaje.
+- README actualizado con los nombres nuevos de la web.
+- Pruebas: 261 correctas.
+
 ## 0.6.0 — 2026-12-13 (beta)
 
 Servidor DHCP en la LAN.

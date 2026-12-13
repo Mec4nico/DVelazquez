@@ -8,10 +8,10 @@ PROMPT=$(fnc_jsbach prompt)
 NOM_HOST=$(hostname 2>/dev/null)
 
 echo "<!DOCTYPE html>"
-echo "<html lang='ca'>"
+echo "<html lang='es'>"
 echo "<head>"
 echo "<meta charset='utf-8'>"
-echo "<title>Administrant el Router</title>"
+echo "<title>Administrando el router</title>"
 
 cat ../utils/styles.css
 
@@ -52,7 +52,7 @@ echo "</script>"
   <nav class="topnav">
 EOM
 
-echo "  <button onclick='inici()' class='actiu'>INICI</button>"
+echo "  <button onclick='inici()' class='actiu'>INICIO</button>"
 echo "  <button onclick='wan()'>WAN</button>"
 echo "  <button onclick='enrutar()'>ENRUTAR</button>"
 echo "  <button onclick='lan()'>LAN</button>"
@@ -61,7 +61,7 @@ echo "  <button onclick='debuglog()'>DEBUG-LOG</button>"
 
 /bin/cat <<EOM
   </nav>
-  <button class="compte-boto" onclick="window.top.toggleCompte()" aria-label="Menú del compte" title="Compte">
+  <button class="compte-boto" onclick="window.top.toggleCompte()" aria-label="Menú de la cuenta" title="Cuenta">
     <span class="avatar">$(fnc_web_html "${USUARI_ACTUAL:0:1}")</span>
     <span class="hamb">&#9776;</span>
   </button>

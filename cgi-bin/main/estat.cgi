@@ -1,13 +1,13 @@
 #!/bin/bash
 
-# Tauler d'inici: resum de tots els mòduls
+# Panel de inicio: resumen de todos los módulos
 
 source ../../scripts/utils/web_lan
 
-fnc_web_capcalera "Tauler"
+fnc_web_capcalera "Panel"
 fnc_lan_carregar
 
-fnc_web_titol "Tauler" "Resum de l'estat del router"
+fnc_web_titol "Panel" "Resumen del estado del router"
 
 estat_wan=$(fnc_jsbach wan estat | head -n 1)
 detall_enr=$(fnc_jsbach enrutar estat detall)
@@ -22,7 +22,7 @@ while IFS='|' read -r clau valor; do
 	[ -n "$clau" ] && DHCP_ESTAT[$clau]="$valor"
 done < <(fnc_jsbach lan dhcp estat)
 if [ "${DHCP_ESTAT[actiu]}" = "1" ]; then
-	txt_dhcp="Actiu · $(tr ',' '\n' <<< "${DHCP_ESTAT[vlans]}" | grep -c .) VLAN(s), ${DHCP_ESTAT[concessions]:-0} equip(s)"
+	txt_dhcp="Activo · $(tr ',' '\n' <<< "${DHCP_ESTAT[vlans]}" | grep -c .) VLAN(s), ${DHCP_ESTAT[concessions]:-0} equipo(s)"
 else
 	txt_dhcp="No"
 fi
@@ -36,32 +36,32 @@ done
 <div class="grid">
   <div class="card">
     <div class="card-head"><span class="stat-label">Internet (WAN)</span>$(fnc_web_badge "$estat_wan")</div>
-    <div class="stat-row"><span class="muted">Interfície</span><span class="mono">$(fnc_web_html "${wan_int:-—}")</span></div>
-    <div class="stat-row"><span class="muted">Mode</span><b>$(fnc_web_html "${wan_mode^^}")</b></div>
-    <div class="stat-row"><span class="muted">Adreça</span><span class="mono">$(fnc_web_html "${wan_ip:-—}")</span></div>
+    <div class="stat-row"><span class="muted">Interfaz</span><span class="mono">$(fnc_web_html "${wan_int:-—}")</span></div>
+    <div class="stat-row"><span class="muted">Modo</span><b>$(fnc_web_html "${wan_mode^^}")</b></div>
+    <div class="stat-row"><span class="muted">Dirección</span><span class="mono">$(fnc_web_html "${wan_ip:-—}")</span></div>
   </div>
   <div class="card">
-    <div class="card-head"><span class="stat-label">Enrutament</span>$(fnc_web_badge "$estat_enr")</div>
-    <div class="stat-row"><span class="muted">Reenviament IPv4</span><b>$(sysctl -n net.ipv4.ip_forward 2>/dev/null | sed 's/1/Sí/;s/0/No/')</b></div>
+    <div class="card-head"><span class="stat-label">Enrutamiento</span>$(fnc_web_badge "$estat_enr")</div>
+    <div class="stat-row"><span class="muted">Reenvío IPv4</span><b>$(sysctl -n net.ipv4.ip_forward 2>/dev/null | sed 's/1/Sí/;s/0/No/')</b></div>
     <div class="stat-row"><span class="muted">NAT</span><b>$nat_enr</b></div>
-    <div class="stat-row"><span class="muted">Sortida per</span><span class="mono">$(fnc_web_html "${wan_int:-—}")</span></div>
+    <div class="stat-row"><span class="muted">Salida por</span><span class="mono">$(fnc_web_html "${wan_int:-—}")</span></div>
   </div>
   <div class="card">
     <div class="card-head"><span class="stat-label">LAN</span>$(fnc_web_badge "$estat_lan")</div>
     <div class="stat-row"><span class="muted">VLANs</span><b>${#VLAN_VIDS[@]}</b></div>
-    <div class="stat-row"><span class="muted">Ports LAN</span><b>$ports_lan</b></div>
+    <div class="stat-row"><span class="muted">Puertos LAN</span><b>$ports_lan</b></div>
     <div class="stat-row"><span class="muted">DHCP</span><a href="/jsbach/lan/lan_dhcp.cgi"><b>$(fnc_web_html "$txt_dhcp")</b></a></div>
   </div>
 </div>
 EOM
 
-echo "<div class=\"card\"><div class=\"card-head\"><h3>Ports</h3><span class=\"muted\">Fes clic a un port per configurar-lo</span></div>"
+echo "<div class=\"card\"><div class=\"card-head\"><h3>Puertos</h3><span class=\"muted\">Haz clic en un puerto para configurarlo</span></div>"
 fnc_lan_frontal_resum
 fnc_lan_llegenda
 echo "</div>"
 
 echo "<div class=\"card\"><div class=\"card-head\"><h3>VLANs</h3><a class=\"btn btn-sm\" href=\"/jsbach/lan/lan_configurar_vlan.cgi\">Gestionar</a></div>"
-echo "<table><tr><th>Nom</th><th>VID</th><th>Xarxa</th><th>Ports</th></tr>"
+echo "<table><tr><th>Nombre</th><th>VID</th><th>Red</th><th>Puertos</th></tr>"
 for vid in "${VLAN_VIDS[@]}"; do
 	echo "<tr><td><b>$(fnc_web_html "${VLAN_NOM[$vid]}")</b></td><td>$vid</td><td class=\"mono\">$(fnc_web_html "${VLAN_XARXA[$vid]}")</td><td>$(fnc_lan_ports_mini "$vid")</td></tr>"
 done

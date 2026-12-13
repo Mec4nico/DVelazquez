@@ -4,9 +4,9 @@
 fnc_lan_config_bridge_guardar() {
 	#echo fnc_lan_config_bridge_guardar
 	
-	MSG="Error: son tres arguments: intefaç untag tag"
+	MSG="Error: son tres argumentos: interfaz untag tag"
 
-	# Comprovem que hi hagi almenys un argument
+	# Comprobamos que haya al menos un argumento
 	if [ $# -lt 3 ]; then
 		echo "$MSG"
 		exit 1
@@ -17,11 +17,11 @@ fnc_lan_config_bridge_guardar() {
 	vlans_tag=$3
 
 	if ! fnc_valida_vid_o_zero "$vlan_untag"; then
-		echo "Error: VLAN untag no vàlida. Ha de ser 0 (cap) o un VID entre 1 i 4094"
+		echo "Error: VLAN untag no válida. Debe ser 0 (ninguna) o un VID entre 1 y 4094"
 		exit 1
 	fi
 	if ! fnc_valida_llista_vids "$vlans_tag"; then
-		echo "Error: VLANs tag no vàlides. Ha de ser 0 (cap) o VIDs 1-4094 separats per comes (p.e. 10,20)"
+		echo "Error: VLANs tag no válidas. Debe ser 0 (ninguna) o VIDs 1-4094 separados por comas (p. ej. 10,20)"
 		exit 1
 	fi
 	
@@ -38,9 +38,9 @@ fnc_lan_config_bridge_esborrar() {
 	#echo fnc_lan_config_bridge_esborrar
 	
 		
-	MSG="Error: un argument: interfaç "
+	MSG="Error: un argumento: interfaz "
 
-	# Comprovem que hi hagi almenys un argument
+	# Comprobamos que haya al menos un argumento
 	if [ $# -lt 1 ]; then
 		echo "$MSG"
 		exit 1
@@ -58,9 +58,9 @@ fnc_lan_config_bridge_esborrar() {
 fnc_lan_config_bridge_modificar() {
 	#echo fnc_lan_config_bridge_modificar
 	
-	MSG="Error: son tres arguments: intefaç untag tag"
+	MSG="Error: son tres argumentos: interfaz untag tag"
 
-	# Comprovem que hi hagi almenys un argument
+	# Comprobamos que haya al menos un argumento
 	if [ $# -lt 3 ]; then
 		echo "$MSG"
 		exit 1
@@ -71,11 +71,11 @@ fnc_lan_config_bridge_modificar() {
 	vlans_tag=$3
 
 	if ! fnc_valida_vid_o_zero "$vlan_untag"; then
-		echo "Error: VLAN untag no vàlida. Ha de ser 0 (cap) o un VID entre 1 i 4094"
+		echo "Error: VLAN untag no válida. Debe ser 0 (ninguna) o un VID entre 1 y 4094"
 		exit 1
 	fi
 	if ! fnc_valida_llista_vids "$vlans_tag"; then
-		echo "Error: VLANs tag no vàlides. Ha de ser 0 (cap) o VIDs 1-4094 separats per comes (p.e. 10,20)"
+		echo "Error: VLANs tag no válidas. Debe ser 0 (ninguna) o VIDs 1-4094 separados por comas (p. ej. 10,20)"
 		exit 1
 	fi
 	
@@ -101,53 +101,53 @@ fnc_lan_config_bridge_mostrar_interfaces() {
 	for iface in /sys/class/net/*; do
 		iface_name=$(basename "$iface")
 		
-		# Excloure loopback i br0
+		# Excluir loopback y br0
 		if [ "$iface_name" = "lo" ] || [ "$iface_name" = "br0" ]; then
 			continue
 		fi
 		
-		# Excloure interfícies virtuals o subinterfícies (que contenen '.' o fan servei de VLAN)
+		# Excluir interfaces virtuales o subinterfaces (que contienen '.' o se usan para VLAN)
 		if echo "$iface_name" | grep -q "\."; then
 			continue
 		fi
 		
-		# Excloure interfícies wifi (si existeix el directori wireless dins de la interfície)
+		# Excluir interfaces wifi (si existe el directorio wireless dentro de la interfaz)
 		if [ -d "/sys/class/net/$iface_name/wireless" ]; then
 			continue
 		fi
 		
-		# Comprovar si ja està registrada a la base de dades (bridge_ports)
+		# Comprobar si ya está registrada en la base de datos (bridge_ports)
 		existeix=$(sqlite3 "$DIR_BD/$BD" "SELECT COUNT(*) FROM bridge_ports WHERE interface='$iface_name';")
 		
 		if [ "$existeix" -eq 0 ]; then
-			# Comprovar si la interfície està activa (operstate == up) o té una adreça IP assignada
-			# Si vols ometre-la tant si té IP com si està activa, fem la comprovació:
+			# Comprobar si la interfaz está activa (operstate == up) o tiene una dirección IP asignada
+			# Si quieres omitirla tanto si tiene IP como si está activa, hacemos la comprobación:
 			
-			# Comprovem si té IP IPv4 assignada
+			# Comprobamos si tiene IP IPv4 asignada
 			te_ip=$(ip -4 addr show dev "$iface_name" 2>/dev/null | grep -q "inet " && echo "si" || echo "no")
 			
-			# Comprovem si l'estat operatiu és 'up'
+			# Comprobamos si el estado operativo es 'up'
 			estat_up=0
 			if [ -f "/sys/class/net/$iface_name/operstate" ]; then
 				[ "$(cat /sys/class/net/$iface_name/operstate)" = "up" ] && estat_up=1
 			fi
 			
-			# Si està activa (up) O té IP assignada, la saltem (no la mostrem)
+			# Si está activa (up) O tiene IP asignada, la saltamos (no la mostramos)
 			if [ "$te_ip" = "si" ] || [ "$estat_up" -eq 1 ]; then
 				continue
 			fi
 			
-			# Si no té IP i no està activa, la mostrem com a opció lliure
+			# Si no tiene IP y no está activa, la mostramos como opción libre
 			echo "$iface_name"
 		fi
 	done
 }
 
 ######################################################################
-###  Ports físics i pertinença a VLANs (interfície gràfica)
+###  Puertos físicos y pertenencia a VLANs (interfaz gráfica)
 ######################################################################
 
-# Una línia per port físic: interfície|rol(wan/lan)|estat|velocitat|untag|tags
+# Una línea por puerto físico: interfaz|rol(wan/lan)|estado|velocidad|untag|tags
 fnc_lan_config_bridge_mostrar_ports() {
 	local wan iface rol estat vel fila untag tags
 
@@ -173,7 +173,7 @@ fnc_lan_config_bridge_mostrar_ports() {
 	done
 }
 
-# Desa la configuració d'un port. Si no té cap VLAN, el treu del bridge.
+# Guarda la configuración de un puerto. Si no tiene ninguna VLAN, lo saca del bridge.
 fnc_lan_port_desar() {
 	local iface="$1" untag="$2" tags="$3"
 
@@ -188,16 +188,16 @@ fnc_lan_port_desar() {
 	fi
 }
 
-# Llista de VIDs normalitzada: ordenada, sense repetits ni 0. Buit -> 0
+# Lista de VIDs normalizada: ordenada, sin repetidos ni 0. Vacía -> 0
 fnc_lan_normalitza_tags() {
 	local llista
 	llista=$(echo "$1" | tr ',' '\n' | grep -E '^[0-9]+$' | grep -vx 0 | sort -n -u | paste -sd, -)
 	echo "${llista:-0}"
 }
 
-# Estableix la configuració completa d'un port: interfície untag tags
+# Establece la configuración completa de un puerto: interfaz untag tags
 fnc_lan_config_bridge_establir() {
-	MSG="Error: son tres arguments: interfaç untag tags"
+	MSG="Error: son tres argumentos: interfaz untag tags"
 
 	if [ $# -lt 3 ]; then
 		echo "$MSG"
@@ -207,26 +207,26 @@ fnc_lan_config_bridge_establir() {
 	local iface="$1" untag="$2" tags="$3"
 
 	if ! fnc_es_port_lan "$iface"; then
-		echo "Error: $iface no és un port LAN físic"
+		echo "Error: $iface no es un puerto LAN físico"
 		exit 1
 	fi
 	if ! fnc_valida_vid_o_zero "$untag"; then
-		echo "Error: VLAN untag no vàlida. Ha de ser 0 (cap) o un VID entre 1 i 4094"
+		echo "Error: VLAN untag no válida. Debe ser 0 (ninguna) o un VID entre 1 y 4094"
 		exit 1
 	fi
 	if ! fnc_valida_llista_vids "$tags"; then
-		echo "Error: VLANs tag no vàlides. Ha de ser 0 (cap) o VIDs 1-4094 separats per comes (p.e. 10,20)"
+		echo "Error: VLANs tag no válidas. Debe ser 0 (ninguna) o VIDs 1-4094 separados por comas (p. ej. 10,20)"
 		exit 1
 	fi
 
-	# Una VLAN no pot ser alhora untagged i tagged al mateix port
+	# Una VLAN no puede ser a la vez untagged y tagged en el mismo puerto
 	tags=$(fnc_lan_normalitza_tags "$(echo "$tags" | tr ',' '\n' | grep -vx -- "$untag" | paste -sd, -)")
 
 	fnc_lan_port_desar "$iface" "$untag" "$tags"
 	echo "OK $iface untag=$untag tags=$tags"
 }
 
-# Canvia la pertinença d'un port a una VLAN: U (untagged), T (tagged), N (cap)
+# Cambia la pertenencia de un puerto a una VLAN: U (untagged), T (tagged), N (ninguna)
 fnc_lan_port_vlan_estat() {
 	local iface="$1" vid="$2" estat="$3" fila untag tags
 
@@ -235,7 +235,7 @@ fnc_lan_port_vlan_estat() {
 	tags=0
 	[ -n "$fila" ] && IFS='|' read -r untag tags <<< "$fila"
 
-	# Traiem la VLAN de la llista de tagged i, si era la nativa, també
+	# Quitamos la VLAN de la lista de tagged y, si era la nativa, también
 	tags=$(echo "$tags" | tr ',' '\n' | grep -vx -- "$vid" | paste -sd, -)
 	[ "$untag" = "$vid" ] && untag=0
 

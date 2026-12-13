@@ -12,7 +12,7 @@ fnc_wan_iniciar() {
 		systemctl stop NetworkManager
 		sysctl -w net.ipv6.conf.all.disable_ipv6=1
 		sysctl -w net.ipv6.conf.default.disable_ipv6=1
-		# El loopback (::1) no surt de la màquina: es manté per a la web local
+		# El loopback (::1) no sale de la máquina: se mantiene para la web local
 		sysctl -w net.ipv6.conf.lo.disable_ipv6=0
 		dhcpcd "$WAN_INT"
 		;;
@@ -21,7 +21,7 @@ fnc_wan_iniciar() {
 		systemctl stop NetworkManager
 		sysctl -w net.ipv6.conf.all.disable_ipv6=1
 		sysctl -w net.ipv6.conf.default.disable_ipv6=1
-		# El loopback (::1) no surt de la màquina: es manté per a la web local
+		# El loopback (::1) no sale de la máquina: se mantiene para la web local
 		sysctl -w net.ipv6.conf.lo.disable_ipv6=0
 		ip a a $WAN_IP_MASC dev $WAN_INT
 		ip l s dev $WAN_INT up
@@ -34,7 +34,7 @@ fnc_wan_iniciar() {
 }
 
 ######################################################################
-###  Aturar
+###  Detener
 ######################################################################
 fnc_wan_aturar() {
 	#echo fnc_wan_aturar
@@ -42,8 +42,8 @@ fnc_wan_aturar() {
 	case "$WAN_MODE" in
 	dhcp)
 		dhcpcd -k "$WAN_INT"  2>&1 
-		# Si el dhcpcd ja no hi era (p. ex. un reinici antic de jsbach_srv l'havia
-		# matat), l'adreça hauria quedat a la interfície
+		# Si el dhcpcd ya no estaba (p. ej. un reinicio antiguo de jsbach_srv lo había
+		# matado), la dirección se habría quedado en la interfaz
 		ip -4 addr flush dev "$WAN_INT" 2>/dev/null
 		sysctl -w net.ipv6.conf.all.disable_ipv6=0
 		sysctl -w net.ipv6.conf.default.disable_ipv6=0

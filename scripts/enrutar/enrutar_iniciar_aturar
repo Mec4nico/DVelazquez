@@ -1,13 +1,13 @@
 #!/bin/bash
 
-# Enrutament: reenviament IPv4 + NAT (MASQUERADE) de la LAN cap a la WAN.
-# Les regles de JSBach porten el comentari $ENRUTAR_COMENTARI per poder-les
-# esborrar totes encara que s'hagi canviat la interfície WAN.
+# Enrutamiento: reenvío IPv4 + NAT (MASQUERADE) de la LAN hacia la WAN.
+# Las reglas de JSBach llevan el comentario $ENRUTAR_COMENTARI para poder
+# borrarlas todas aunque se haya cambiado la interfaz WAN.
 
 ENRUTAR_COMENTARI="jsbach-nat"
 
-# Esborra totes les regles MASQUERADE de JSBach (i la forma antiga sense
-# comentari a la WAN actual)
+# Borra todas las reglas MASQUERADE de JSBach (y la forma antigua sin
+# comentario en la WAN actual)
 fnc_enrutar_esborra_nat() {
 	local regla
 	iptables -t nat -S POSTROUTING 2>/dev/null | grep -- "--comment $ENRUTAR_COMENTARI" | while read -r -a regla; do
@@ -22,32 +22,32 @@ fnc_enrutar_esborra_nat() {
 fnc_enrutar_iniciar() {
 	RESULTAT=$("$DIR_ENRUTAR/enrutar" estat | head -n 1)
 	if [ "$RESULTAT" = "$ACTIVAT" ]; then
-		echo "Ja esta actiu"
+		echo "Ya está activo"
 		exit 1
 	fi
 
 	source "$DIR_WAN/wan.conf"
 	if [ -z "$WAN_INT" ] || ! ip link show "$WAN_INT" >/dev/null 2>&1; then
-		echo "Error: la interfície WAN '${WAN_INT}' no existeix. Configura la WAN primer."
+		echo "Error: la interfaz WAN '${WAN_INT}' no existe. Configura la WAN primero."
 		exit 1
 	fi
 
 	sysctl -w net.ipv4.ip_forward=1
-	# Una sola regla: es treuen les que hi pogués haver (WAN anterior, duplicades)
+	# Una sola regla: se quitan las que pudiera haber (WAN anterior, duplicadas)
 	fnc_enrutar_esborra_nat
 	iptables -t nat -A POSTROUTING -o "$WAN_INT" -m comment --comment "$ENRUTAR_COMENTARI" -j MASQUERADE
-	echo "NAT (MASQUERADE) actiu: sortida per $WAN_INT"
+	echo "NAT (MASQUERADE) activo: salida por $WAN_INT"
 }
 
 fnc_enrutar_aturar() {
 	RESULTAT=$("$DIR_ENRUTAR/enrutar" estat | head -n 1)
 	if [ "$RESULTAT" = "$DESACTIVAT" ]; then
-		echo "Ja esta desactivat"
+		echo "Ya está desactivado"
 		exit 1
 	fi
 
 	source "$DIR_WAN/wan.conf"
 	sysctl -w net.ipv4.ip_forward=0
 	fnc_enrutar_esborra_nat
-	echo "NAT (MASQUERADE) desactivat"
+	echo "NAT (MASQUERADE) desactivado"
 }

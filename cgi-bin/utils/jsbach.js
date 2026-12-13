@@ -1,4 +1,4 @@
-/* JSBach - interacció de la interfície web */
+/* JSBach - interacción de la interfaz web */
 (function () {
   "use strict";
 
@@ -10,7 +10,7 @@
     items.forEach(function (el) { el.classList.toggle("actiu", el === actiu); });
   }
 
-  /* ---------- Navegació: element actiu del menu lateral i superior ---------- */
+  /* ---------- Navegación: elemento activo del menú lateral y superior ---------- */
   function initNavegacio() {
     var nav = $all(".nav-item");
     nav.forEach(function (a) {
@@ -26,7 +26,7 @@
     }
   }
 
-  /* ---------- Confirmacions (data-confirm) ---------- */
+  /* ---------- Confirmaciones (data-confirm) ---------- */
   function initConfirmacions() {
     $all("form[data-confirm]").forEach(function (f) {
       f.addEventListener("submit", function (e) {
@@ -35,7 +35,7 @@
     });
   }
 
-  /* ---------- Editor de VLAN: clic a un port -> Cap / Untagged / Tagged ---------- */
+  /* ---------- Editor de VLAN: clic en un puerto -> Ninguna / Untagged / Tagged ---------- */
   function posaEstatPort(port, estat) {
     var vid = port.closest(".faceplate").getAttribute("data-vid");
     var natiu = port.getAttribute("data-natiu") || "";
@@ -48,8 +48,8 @@
     var nota = port.querySelector(".port-nota");
     if (nota) {
       var substitueix = estat === "U" && natiu && natiu !== vid;
-      nota.textContent = substitueix ? "abans VLAN " + natiu : "";
-      nota.title = substitueix ? "Aquest port deixarà de tenir la VLAN " + natiu + " com a nativa" : "";
+      nota.textContent = substitueix ? "antes VLAN " + natiu : "";
+      nota.title = substitueix ? "Este puerto dejará de tener la VLAN " + natiu + " como nativa" : "";
     }
 
     var input = document.getElementById("p_" + port.getAttribute("data-iface"));
@@ -78,7 +78,7 @@
       posaEstatPort(port, port.getAttribute("data-estat") || "N");
     });
 
-    // Botons ràpids: tots tagged / cap
+    // Botones rápidos: todos tagged / ninguno
     $all("[data-tots]").forEach(function (b) {
       b.addEventListener("click", function () {
         $all(".port[data-iface]", placa).forEach(function (port) {
@@ -88,7 +88,7 @@
     });
   }
 
-  /* ---------- Editor de port: una sola VLAN untagged ---------- */
+  /* ---------- Editor de puerto: una sola VLAN untagged ---------- */
   function initEditorPort() {
     var taula = document.querySelector("[data-editor='port']");
     if (!taula) return;
@@ -118,7 +118,7 @@
         };
         if (u) afegeix("Nativa: " + u, "chip-u");
         t.forEach(function (n) { afegeix(n, "chip-t"); });
-        if (!u && !t.length) afegeix("Sense VLANs (fora del bridge)", "");
+        if (!u && !t.length) afegeix("Sin VLANs (fuera del bridge)", "");
       }
     }
 
@@ -138,7 +138,7 @@
     refresca();
   }
 
-  /* ---------- WAN: mostrar camps del mode manual ---------- */
+  /* ---------- WAN: mostrar campos del modo manual ---------- */
   function initWan() {
     var manual = document.getElementById("mode-manual");
     var seccio = document.getElementById("seccio-manual");
@@ -150,7 +150,7 @@
     $all("input[name='mode']").forEach(function (r) { r.addEventListener("change", refresca); });
     refresca();
 
-    // Triar la interfície WAN clicant el port
+    // Elegir la interfaz WAN haciendo clic en el puerto
     $all(".faceplate[data-editor='wan'] .port[data-iface]").forEach(function (port) {
       port.addEventListener("click", function () {
         var iface = port.getAttribute("data-iface");
@@ -165,7 +165,7 @@
     });
   }
 
-  /* ---------- DEBUG-LOG: pseudo terminal amb auto-refresc ---------- */
+  /* ---------- DEBUG-LOG: pseudo terminal con autorrefresco ---------- */
   function initTerminal() {
     var term = document.getElementById("terminal");
     if (!term) return;
@@ -189,7 +189,7 @@
     function carrega() {
       if (carregant) return;
       carregant = true;
-      // URL sense credencials (fetch rebutja les URL amb usuari:contrasenya@)
+      // URL sin credenciales (fetch rechaza las URL con usuario:contraseña@)
       var base = location.origin + location.pathname.replace(/[^\/]*$/, "");
       var url = base + term.getAttribute("data-font") + "?n=" + encodeURIComponent(n.value) + "&veure=" + encodeURIComponent(veure.value);
       fetch(url, { cache: "no-store", credentials: "same-origin" })
@@ -203,7 +203,7 @@
             if (alFinal || primer) term.scrollTop = term.scrollHeight;
           }
           primer = false;
-          estat.textContent = "actualitzat " + new Date().toLocaleTimeString();
+          estat.textContent = "actualizado " + new Date().toLocaleTimeString();
         })
         .catch(function (e) { estat.textContent = "error: " + e.message; })
         .then(function () { carregant = false; });

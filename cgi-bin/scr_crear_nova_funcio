@@ -1,9 +1,9 @@
 #!/bin/bash
 
-# Comprovar si s'ha passat exactament un argument
+# Comprobar si se ha pasado exactamente un argumento
 if [ -z "$1" ]; then
-    echo "Error: Has d'indicar un nom com a argument."
-    echo "Ús: $0 <nom_nou>"
+    echo "Error: Debes indicar un nombre como argumento."
+    echo "Uso: $0 <nombre_nuevo>"
     exit 1
 fi
 
@@ -12,35 +12,35 @@ NOM_MAJUS=$(echo "$1" | tr '[:lower:]' '[:upper:]')
 DIRECTORI_MODEL="model"
 FITXER_INDEX="main/index-admin.cgi"
 
-# Comprovar si la carpeta model existeix
+# Comprobar si la carpeta model existe
 if [ ! -d "$DIRECTORI_MODEL" ]; then
-    echo "Error: No existeix cap carpeta anomenada '$DIRECTORI_MODEL' en el directori actual."
+    echo "Error: No existe ninguna carpeta llamada '$DIRECTORI_MODEL' en el directorio actual."
     exit 1
 fi
 
-# 1. Crear la nova carpeta
+# 1. Crear la nueva carpeta
 mkdir -p "$NOM"
 
-# 2. Copiar tot el contingut de la carpeta model a la nova carpeta
+# 2. Copiar todo el contenido de la carpeta model a la nueva carpeta
 cp -r "$DIRECTORI_MODEL"/* "$NOM"/ 2>/dev/null
 
-# 3. Reemplaçar el text "model" i "MODEL" dins de tots els fitxers
+# 3. Reemplazar el texto "model" y "MODEL" dentro de todos los archivos
 find "$NOM" -type f -exec sed -i "s/model/$NOM/g" {} +
 find "$NOM" -type f -exec sed -i "s/MODEL/$NOM_MAJUS/g" {} +
 
-# 4. Canviar el nom dels fitxers i carpetes que continguin "model" o "MODEL"
+# 4. Cambiar el nombre de los archivos y carpetas que contengan "model" o "MODEL"
 find "$NOM" -depth \( -name "*model*" -o -name "*MODEL*" \) | while IFS= read -r ruta; do
     dir=$(dirname "$ruta")
     nom_actual=$(basename "$ruta")
-    # Reemplaçar tant minúscules com majúscules en el nom del fitxer
+    # Reemplazar tanto minúsculas como mayúsculas en el nombre del archivo
     nou_nom="${nom_actual//model/$NOM}"
     nou_nom="${nou_nom//MODEL/$NOM_MAJUS}"
     mv "$ruta" "$dir/$nou_nom"
 done
 
-# 5. Modificar el fitxer main/index-admin.cgi si existeix
+# 5. Modificar el archivo main/index-admin.cgi si existe
 if [ -f "$FITXER_INDEX" ]; then
-    # Preparar el bloc de funció i botó amb les variables substituïdes
+    # Preparar el bloque de función y botón con las variables sustituidas
     BLOC_FUNCIO="echo \"function $NOM(){\"\\n"
     BLOC_FUNCIO+="echo \"window.top.frames['menu'].location.href='/jsbach/$NOM/$NOM-menu.cgi';\"\\n"
     BLOC_FUNCIO+="echo \"window.top.frames['body'].location.href='/jsbach/$NOM/$NOM.cgi?comand=estat&';\"\\n"
@@ -50,8 +50,8 @@ if [ -f "$FITXER_INDEX" ]; then
     BLOC_BOTO="echo \"  <button onclick='$NOM()'>$NOM_MAJUS</button>\"\\n"
     BLOC_BOTO+="#nou boto"
 
-    # Utilitzar sed amb un fitxer temporal o escapar correctament per substituir les línies
-    # Substituir #nova funcio
+    # Utilizar sed con un archivo temporal o escapar correctamente para sustituir las líneas
+    # Sustituir #nova funcio
     sed -i "/#nova funcio/c\\
 echo \"function $NOM(){\"\\n\
 echo \"window.top.frames['menu'].location.href='/jsbach/$NOM/$NOM-menu.cgi';\"\\n\
@@ -59,20 +59,20 @@ echo \"window.top.frames['body'].location.href='/jsbach/$NOM/$NOM.cgi?comand=est
 echo \"}\"\\n\
 #nova funcio" "$FITXER_INDEX"
 
-    # Substituir #nou boto
+    # Sustituir #nou boto
     sed -i "/#nou boto/c\\
 echo \"  <button onclick='$NOM()'>$NOM_MAJUS</button>\"\\n\
 #nou boto" "$FITXER_INDEX"
 
-    echo "S'ha actualitzat correctament el fitxer $FITXER_INDEX."
+    echo "Se ha actualizado correctamente el archivo $FITXER_INDEX."
 else
-    echo "Avís: No s'ha trobat el fitxer '$FITXER_INDEX', s'ha omès aquesta passa."
+    echo "Aviso: No se ha encontrado el archivo '$FITXER_INDEX', se ha omitido este paso."
 fi
 
-# 6. Canviar propietari i grup (requereix sudo)
+# 6. Cambiar propietario y grupo (requiere sudo)
 sudo chown -R ciberseg:root "$NOM"
 
-# 7. Canviar permisos a 755
+# 7. Cambiar permisos a 755
 sudo chmod -R 755 "$NOM"
 
-echo "S'ha creat correctament la carpeta '$NOM', actualitzat els fitxers, modificat l'index i establert propietari i permisos."
+echo "Se ha creado correctamente la carpeta '$NOM', se han actualizado los archivos, modificado el index y establecido propietario y permisos."

@@ -1,6 +1,6 @@
 #!/bin/bash
 
-# Regla MASQUERADE de sortida per la WAN actual (amb comentari o sense)
+# Regla MASQUERADE de salida por la WAN actual (con comentario o sin él)
 fnc_enrutar_regla_nat() {
 	[ -n "$WAN_INT" ] || return 1
 	iptables -t nat -S POSTROUTING 2>/dev/null | grep -E -- "-o $WAN_INT( |$).*-j MASQUERADE" | head -n 1
@@ -18,7 +18,7 @@ fnc_enrutar_estat() {
 		echo "$DESACTIVAT"
 	fi
 
-	# enrutar estat detall: clau|valor per a la web
+	# enrutar estat detall: clave|valor para la web
 	if [ "$1" = "detall" ]; then
 		paquets=$(iptables -t nat -L POSTROUTING -v -n -x 2>/dev/null | awk -v w="$WAN_INT" '$3=="MASQUERADE" && $7==w {p+=$1} END {print p+0}')
 		echo "forward|$forward"

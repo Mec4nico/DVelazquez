@@ -7,7 +7,7 @@ fnc_lan_iniciar() {
 	#echo fnc_lan_iniciar
 
 	if ip link show br0 &>/dev/null; then
-		echo "Ja esta actiu"
+		echo "Ya está activo"
 		exit 1
 	fi
 
@@ -15,7 +15,7 @@ fnc_lan_iniciar() {
 	###  Vlans
 	###########################
 
-	# STP i temps de memòria de les MAC desats a bridge.conf (LAN → Bridge)
+	# STP y tiempo de memoria de las MAC guardados en bridge.conf (LAN → Bridge)
 	source "$DIR_LAN/lan_bridge"
 	fnc_bridge_llegir_conf
 	ip l a name br0 type bridge vlan_filtering 1 stp_state "$BRIDGE_STP" ageing_time $((BRIDGE_AGEING * 100))
@@ -26,9 +26,9 @@ fnc_lan_iniciar() {
 	FROM vlan JOIN lan ON vlan.lan_id = lan.id;
 	"| while IFS='|' read -r vid ip_gateway if_lan; do
 		ip l a l br0 name "$if_lan" type vlan id "$vid"
-		# El bridge (br0) ha de ser membre TAGGED de la VLAN perquè la
-		# subinterfície br0.<vid> rebi el trànsit. Per defecte la VLAN 1
-		# hi és com a PVID untagged: s'esborra i es torna a afegir.
+		# El bridge (br0) debe ser miembro TAGGED de la VLAN para que la
+		# subinterfaz br0.<vid> reciba el tráfico. Por defecto la VLAN 1
+		# está como PVID untagged: se borra y se vuelve a añadir.
 		bridge vlan del dev br0 vid "$vid" self 2>/dev/null
 		bridge vlan add dev br0 vid "$vid" self
 		ip a a "$ip_gateway" dev "$if_lan"
@@ -42,9 +42,9 @@ fnc_lan_iniciar() {
 	sqlite3 "$DIR_BD/$BD" "
 	SELECT interface,vlan_untag,vlans_tag FROM bridge_ports;
 	"| while IFS='|' read -r interface vlan_untag vlans_tag; do
-		# Mai s'afegeix al bridge la WAN ni una interfície que no sigui un port físic
+		# Nunca se añade al bridge la WAN ni una interfaz que no sea un puerto físico
 		if ! fnc_es_port_lan "$interface"; then
-			echo "Avís: $interface no és un port LAN, s'omet"
+			echo "Aviso: $interface no es un puerto LAN, se omite"
 			continue
 		fi
 		ip l s "$interface" master br0
@@ -64,27 +64,27 @@ fnc_lan_iniciar() {
 	###  DHCP
 	###########################
 
-	# Servidor DHCP a les VLANs que el tenen activat (LAN → DHCP)
+	# Servidor DHCP en las VLANs que lo tienen activado (LAN → DHCP)
 	source "$DIR_LAN/lan_dhcp"
 	fnc_dhcp_aplicar
 }
 
 ######################################################################
-###  Aturar
+###  Detener
 ######################################################################
 fnc_lan_aturar() {
 	#echo fnc_lan_aturar
 
 	if ! ip link show br0 &>/dev/null; then
-		echo "Ja esta desactivat"
+		echo "Ya está desactivado"
 		exit 1
 	fi
 
-	# Primer el DHCP (serveix a les interfícies br0.<vid>)
+	# Primero el DHCP (sirve a las interfaces br0.<vid>)
 	source "$DIR_LAN/lan_dhcp"
 	fnc_dhcp_aturar
 
-	# En esborrar el bridge s'esborren també les subinterfícies br0.<vid>
-	# i els ports en queden alliberats
+	# Al borrar el bridge se borran también las subinterfaces br0.<vid>
+	# y los puertos quedan liberados
 	ip l d name br0 type bridge
 }
