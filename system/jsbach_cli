@@ -4,7 +4,7 @@ source /usr/local/JSBach/scripts/utils/variables.conf
 source "$DIR_SCRIPTS/utils/debug_log"
 	
 
-MSG="[ wan  enrutar  lan  log ]"#nou_comand
+MSG="[ wan  enrutar  lan  log  desinstalar ]"#nou_comand
 MSG_ERROR="Error: opcio desconeguda falta $MSG"
 
 # Executa l'ordre rebuda (es registra al DEBUG-LOG)
@@ -21,6 +21,14 @@ fnc_cli_ordre() {
 		;;
 	"lan")
 		"$DIR_LAN/lan" $Arguments
+		;;
+	"desinstalar")
+		# desinstalar pla | desinstalar confirmar <frase>
+		case "${Arguments%% *}" in
+		pla) bash "$DIR/$DIR_PROJECTE/install/uninstall_jsb" --pla ;;
+		confirmar) bash "$DIR/$DIR_PROJECTE/install/uninstall_jsb" --web ${Arguments#confirmar } ;;
+		*) echo "Ús: desinstalar pla | desinstalar confirmar <frase>" ;;
+		esac
 		;;
 	#nova funcio
 	"help")

@@ -6,8 +6,10 @@ NOM_HOST=$(hostname 2>/dev/null)
 INICIAL=$(fnc_web_html "${USUARI_ACTUAL:0:1}")
 
 ENLLAC_GESTIO=""
+ENLLAC_DESINSTALAR=""
 if [ "$USUARI_ACTUAL" = "$USUARI_ADMIN" ]; then
 	ENLLAC_GESTIO="<a href=\"#\" onclick=\"return obreCompte('usuaris-gestio.cgi')\">Gestionar usuaris</a>"
+	ENLLAC_DESINSTALAR="<a href=\"#\" class=\"compte-perill\" onclick=\"return obreCompte('usuaris-desinstalar.cgi')\">Desinstal·lar JSBach</a>"
 fi
 
 echo "Content-type: text/html; charset=utf-8"
@@ -45,6 +47,7 @@ cat ../utils/styles.css
         </div>
         <a href="#" onclick="return obreCompte('usuaris-contrasenya.cgi')">Canviar contrasenya</a>
         $ENLLAC_GESTIO
+        $ENLLAC_DESINSTALAR
         <div class="compte-sep"></div>
         <a href="/jsbach/sortir" class="compte-sortir">Tancar sessió</a>
     </div>

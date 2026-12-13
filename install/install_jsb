@@ -1,7 +1,8 @@
 #!/bin/bash
 
 # Instal·lador de JSBach per a Ubuntu 24.04
-# Ús: sudo ./install_jsb [-f|-a|-w|-u|-s]   (sense opcions: tot)
+# Ús: sudo ./install_jsb [-f|-a|-w|-u|-s|-t]   (sense opcions: tot)
+# Per desinstal·lar-lo: sudo bash uninstall_jsb
 
 # Treballem sempre des del directori de l'instal·lador
 cd "$(dirname "$(readlink -f "$0")")" || exit 1
@@ -72,6 +73,55 @@ fnc_copia_fitxers() {
 	echo "✅ Fitxers copiats"
 }
 
+######################################################################
+###  Registre de canvis al sistema (per a uninstall_jsb)
+######################################################################
+
+# Afegeix "tipus valor" al registre si no hi és
+fnc_registra() {
+	grep -qxF "$1 $2" "$REGISTRE" 2>/dev/null || echo "$1 $2" >> "$REGISTRE"
+}
+
+# Crea el registre. Si JSBach ja estava instal·lat d'abans sense registre,
+# no se sap què hi havia: s'hi posa el que Ubuntu no porta de sèrie
+fnc_registre_inicial() {
+	local p m
+	[ -f "$REGISTRE" ] && return 0
+	mkdir -p "$(dirname "$REGISTRE")"
+	echo "# Canvis de l'instal·lador de JSBach al sistema (els desfà uninstall_jsb)" > "$REGISTRE"
+	chmod 644 "$REGISTRE"
+	if [ -e "$APACHE_SITE" ] || [ -e "$SERVICE_DEST" ]; then
+		echo "# Instal·lació anterior sense registre: valors per defecte d'Ubuntu" >> "$REGISTRE"
+		for p in $PAQUETS_NO_UBUNTU; do fnc_registra paquet "$p"; done
+		for p in $DEPENDENCIES_NO_UBUNTU; do fnc_registra dep "$p"; done
+		for m in $MODULS_NO_UBUNTU; do fnc_registra modul "$m"; done
+		fnc_registra lloc 000-default
+	fi
+}
+
+# Activa mòduls d'Apache. Si se n'activa algun de nou cal un restart (no
+# n'hi ha prou amb un reload: p. ex. el daemon de mod_cgid no arrenca)
+REINICIAR_APACHE=0
+fnc_activa_moduls() {
+	local abans
+	abans=$(ls /etc/apache2/mods-enabled 2>/dev/null)
+	fnc_registra_moduls "$@"
+	a2enmod -q "$@"
+	[ "$abans" = "$(ls /etc/apache2/mods-enabled 2>/dev/null)" ] || REINICIAR_APACHE=1
+}
+
+# Apunta els mòduls d'Apache que encara no estan activats (abans d'activar-los)
+fnc_registra_moduls() {
+	local m
+	for m in "$@"; do
+		[ -e "/etc/apache2/mods-enabled/$m.load" ] && continue
+		# Amb mpm_event, "a2enmod cgi" activa cgid
+		[ "$m" = cgi ] && [ -e /etc/apache2/mods-enabled/cgid.load ] && continue
+		fnc_registra modul "$m"
+		[ "$m" = cgi ] && fnc_registra modul cgid
+	done
+}
+
 fnc_instala_aplicacions() {
 	local app falten=""
 
@@ -109,7 +159,21 @@ fnc_instala_aplicacions() {
 	### instal·lar aplicacions
 	echo "⚙️ Instal·lant:$falten"
 	apt-get update
+	local abans nous
+	abans=$(fnc_paquets_instalats)
 	DEBIAN_FRONTEND=noninteractive apt-get install -y $falten || exit 1
+	# Es registra tot el que ha instal·lat apt: els paquets demanats i les
+	# dependències (el desinstal·lador només traurà això)
+	nous=$(comm -13 <(echo "$abans") <(fnc_paquets_instalats))
+	for app in $falten; do fnc_registra paquet "$app"; done
+	for app in $nous; do
+		[[ " $falten " == *" $app "* ]] || fnc_registra dep "$app"
+	done
+}
+
+# Paquets instal·lats (ordenats)
+fnc_paquets_instalats() {
+	dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' 2>/dev/null | awk '$1=="ii" {print $2}' | sort -u
 }
 
 # Certificat TLS autofirmat per a l'HTTPS de la web ("forca" el regenera)
@@ -156,7 +220,7 @@ fnc_configura_apache() {
 	local adreca port ip_http="" ip_https="" sufix=""
 
 	fnc_configura_tls
-	a2enmod -q $MODULS
+	fnc_activa_moduls $MODULS
 
 	# Clau de xifrat de la sessió del login
 	if [ ! -s "$SESSIO_CLAU" ]; then
@@ -167,6 +231,8 @@ fnc_configura_apache() {
 	chmod 600 "$SESSIO_CLAU"
 
 	# Sense els llocs per defecte: per qualsevol adreça s'arriba a JSBach
+	[ -e /etc/apache2/sites-enabled/000-default.conf ] && fnc_registra lloc 000-default
+	[ -e /etc/apache2/sites-enabled/default-ssl.conf ] && fnc_registra lloc default-ssl
 	a2dissite -q 000-default default-ssl 2>/dev/null
 
 	for adreca in "${IPS_WEB[@]}"; do
@@ -201,9 +267,12 @@ fnc_configura_apache() {
 		exit 1
 	fi
 	systemctl enable -q apache2
-	# Reload si ja funciona: conserva els sockets (si el router és en marxa
-	# amb IPv6 desactivat, un restart deixaria Apache només en IPv4)
-	if systemctl is-active --quiet apache2; then
+	# Mòduls nous o Apache aturat: restart. Si no, reload: conserva els sockets
+	# (si el router és en marxa amb IPv6 desactivat, un restart deixaria Apache només en IPv4)
+	if [ "$REINICIAR_APACHE" = 1 ] || ! systemctl is-active --quiet apache2; then
+		systemctl restart apache2
+		sleep 1
+	else
 		systemctl reload apache2
 		sleep 1
 	fi
@@ -215,6 +284,21 @@ fnc_configura_apache() {
 	if ! ss -Hltn "sport = :$APACHE_PORT_HTTPS" | grep -q .; then
 		echo "❌ Error: Apache no escolta al port $APACHE_PORT_HTTPS"
 		exit 1
+	fi
+	# La pàgina de login (un CGI) ha de respondre
+	if command -v curl >/dev/null; then
+		local codi
+		codi=$(curl -sk -m 10 -o /dev/null -w '%{http_code}' "https://127.0.0.1:$APACHE_PORT_HTTPS/jsbach/login/login.cgi")
+		if [ "$codi" != 200 ] && [ "$codi" != 000 ]; then
+			systemctl restart apache2
+			sleep 1
+			codi=$(curl -sk -m 10 -o /dev/null -w '%{http_code}' "https://127.0.0.1:$APACHE_PORT_HTTPS/jsbach/login/login.cgi")
+		fi
+		if [ "$codi" = 200 ]; then
+			echo "✅ Pàgina de login: OK"
+		elif [ "$codi" != 000 ]; then
+			echo "⚠️ La pàgina de login respon $codi: revisa /var/log/apache2/error_jsbach.log"
+		fi
 	fi
 	if [ "$APACHE_IPS" = "*" ]; then
 		echo "✅ Apache: HTTPS al port $APACHE_PORT_HTTPS de totes les interfícies (HTTP $APACHE_PORT_HTTP redirigeix a HTTPS)"
@@ -247,7 +331,7 @@ fnc_configura_auth() {
 	chmod 750 "$AUTH_DIR"
 	chmod 640 "$AUTH_FITXER"
 
-	a2enmod -q auth_form authn_file authz_user session session_cookie session_crypto request
+	fnc_activa_moduls auth_form authn_file authz_user session session_cookie session_crypto request
 }
 
 fnc_instala_servei() {
@@ -280,6 +364,8 @@ if [[ "$EUID" -ne 0 ]]; then
 	echo "Aquest script s'ha d'executar com a root" >&2
 	exit 1
 fi
+
+fnc_registre_inicial
 
 # si no hi ha arguments ho fa tot
 if [ $# -lt 1 ]; then

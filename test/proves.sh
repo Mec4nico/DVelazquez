@@ -166,6 +166,9 @@ r=$(web_post usuaris/usuaris-gestio.cgi "accio=crear&usuari=prova&nova=Prova1234
 comprova "admin crea l'usuari prova" grep -q "^200" <<< "$r"
 comprova "prova entra a la web" test "$(web_codi main/main.cgi prova:Prova1234)" = 200
 comprova "prova NO pot obrir la gestió d'usuaris" test "$(web_codi usuaris/usuaris-gestio.cgi prova:Prova1234)" != 200
+comprova "prova NO pot obrir la desinstal·lació" test "$(web_codi usuaris/usuaris-desinstalar.cgi prova:Prova1234)" != 200
+comprova "prova NO pot desinstal·lar (POST)" test "$(curl -s -o /dev/null -w '%{http_code}' -b "$(sessio prova:Prova1234)" -H "$ORIGIN" --data-urlencode 'accio=desinstalar' --data-urlencode "confirmacio=Si estoy seguro de que deseo borrarlo" $WEB/usuaris/usuaris-desinstalar.cgi)" != 200
+comprova "el menú de prova no té Desinstal·lar" bash -c "! grep -q usuaris-desinstalar <<< \"\$1\"" _ "$(curl -s -b "$(sessio prova:Prova1234)" $WEB/main/main.cgi)"
 comprova "petició d'un altre origen rebutjada (CSRF)" grep -q "origen no vàlid" <<< "$(curl -s -b "$(sessio $AUTH)" -H 'Origin: https://evil.test' --data 'accio=esborrar&usuari=prova' $WEB/usuaris/usuaris-gestio.cgi)"
 jp=$(sessio prova:Prova1234)
 web_post usuaris/usuaris-gestio.cgi "accio=esborrar&usuari=prova" >/dev/null
@@ -262,6 +265,8 @@ seccio "6. WAN (DHCP del laboratori)"
 ######################################################################
 r=$(web_post_html wan/wan-configurar.cgi "int=wan0&mode=dhcp")
 comprova "desar WAN dhcp a wan0 des de la web" grep -q "Configuració desada" <<< "$r"
+# Primer s'atura: si el laboratori s'ha recreat amb la WAN activa queda un dhcpcd antic
+cli wan aturar >/dev/null 2>&1
 cli wan iniciar >/dev/null 2>&1
 for i in $(seq 1 20); do ip -4 -br addr show dev wan0 | grep -q 203.0.113 && break; sleep 0.5; done
 comprova "wan0 rep adreça per DHCP (203.0.113.x)" grep -q "203.0.113.1[0-5][0-9]" <<< "$(ip -4 -br addr show dev wan0)"
@@ -414,6 +419,33 @@ comprova "descàrrega en text pla" grep -q "|REQ|" <<< "$(web 'debug/debug-dades
 comprova "web: POST sense origen no buida el log" bash -c "curl -s -o /dev/null -b '$(sessio "$AUTH")' --data accio=buidar '$WEB/debug/debug.cgi'; test \$(echo 'log mida' | nc 127.0.0.1 1234) -gt 0"
 comprova "web: buidar el log (303)" grep -q "^303" <<< "$(web_post debug/debug.cgi accio=buidar)"
 comprova "després de buidar, el log és buit" test "$(cli log mida)" -lt 2000
+
+######################################################################
+seccio "11. Desinstal·lació (sense executar-la)"
+######################################################################
+FRASE="Si estoy seguro de que deseo borrarlo"
+comprova "el desinstal·lador existeix a la instal·lació" test -f "$JSBACH/install/uninstall_jsb"
+comprova "registre de la instal·lació" test -f /etc/jsbach/instalacio.conf
+pla=$(cli desinstalar pla)
+comprova "pla: atura el router" grep -q '^router|' <<< "$pla"
+comprova "pla: esborra $JSBACH" grep -qx "fitxers|$JSBACH" <<< "$pla"
+comprova "pla: esborra /etc/jsbach" grep -qx "fitxers|/etc/jsbach" <<< "$pla"
+comprova "CLI: frase incorrecta rebutjada" grep -q "no és correcta" <<< "$(cli desinstalar confirmar si)"
+comprova "CLI: frase sense majúscula rebutjada" grep -q "no és correcta" <<< "$(cli desinstalar confirmar si estoy seguro de que deseo borrarlo)"
+comprova "CLI: sense frase rebutjat" grep -q "no és correcta" <<< "$(cli desinstalar confirmar)"
+pg=$(web usuaris/usuaris-desinstalar.cgi)
+comprova "web: pàgina de desinstal·lació per a admin" grep -q 'Zona perillosa' <<< "$pg"
+comprova "web: diàleg amb la frase a escriure" grep -q "class=\"frase\">$FRASE<" <<< "$pg"
+comprova "web: botó OK vermell desactivat fins escriure la frase" grep -q 'class="btn-perill" id="ok-desinstal" disabled' <<< "$pg"
+comprova "web: llista el que s'esborrarà" grep -q "$JSBACH" <<< "$pg"
+comprova "web: menú ☰ amb Desinstal·lar JSBach (admin)" grep -q "usuaris-desinstalar.cgi" <<< "$(web main/main.cgi)"
+r=$(curl -s -b "$(sessio "$AUTH")" -H "$ORIGIN" --data-urlencode accio=desinstalar --data-urlencode "confirmacio=si" "$WEB/usuaris/usuaris-desinstalar.cgi")
+comprova "web: frase incorrecta → no es desinstal·la" grep -q "no és correcta: no s&#39;ha desinstal·lat res" <<< "$r"
+r=$(curl -s -b "$(sessio "$AUTH")" --data-urlencode accio=desinstalar --data-urlencode "confirmacio=$FRASE" "$WEB/usuaris/usuaris-desinstalar.cgi")
+comprova "web: POST sense origen rebutjat (CSRF)" grep -q "origen no vàlid" <<< "$r"
+r=$(curl -s -b "$(sessio "$AUTH")" -H 'Origin: https://evil.test' --data-urlencode accio=desinstalar --data-urlencode "confirmacio=$FRASE" "$WEB/usuaris/usuaris-desinstalar.cgi")
+comprova "web: POST d'un altre origen rebutjat (CSRF)" grep -q "origen no vàlid" <<< "$r"
+comprova "després de tot, JSBach continua instal·lat" bash -c "test -d $JSBACH && systemctl is-active --quiet jsbach_srv && ! systemctl is-active --quiet jsbach-desinstalacio"
 
 # Neteja dels clients
 for n in pc1 pc2 pc3 pc4 pc5; do

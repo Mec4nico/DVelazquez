@@ -1,0 +1,279 @@
+#!/bin/bash
+
+# Desinstal·lador de JSBach: atura el router, esborra tot el programa i
+# torna el PC a la configuració per defecte d'Ubuntu.
+#
+# Ús: sudo bash uninstall_jsb            mostra què farà i demana la frase de confirmació
+#     sudo bash uninstall_jsb -y         sense preguntar
+#     sudo bash uninstall_jsb --pla      només mostra què farà (tipus|valor)
+#     uninstall_jsb --web "<frase>"      des de la web (via jsbach_srv): comprova la frase
+#                                        i el llança en segon pla amb systemd-run
+#
+# Desfà el que diu el registre de l'instal·lador ($REGISTRE): només es
+# desinstal·len els paquets que va instal·lar JSBach (i les seves dependències
+# que ja no fa servir res), mai cap altre paquet, i només es desactiven els
+# mòduls d'Apache que va activar.
+
+DIR_INSTAL="$(dirname "$(readlink -f "$0")")"
+# shellcheck source=install_variables.conf
+source "$DIR_INSTAL/install_variables.conf" 2>/dev/null
+
+DESTI_FINAL="${DESTI_FINAL:-/usr/local/JSBach}"
+APACHE_SITE="${APACHE_SITE:-/etc/apache2/sites-available/jsbach.conf}"
+SERVICE_DEST="${SERVICE_DEST:-/etc/systemd/system/jsbach_srv.service}"
+REGISTRE="${REGISTRE:-/etc/jsbach/instalacio.conf}"
+PAQUETS_NO_UBUNTU="${PAQUETS_NO_UBUNTU:-apache2 apache2-utils socat sqlite3}"
+DEPENDENCIES_NO_UBUNTU="${DEPENDENCIES_NO_UBUNTU:-apache2-bin apache2-data libapr1t64 libaprutil1t64 libaprutil1-dbd-sqlite3 libaprutil1-ldap liblua5.4-0 ssl-cert}"
+MODULS_NO_UBUNTU="${MODULS_NO_UBUNTU:-cgi cgid auth_form session session_cookie session_crypto request ssl rewrite headers}"
+FRASE_DESINSTALAR="${FRASE_DESINSTALAR:-Si estoy seguro de que deseo borrarlo}"
+LOG_DESINSTALAR="${LOG_DESINSTALAR:-/var/log/jsbach-desinstalacio.log}"
+DIR_ETC="/etc/jsbach"
+DIR_LOG="/var/log/jsbach"
+DIR_TEMPORAL="/run/jsbach-desinstalacio"
+UNITAT="jsbach-desinstalacio"
+
+######################################################################
+###  Què s'ha de desfer
+######################################################################
+
+# El registre es llegeix un sol cop a memòria: el fitxer s'esborra a mig procés
+CONTINGUT_REGISTRE=""
+HI_HA_REGISTRE=0
+if [ -f "$REGISTRE" ]; then
+	CONTINGUT_REGISTRE=$(cat "$REGISTRE")
+	HI_HA_REGISTRE=1
+fi
+
+# Valors del registre d'un tipus (paquet, dep, modul, lloc). Sense registre: per defecte
+fnc_registre() {
+	if [ "$HI_HA_REGISTRE" = 1 ]; then
+		awk -v t="$1" '$1==t {print $2}' <<< "$CONTINGUT_REGISTRE"
+	else
+		case "$1" in
+		paquet) printf '%s\n' $PAQUETS_NO_UBUNTU ;;
+		dep) printf '%s\n' $DEPENDENCIES_NO_UBUNTU ;;
+		modul) printf '%s\n' $MODULS_NO_UBUNTU ;;
+		lloc) echo 000-default ;;
+		esac
+	fi
+}
+
+# Paquets que es traurien amb "apt-get purge $*" (simulació, no toca res)
+fnc_simula_purge() {
+	apt-get -s purge "$@" 2>/dev/null | awk '/^(Purg|Remv) / {sub(/:.*/, "", $2); print $2}' | sort -u
+}
+
+# Paquets a desinstal·lar: els que va instal·lar JSBach, encara hi són i es
+# poden treure sense endur-se cap paquet que no sigui de JSBach
+fnc_paquets() {
+	local p propis aliens
+	propis=$( (fnc_registre paquet; fnc_registre dep) | sort -u)
+	for p in $(fnc_registre paquet); do
+		dpkg -s "$p" >/dev/null 2>&1 || continue
+		aliens=$(comm -23 <(fnc_simula_purge "$p") <(echo "$propis"))
+		if [ -z "$aliens" ]; then
+			echo "$p"
+		else
+			echo "es-mante $p $(echo $aliens)"
+		fi
+	done
+}
+
+# Pla en format tipus|valor (el fa servir la web)
+fnc_pla() {
+	local p m l paquets
+	paquets=$(fnc_paquets)
+	echo "registre|$([ "$HI_HA_REGISTRE" = 1 ] && echo "$REGISTRE" || echo "cap (valors per defecte)")"
+	grep '^es-mante ' <<< "$paquets" | while read -r _ p m; do echo "es-mante|$p (el necessita: $m)"; done
+	paquets=$(grep -v '^es-mante ' <<< "$paquets")
+	echo "router|Atura Enrutar, LAN i WAN: treu el NAT i el bridge br0, torna a activar l'IPv6 i el NetworkManager"
+	echo "servei|jsbach_srv (s'atura i s'esborra)"
+	echo "web|Lloc jsbach d'Apache, certificat HTTPS i clau de sessió"
+	for p in $paquets; do echo "paquet|$p"; done
+	if ! grep -qx apache2 <<< "$paquets"; then
+		for m in $(fnc_registre modul); do
+			[ -e "/etc/apache2/mods-enabled/$m.load" ] && echo "modul|$m"
+		done
+		for l in $(fnc_registre lloc); do echo "lloc|$l"; done
+	fi
+	for p in "$DESTI_FINAL" "$DIR_ETC" "$DIR_LOG"; do
+		[ -e "$p" ] && echo "fitxers|$p"
+	done
+}
+
+######################################################################
+###  Passos
+######################################################################
+
+# Ordre al CLI de JSBach directament (sense el servei)
+fnc_cli() {
+	[ -x "$DESTI_FINAL/system/jsbach_cli" ] || return 0
+	echo "$*" | timeout 90 "$DESTI_FINAL/system/jsbach_cli" 2>&1 | sed 's/^/   /'
+}
+
+fnc_atura_router() {
+	local regla wan_int=""
+	echo "🛑 Aturant el router..."
+	fnc_cli enrutar aturar
+	fnc_cli lan aturar
+	fnc_cli wan aturar
+
+	# Per si alguna cosa ha quedat a mitges
+	while read -r -a regla; do
+		regla[0]="-D"
+		iptables -t nat "${regla[@]}" 2>/dev/null
+	done < <(iptables -t nat -S POSTROUTING 2>/dev/null | grep -- "--comment jsbach-nat")
+	ip link show br0 >/dev/null 2>&1 && ip link del br0
+	[ -f "$DESTI_FINAL/scripts/wan/wan.conf" ] && \
+		wan_int=$(sed -n 's/^WAN_INT=["]\{0,1\}\([^"]*\)["]\{0,1\}$/\1/p' "$DESTI_FINAL/scripts/wan/wan.conf" | head -1)
+	if [ -n "$wan_int" ] && command -v dhcpcd >/dev/null; then
+		dhcpcd -k "$wan_int" >/dev/null 2>&1
+		resolvectl revert "$wan_int" 2>/dev/null
+	fi
+
+	# Valors per defecte d'Ubuntu
+	sysctl -qw net.ipv4.ip_forward=0
+	sysctl -qw net.ipv6.conf.all.disable_ipv6=0
+	sysctl -qw net.ipv6.conf.default.disable_ipv6=0
+	if systemctl list-unit-files NetworkManager.service >/dev/null 2>&1; then
+		systemctl enable -q NetworkManager 2>/dev/null
+		systemctl start NetworkManager 2>/dev/null
+		command -v nmcli >/dev/null && nmcli networking on 2>/dev/null
+		echo "   NetworkManager actiu"
+	fi
+}
+
+fnc_esborra_servei() {
+	echo "⚙️ Esborrant el servei jsbach_srv..."
+	systemctl disable -q --now jsbach_srv 2>/dev/null
+	rm -f "$SERVICE_DEST"
+	systemctl daemon-reload
+	systemctl reset-failed jsbach_srv 2>/dev/null
+}
+
+fnc_esborra_web() {
+	local m l
+	echo "🌐 Esborrant la web d'Apache..."
+	a2dissite -q jsbach 2>/dev/null
+	rm -f "$APACHE_SITE"
+	rm -f /var/log/apache2/error_jsbach.log* /var/log/apache2/access_jsbach.log*
+
+	# Si Apache es desinstal·la sencer no cal tocar-ne la configuració
+	grep -qx apache2 <<< "$PAQUETS" && return 0
+	[ -d /etc/apache2 ] || return 0
+	for m in $(fnc_registre modul); do
+		[ -e "/etc/apache2/mods-enabled/$m.load" ] && a2dismod -q -f "$m" 2>/dev/null
+	done
+	for l in $(fnc_registre lloc); do
+		[ -e "/etc/apache2/sites-available/$l.conf" ] && a2ensite -q "$l" 2>/dev/null
+	done
+	if systemctl is-active --quiet apache2; then
+		systemctl restart apache2
+	fi
+	echo "   Apache torna a la configuració anterior a JSBach"
+}
+
+fnc_esborra_fitxers() {
+	echo "🗑️ Esborrant fitxers..."
+	rm -rf "$DESTI_FINAL" "$DIR_ETC" "$DIR_LOG"
+	echo "   $DESTI_FINAL, $DIR_ETC i $DIR_LOG esborrats"
+}
+
+fnc_esborra_paquets() {
+	local deps p sobrants i
+	grep '^es-mante ' <<< "$PAQUETS" | while read -r _ p m; do
+		echo "ℹ️ No es desinstal·la $p: el necessiten altres paquets ($m)"
+	done
+	PAQUETS=$(grep -v '^es-mante ' <<< "$PAQUETS")
+	[ -n "$PAQUETS" ] || return 0
+	echo "📦 Desinstal·lant paquets: $(echo $PAQUETS)"
+	DEBIAN_FRONTEND=noninteractive apt-get purge -y -q -o DPkg::Lock::Timeout=120 $PAQUETS
+
+	# Dependències que va instal·lar JSBach i que ja no fa servir res.
+	# NO es fa "apt-get autoremove": trauria també paquets que no són de JSBach
+	deps=$(fnc_registre dep | sort -u)
+	for i in 1 2 3; do
+		sobrants=$(comm -12 <(apt-get -s autoremove 2>/dev/null | awk '/^Remv / {sub(/:.*/, "", $2); print $2}' | sort -u) <(echo "$deps"))
+		[ -n "$sobrants" ] || break
+		# Comprovació: la purga no pot endur-se res que no sigui de la llista
+		if [ -n "$(comm -23 <(fnc_simula_purge $sobrants) <(echo "$sobrants"))" ]; then
+			echo "ℹ️ Dependències que es mantenen (les fan servir altres paquets): $(echo $sobrants)"
+			break
+		fi
+		echo "📦 Desinstal·lant dependències: $(echo $sobrants)"
+		DEBIAN_FRONTEND=noninteractive apt-get purge -y -q -o DPkg::Lock::Timeout=120 $sobrants
+	done
+}
+
+fnc_desinstala() {
+	echo "===== Desinstal·lació de JSBach: $(date '+%F %T') ====="
+	# Es calcula abans d'esborrar el registre
+	PAQUETS=$(fnc_paquets)
+	fnc_atura_router
+	fnc_esborra_servei
+	fnc_esborra_web
+	fnc_esborra_fitxers
+	fnc_esborra_paquets
+	echo ""
+	echo "✅ JSBach desinstal·lat. El PC torna a la configuració per defecte d'Ubuntu."
+	echo "   (La carpeta on vas fer el git clone no s'esborra.)"
+}
+
+######################################################################
+###  Main
+######################################################################
+
+if [[ "$EUID" -ne 0 ]]; then
+	echo "Aquest script s'ha d'executar com a root" >&2
+	exit 1
+fi
+
+case "$1" in
+--pla)
+	fnc_pla
+	;;
+--web)
+	# Ordre de la web: arguments = la frase (el CLI les separa per espais)
+	shift
+	frase="$*"
+	frase="${frase%"${frase##*[![:space:]]}"}"
+	if [ "$frase" != "$FRASE_DESINSTALAR" ]; then
+		echo "Error: la frase de confirmació no és correcta"
+		exit 1
+	fi
+	if systemctl is-active --quiet "$UNITAT"; then
+		echo "Error: la desinstal·lació ja està en marxa"
+		exit 1
+	fi
+	# Es copia fora de JSBach (s'esborrarà) i s'executa en una unitat pròpia:
+	# en aturar jsbach_srv, systemd mataria tot el que hagi llançat el servei
+	rm -rf "$DIR_TEMPORAL"
+	mkdir -p "$DIR_TEMPORAL"
+	cp "$DIR_INSTAL/uninstall_jsb" "$DIR_INSTAL/install_variables.conf" "$DIR_TEMPORAL/"
+	if systemd-run --quiet --collect --no-block --unit="$UNITAT" \
+		/bin/bash -c "sleep 3; bash '$DIR_TEMPORAL/uninstall_jsb' -y >> '$LOG_DESINSTALAR' 2>&1; rm -rf '$DIR_TEMPORAL'"; then
+		echo "OK: desinstal·lació en marxa (registre a $LOG_DESINSTALAR)"
+	else
+		echo "Error: no s'ha pogut llançar la desinstal·lació"
+		exit 1
+	fi
+	;;
+-y)
+	fnc_desinstala
+	;;
+"")
+	echo "Es desinstal·larà JSBach:"
+	fnc_pla | awk -F'|' '{printf "  - %-9s %s\n", $1, $2}'
+	echo ""
+	read -r -p "Per confirmar, escriu \"$FRASE_DESINSTALAR\": " resposta
+	if [ "$resposta" != "$FRASE_DESINSTALAR" ]; then
+		echo "Cancel·lat: la frase no coincideix."
+		exit 1
+	fi
+	fnc_desinstala 2>&1 | tee -a "$LOG_DESINSTALAR"
+	;;
+*)
+	echo "Ús: sudo bash uninstall_jsb [-y|--pla]"
+	exit 1
+	;;
+esac

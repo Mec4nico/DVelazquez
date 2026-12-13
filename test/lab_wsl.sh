@@ -32,7 +32,7 @@ fnc_crear() {
 	ip -n isp link set lo up
 	ip -n isp link set isp0 up
 	ip link set wan0 up
-	ip netns exec isp dnsmasq --no-resolv --no-hosts --bind-interfaces --interface=isp0 \
+	ip netns exec isp dnsmasq --no-resolv --no-hosts --bind-interfaces --interface=isp0 --dhcp-authoritative \
 		--dhcp-range=203.0.113.100,203.0.113.150,255.255.255.0,1h \
 		--dhcp-option=3,203.0.113.1 --dhcp-option=6,203.0.113.1 \
 		--address=/jsbach.test/203.0.113.1 \

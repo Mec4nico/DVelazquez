@@ -12,6 +12,7 @@ EOM
 if [ "$USUARI_ACTUAL" = "$USUARI_ADMIN" ]; then
 	echo '<div class="nav-title">Administració</div>'
 	echo '<a class="nav-item" href="/jsbach/usuaris/usuaris-gestio.cgi" target="body"><span class="ico">&#128101;</span>Gestionar usuaris</a>'
+	echo '<a class="nav-item" href="/jsbach/usuaris/usuaris-desinstalar.cgi" target="body"><span class="ico">&#128465;</span>Desinstal·lar JSBach</a>'
 fi
 
 fnc_web_peu

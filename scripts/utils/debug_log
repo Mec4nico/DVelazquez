@@ -86,7 +86,7 @@ fnc_debug_comanda() {
 
 # Consulta (només llegeix) o acció (canvia alguna cosa)
 fnc_debug_classe() {
-	local consulta=' (estat|mostrar|prompt|help) ' bridge='^lan bridge (ports|interficies|fdb)'
+	local consulta=' (estat|mostrar|prompt|help|pla) ' bridge='^lan bridge (ports|interficies|fdb)'
 	if [[ " $1 " =~ $consulta ]] || [[ "$1" =~ $bridge ]]; then
 		echo C
 	else

@@ -13,6 +13,18 @@ Cada versión tiene su etiqueta git `v<versión>`. Las versiones publicadas ante
 
 ---
 
+## 0.5.0 — 2026-12-13 (beta)
+
+Desinstalador.
+
+- `install/uninstall_jsb`: para el router (NAT, `br0`, `ip_forward`, IPv6, NetworkManager), borra el servicio, la web de Apache, el certificado, la clave de sesión, los logs y los ficheros, y desinstala los paquetes que instaló JSBach. Deja el PC con la configuración por defecto de Ubuntu.
+- El instalador guarda en `/etc/jsbach/instalacio.conf` qué cambia (paquetes instalados, módulos de Apache activados, sitio por defecto desactivado) para que el desinstalador solo deshaga eso. Sin registre (instalaciones anteriores): valores por defecto de Ubuntu 24.04.
+- Web: menú ☰ → **Desinstal·lar JSBach** (solo `admin`, también restringido en Apache). Página "Zona perillosa" con todo lo que se borrará y diálogo de confirmación: hay que escribir `Si estoy seguro de que deseo borrarlo` para que se active el botón rojo **OK**. La frase también se comprueba en el servidor y en el desinstalador; protección CSRF.
+- Paquetes: solo los que instaló JSBach (el instalador registra también las dependencias que trae apt). Nunca `apt autoremove` general: cada borrado se simula antes y si se llevaría un paquete ajeno, no se hace.
+- Se ejecuta con `systemd-run` en una unidad propia (`jsbach-desinstalacio`) para que no muera al parar `jsbach_srv`. La web muestra una pantalla de progreso que detecta cuándo ha terminado.
+- Laboratorio: el DHCP del ISP simulado es *authoritative* (tras recrear el laboratorio la WAN tardaba en obtener IP).
+- Pruebas: 218 (permisos, frase incorrecta, CSRF y plan, sin desinstalar). La desinstalación real se ha probado aparte.
+
 ## 0.4.0 — 2026-12-13 (beta)
 
 Página de login y acceso por cualquier dirección.

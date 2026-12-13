@@ -264,6 +264,35 @@ body.login { min-height: 100vh; display: grid; place-items: center; padding: 24p
 .login-peu { text-align: center; font-size: 12.5px; margin-top: 16px; }
 .login-cadenat { color: var(--ok); }
 
+/* ==================================================================
+   Desinstal·lar (zona perillosa i diàleg de confirmació)
+   ================================================================== */
+.card.zona-perill { border-color: #f0b4b6; }
+.card.zona-perill > h3:first-child { background: var(--danger-soft); color: #b4232a; border-bottom-color: #f0b4b6; }
+.desinstal-passos { margin: 10px 0 14px; padding-left: 20px; line-height: 1.9; }
+.desinstal-passos .chip { margin-right: 2px; }
+.btn-perill, button[type="submit"].btn-perill, button[type="button"].btn-perill {
+  background: var(--danger); border: 1px solid var(--danger); color: #fff; font-weight: 600; }
+.btn-perill:hover:not(:disabled), button[type="submit"].btn-perill:hover:not(:disabled) { background: #c93035; border-color: #c93035; color: #fff; }
+.btn-perill:disabled, button[type="submit"].btn-perill:disabled { background: #f3a9ab; border-color: #f3a9ab; color: #fff; cursor: not-allowed; }
+dialog.dialeg { border: 1px solid var(--border-strong); border-radius: 10px; padding: 0; width: min(480px, calc(100vw - 32px));
+  box-shadow: 0 20px 50px rgba(0,0,0,.25); color: var(--text); }
+dialog.dialeg::backdrop { background: rgba(17,24,39,.45); }
+dialog.dialeg form { padding: 0 22px 20px; display: flex; flex-direction: column; gap: 10px; }
+dialog.dialeg h3 { margin: 0 -22px 4px; padding: 14px 22px; background: var(--danger-soft); color: #b4232a; border-bottom: 1px solid #f0b4b6; }
+dialog.dialeg p { margin: 0; }
+dialog.dialeg .frase { display: inline-block; margin-top: 4px; padding: 2px 6px; border-radius: 4px; background: var(--surface-2);
+  border: 1px solid var(--border); font-family: ui-monospace, Consolas, monospace; user-select: all; }
+dialog.dialeg input[type="text"] { height: 38px; }
+.dialeg-botons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }
+.dialeg-botons button { min-width: 96px; justify-content: center; }
+.desinstal-final .login-card h3 { color: #b4232a; }
+.desinstal-estat { display: flex; align-items: center; gap: 10px; font-weight: 500; margin-bottom: 8px; }
+.spinner { width: 18px; height: 18px; flex: none; border: 3px solid var(--border); border-top-color: var(--danger); border-radius: 50%;
+  animation: gira .8s linear infinite; }
+@keyframes gira { to { transform: rotate(360deg); } }
+.ok-gran { color: var(--ok); font-size: 20px; }
+
 /* Control segmentat (Untagged / Tagged / Cap) */
 .seg { display: inline-flex; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); overflow: hidden; background: #fff; }
 .seg input { position: absolute; opacity: 0; pointer-events: none; }
@@ -311,7 +340,7 @@ body.topbar { background: #fff; height: 56px; overflow: hidden; }
 .compte-menu a { display: block; padding: 8px 10px; border-radius: var(--radius-sm); color: var(--text); font-size: 13.5px; }
 .compte-menu a:hover { background: var(--bg); text-decoration: none; }
 .compte-sep { height: 1px; background: var(--border); margin: 6px 4px; }
-.compte-menu a.compte-sortir { color: var(--danger); }
+.compte-menu a.compte-sortir, .compte-menu a.compte-perill { color: var(--danger); }
 
 /* Menú lateral (X-menu.cgi) */
 body.sidebar { background: #fff; padding: 16px 12px; min-height: 100vh; }
