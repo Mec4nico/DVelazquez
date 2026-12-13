@@ -1,118 +1,109 @@
 #!/bin/bash
 
-#Vull una pagina cgi amb bash per apache2 per linux que... primera seccio dos radius option, la #primera opcio "dhcp" i la segona "manual" cas de polsar algun dels dos, que per metode get es pase #mode=[dhcp o manual] Segona secció "Interfaç" Amb la funció: Interfaces_Ethernet() { for iface in #$(ip -o link show | awk -F': ' '{print $2}'); do if [[ "$iface" != "lo" ]]; then if ! iw dev 2>/#dev/null | grep -q "$iface"; then echo "$iface" fi fi done } amb la llista que me torne, crea una #llista de radius option i la que siga seleccionada torne per GET int="el nome de la targeta" I #tercera seccio: Estarà oculta i cas de seleccionar mode manual en la primera seccio, mostrar #quatre inptus de text, el primer de no ip i torna per metode get ip="la ip introduida", el segon #de nom mascara tornarà per get masc="la mascara introduida", el tercer de nom porta d'enllaç i #torna per GET pe="la ip introduida" i el darrer de nom dns i torna per get dns=" la ip introduida" #Acabarem amb un boto guardar que al polsar enllace amb la paguina guardar-ifwan.cgi
+source ../../scripts/utils/web_lan
 
-echo "Content-type: text/html"
-echo ""
+MISSATGE=""
+ERROR=""
 
-# --- Funció per obtenir interfícies Ethernet (sense lo ni wifi) ---
-# Ara utilitzem la funció centralitzada fnc_interfaces_ethernet de funcions
+######################################################################
+###  Desar (POST)
+######################################################################
 
-CONFIGURACIO=$(echo "wan configurar mostrar parametres" |nc 127.0.0.1 1234)
-conf_mode=$(echo "$CONFIGURACIO" | tr -s ' ' | cut -d' ' -f1)
-conf_int=$(echo "$CONFIGURACIO" | tr -s ' ' | cut -d' ' -f2)
-if [[ "$conf_mode" == "manual" ]]; then
-    conf_ip=$(echo "$CONFIGURACIO" | tr -s ' ' | cut -d' ' -f3)
-    conf_pe=$(echo "$CONFIGURACIO" | tr -s ' ' | cut -d' ' -f4)
-    conf_dns=$(echo "$CONFIGURACIO" | tr -s ' ' | cut -d' ' -f5)
+if [ "$REQUEST_METHOD" = "POST" ]; then
+	fnc_web_llegir_post
+	mode=$(fnc_web_camp mode)
+	int=$(fnc_web_camp int)
+	ip=$(fnc_web_camp ip)
+	pe=$(fnc_web_camp pe)
+	dns=$(fnc_web_camp dns)
+
+	if ! fnc_web_mateix_origen; then
+		ERROR="Petició rebutjada: origen no vàlid."
+	elif [ -z "$int" ]; then
+		ERROR="Tria el port WAN."
+	else
+		case "$mode" in
+		dhcp) resposta=$(fnc_jsbach wan configurar guardar dhcp "$int") ;;
+		manual) resposta=$(fnc_jsbach wan configurar guardar manual "$int" "$ip" "$pe" "$dns") ;;
+		*) resposta="Error: mode no vàlid" ;;
+		esac
+		if grep -qi "error" <<< "$resposta"; then
+			ERROR="$resposta"
+		else
+			MISSATGE="Configuració desada. Atura i torna a iniciar la WAN perquè s'apliqui."
+		fi
+	fi
 fi
 
-# --- Inici HTML ---
-cat << 'EOF'
-<!DOCTYPE html>
-<html lang="ca">
-<head>
-<meta charset="UTF-8">
-<title>Configuració de la WAN</title>
-EOF
+######################################################################
+###  Configuració actual
+######################################################################
 
-cat ../utils/styles.css
+fnc_lan_carregar
+read -r conf_mode conf_int conf_ip conf_pe conf_dns <<< "$(fnc_jsbach wan configurar mostrar parametres)"
 
-cat << 'EOF'
-<script>
-function toggleManual() {
-  const modeManual = document.getElementById("manual").checked;
-  const manualSection = document.getElementById("manual-section");
-  manualSection.style.display = modeManual ? "block" : "none";
-}
+# Si hi ha hagut un error, es mantenen els valors que s'han enviat
+if [ -n "$ERROR" ]; then
+	conf_mode="$mode"; conf_int="$int"; conf_ip="$ip"; conf_pe="$pe"; conf_dns="$dns"
+fi
 
-  // Quan la pàgina es carrega, comprova l estat i actualitza la visibilitat
-  window.addEventListener("DOMContentLoaded", toggleManual);
-  
-</script>
-</head>
-<body>
+fnc_web_capcalera "Configuració de la WAN"
+fnc_web_titol "Configuració de la WAN" "Port i adreçament de la connexió a Internet"
+[ -n "$MISSATGE" ] && fnc_web_ok "$MISSATGE"
+[ -n "$ERROR" ] && fnc_web_error "$ERROR"
 
-
-<h2>Configuració de la interfície WAN</h2>
-
-<form action="/jsbach/wan/wan.cgi" method="get">
-<input type="hidden" name="comand" value="configurar">
-<input type="hidden" name="opcio" value="guardar">
-
-EOF
-
-# --- SECCIÓ 1: MODE (DHCP o MANUAL) ---
-cat << 'EOF'
-<fieldset>
-  <legend>Mode de configuració</legend>
-EOF
-dhcp_check=""
-manual_check=""
-if [[ "$conf_mode" == "dhcp" ]]; then
-    dhcp_check="checked"
+check_dhcp=""
+check_manual=""
+if [ "$conf_mode" = "manual" ]; then
+	check_manual="checked"
 else
-    manual_check="checked"
+	check_dhcp="checked"
 fi
 
-echo '<input type="radio" id="dhcp" name="mode" value="dhcp" onclick="toggleManual()" '$dhcp_check'>'
-cat << 'EOF'
-  <label for="dhcp">DHCP</label><br>
-EOF
-echo '<input type="radio" id="manual" name="mode" value="manual" onclick="toggleManual()" '$manual_check'>'
-cat << 'EOF'
+echo "<form method=\"POST\" action=\"wan-configurar.cgi\" autocomplete=\"off\">"
 
-  <label for="manual">Manual</label>
-</fieldset>
-EOF
-
-# --- SECCIÓ 2: INTERFÍCIES ---
-echo '<fieldset>'
-echo '  <legend>Interfície</legend>'
-
-for iface in $(echo "wan configurar mostrar interfaces" | nc 127.0.0.1 1234); do
-    if [[ "$iface" == "$conf_int" ]]; then
-        echo "  <input type='radio' name='int' id='$iface' value='$iface' checked>"
-    else
-        echo "  <input type='radio' name='int' id='$iface' value='$iface' >"
-    fi
-    echo "  <label for='$iface'>$iface</label><br>"
+# --- Port WAN ---
+echo "<div class=\"card\">"
+echo "  <div class=\"card-head\"><h3>Port WAN</h3><span class=\"muted\">Fes clic al port connectat a Internet</span></div>"
+echo "  <div class=\"faceplate\" data-editor=\"wan\">"
+for p in "${PORT_IFACES[@]}"; do
+	if [ "$p" = "$conf_int" ]; then
+		fnc_lan_port button "$p" W "WAN" "" "is-sel"
+	else
+		fnc_lan_port button "$p" N " "
+	fi
 done
+echo "  </div>"
+echo "  <input type=\"hidden\" id=\"wan-int\" name=\"int\" value=\"$(fnc_web_html "$conf_int")\">"
+echo "  <p class=\"muted\" style=\"margin:0\">El port WAN queda fora del bridge LAN encara que tingui VLANs configurades.</p>"
+echo "</div>"
 
-echo '</fieldset>'
+# --- Adreçament ---
+/bin/cat <<EOM
+<div class="card">
+  <h3>Adreçament</h3>
+  <div class="form-grid">
+    <label>Mode</label>
+    <div class="seg">
+      <input type="radio" id="mode-dhcp" name="mode" value="dhcp" $check_dhcp><label class="seg-on" for="mode-dhcp">DHCP</label>
+      <input type="radio" id="mode-manual" name="mode" value="manual" $check_manual><label class="seg-on" for="mode-manual">Manual</label>
+    </div>
+  </div>
+  <div class="form-grid" id="seccio-manual">
+    <label for="ip">Adreça IP (CIDR)</label>
+    <input type="text" id="ip" name="ip" value="$(fnc_web_html "$conf_ip")" pattern="$PATRO_CIDR" placeholder="192.168.1.10/24">
+    <label for="pe">Porta d'enllaç</label>
+    <input type="text" id="pe" name="pe" value="$(fnc_web_html "$conf_pe")" pattern="$PATRO_IP" placeholder="192.168.1.1">
+    <label for="dns">Servidor DNS</label>
+    <input type="text" id="dns" name="dns" value="$(fnc_web_html "$conf_dns")" pattern="$PATRO_IP" placeholder="1.1.1.1">
+  </div>
+</div>
 
-# --- SECCIÓ 3: CONFIGURACIÓ MANUAL (OCULTA PER DEFECTE) ---
-cat << 'EOF'
-<fieldset id="manual-section" class="hidden">
-  <legend>Configuració manual</legend>
-  <label>IP:</label><br>
-EOF
-echo '<input type="text" name="ip" value='$conf_ip'><br><br>'
-cat << 'EOF'
-  <label>Porta d'enllaç:</label><br>
-EOF
-echo ' <input type="text" name="pe" value='$conf_pe'><br><br>'
-cat << 'EOF'
-
-  <label>DNS:</label><br>
-EOF
-echo ' <input type="text" name="dns" value='$conf_dns'><br><br>'
-cat << 'EOF'
-
-</fieldset>
-<br>
-<input type="submit" value="Guardar">
+<div class="form-actions">
+  <button type="submit">Desar</button>
+  <a class="btn" href="wan.cgi?comand=estat">Cancel·lar</a>
+</div>
 </form>
-</body>
-</html>
-EOF
+EOM
+
+fnc_web_peu

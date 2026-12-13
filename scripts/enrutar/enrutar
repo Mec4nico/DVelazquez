@@ -30,7 +30,7 @@ aturar)
 	;;
 estat)
 	source "$DIR_ENRUTAR/enrutar_estat"
-	fnc_enrutar_estat $@
+	fnc_enrutar_estat "$@"
 	;;
 *)
 	echo "$MSG"

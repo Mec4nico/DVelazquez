@@ -1,30 +1,63 @@
 #!/bin/bash
 
-printf 'Content-Type: text/html; charset=utf-8\n\n'
+source ../../scripts/utils/web_usuaris
+
+NOM_HOST=$(hostname 2>/dev/null)
+INICIAL=$(fnc_web_html "${USUARI_ACTUAL:0:1}")
+
+ENLLAC_GESTIO=""
+if [ "$USUARI_ACTUAL" = "$USUARI_ADMIN" ]; then
+	ENLLAC_GESTIO="<a href=\"#\" onclick=\"return obreCompte('usuaris-gestio.cgi')\">Gestionar usuaris</a>"
+fi
+
+echo "Content-type: text/html; charset=utf-8"
+echo "Cache-Control: no-store"
+echo ""
 
 /bin/cat <<EOM
-
 <!DOCTYPE html>
 <html lang="ca" class="main-layout">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Administració de $HOSTNAME</title>
+    <title>JSBach · $(fnc_web_html "$NOM_HOST")</title>
 EOM
 
 cat ../utils/styles.css
 
 /bin/cat <<EOM
-</head> 
+</head>
 <body>
     <div class="container">
-        <iframe src="/jsbach/main/index-admin.cgi" name="menu-general" class="header"></iframe>
+        <iframe src="/jsbach/main/index-admin.cgi" name="menu-general" class="header" scrolling="no"></iframe>
         <div class="main-content">
             <iframe src="/jsbach/main/blanc.cgi" name="menu" class="sidebar"></iframe>
             <iframe src="/jsbach/main/estat.cgi" name="body" class="body-content"></iframe>
         </div>
     </div>
+
+    <!-- Menú del compte (hamburguesa): fora dels iframes perquè no quedi retallat -->
+    <div class="compte-fons" onclick="tancaCompte()"></div>
+    <div class="compte-menu" role="menu">
+        <div class="compte-cap">
+            <span class="avatar">$INICIAL</span>
+            <div><b>$(fnc_web_html "$USUARI_ACTUAL")</b><br><span class="muted">Sessió iniciada</span></div>
+        </div>
+        <a href="#" onclick="return obreCompte('usuaris-contrasenya.cgi')">Canviar contrasenya</a>
+        $ENLLAC_GESTIO
+    </div>
+
+    <script>
+    function toggleCompte(){ document.documentElement.classList.toggle('compte-obert'); }
+    function tancaCompte(){ document.documentElement.classList.remove('compte-obert'); }
+    function obreCompte(pagina){
+        window.frames['menu'].location.href='/jsbach/usuaris/usuaris-menu.cgi';
+        window.frames['body'].location.href='/jsbach/usuaris/'+pagina;
+        tancaCompte();
+        return false;
+    }
+    document.addEventListener('keydown', function(e){ if (e.key === 'Escape') tancaCompte(); });
+    </script>
 </body>
 </html>
-
 EOM

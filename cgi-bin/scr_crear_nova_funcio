@@ -1,0 +1,78 @@
+#!/bin/bash
+
+# Comprovar si s'ha passat exactament un argument
+if [ -z "$1" ]; then
+    echo "Error: Has d'indicar un nom com a argument."
+    echo "Ús: $0 <nom_nou>"
+    exit 1
+fi
+
+NOM="$1"
+NOM_MAJUS=$(echo "$1" | tr '[:lower:]' '[:upper:]')
+DIRECTORI_MODEL="model"
+FITXER_INDEX="main/index-admin.cgi"
+
+# Comprovar si la carpeta model existeix
+if [ ! -d "$DIRECTORI_MODEL" ]; then
+    echo "Error: No existeix cap carpeta anomenada '$DIRECTORI_MODEL' en el directori actual."
+    exit 1
+fi
+
+# 1. Crear la nova carpeta
+mkdir -p "$NOM"
+
+# 2. Copiar tot el contingut de la carpeta model a la nova carpeta
+cp -r "$DIRECTORI_MODEL"/* "$NOM"/ 2>/dev/null
+
+# 3. Reemplaçar el text "model" i "MODEL" dins de tots els fitxers
+find "$NOM" -type f -exec sed -i "s/model/$NOM/g" {} +
+find "$NOM" -type f -exec sed -i "s/MODEL/$NOM_MAJUS/g" {} +
+
+# 4. Canviar el nom dels fitxers i carpetes que continguin "model" o "MODEL"
+find "$NOM" -depth \( -name "*model*" -o -name "*MODEL*" \) | while IFS= read -r ruta; do
+    dir=$(dirname "$ruta")
+    nom_actual=$(basename "$ruta")
+    # Reemplaçar tant minúscules com majúscules en el nom del fitxer
+    nou_nom="${nom_actual//model/$NOM}"
+    nou_nom="${nou_nom//MODEL/$NOM_MAJUS}"
+    mv "$ruta" "$dir/$nou_nom"
+done
+
+# 5. Modificar el fitxer main/index-admin.cgi si existeix
+if [ -f "$FITXER_INDEX" ]; then
+    # Preparar el bloc de funció i botó amb les variables substituïdes
+    BLOC_FUNCIO="echo \"function $NOM(){\"\\n"
+    BLOC_FUNCIO+="echo \"window.top.frames['menu'].location.href='/jsbach/$NOM/$NOM-menu.cgi';\"\\n"
+    BLOC_FUNCIO+="echo \"window.top.frames['body'].location.href='/jsbach/$NOM/$NOM.cgi?comand=estat&';\"\\n"
+    BLOC_FUNCIO+="echo \"}\"\\n"
+    BLOC_FUNCIO+="#nova funcio"
+
+    BLOC_BOTO="echo \"  <button onclick='$NOM()'>$NOM_MAJUS</button>\"\\n"
+    BLOC_BOTO+="#nou boto"
+
+    # Utilitzar sed amb un fitxer temporal o escapar correctament per substituir les línies
+    # Substituir #nova funcio
+    sed -i "/#nova funcio/c\\
+echo \"function $NOM(){\"\\n\
+echo \"window.top.frames['menu'].location.href='/jsbach/$NOM/$NOM-menu.cgi';\"\\n\
+echo \"window.top.frames['body'].location.href='/jsbach/$NOM/$NOM.cgi?comand=estat&';\"\\n\
+echo \"}\"\\n\
+#nova funcio" "$FITXER_INDEX"
+
+    # Substituir #nou boto
+    sed -i "/#nou boto/c\\
+echo \"  <button onclick='$NOM()'>$NOM_MAJUS</button>\"\\n\
+#nou boto" "$FITXER_INDEX"
+
+    echo "S'ha actualitzat correctament el fitxer $FITXER_INDEX."
+else
+    echo "Avís: No s'ha trobat el fitxer '$FITXER_INDEX', s'ha omès aquesta passa."
+fi
+
+# 6. Canviar propietari i grup (requereix sudo)
+sudo chown -R ciberseg:root "$NOM"
+
+# 7. Canviar permisos a 755
+sudo chmod -R 755 "$NOM"
+
+echo "S'ha creat correctament la carpeta '$NOM', actualitzat els fitxers, modificat l'index i establert propietari i permisos."

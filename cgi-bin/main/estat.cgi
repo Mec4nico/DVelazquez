@@ -1,27 +1,61 @@
 #!/bin/bash
 
-echo "Content-type: text/html; charset=utf-8"
-echo ""
+# Tauler d'inici: resum de tots els mòduls
+
+source ../../scripts/utils/web_lan
+
+fnc_web_capcalera "Tauler"
+fnc_lan_carregar
+
+fnc_web_titol "Tauler" "Resum de l'estat del router"
+
+estat_wan=$(fnc_jsbach wan estat | head -n 1)
+detall_enr=$(fnc_jsbach enrutar estat detall)
+estat_enr=$(head -n 1 <<< "$detall_enr")
+grep -qx 'nat|1' <<< "$detall_enr" && nat_enr="Sí (MASQUERADE)" || nat_enr="No"
+estat_lan=$(fnc_jsbach lan estat | head -n 1)
+read -r wan_mode wan_int _ <<< "$(fnc_jsbach wan configurar mostrar parametres)"
+wan_ip=$(ip -4 -br addr show dev "$wan_int" 2>/dev/null | awk '{print $3}')
+
+ports_lan=0
+for p in "${PORT_IFACES[@]}"; do
+	[ "${PORT_ROL[$p]}" = "lan" ] && ports_lan=$((ports_lan + 1))
+done
 
 /bin/cat <<EOM
-<html>
-<head>
-  <meta charset="utf-8">
-  <title>Hola món CGI</title>
+<div class="grid">
+  <div class="card">
+    <div class="card-head"><span class="stat-label">Internet (WAN)</span>$(fnc_web_badge "$estat_wan")</div>
+    <div class="stat-row"><span class="muted">Interfície</span><span class="mono">$(fnc_web_html "${wan_int:-—}")</span></div>
+    <div class="stat-row"><span class="muted">Mode</span><b>$(fnc_web_html "${wan_mode^^}")</b></div>
+    <div class="stat-row"><span class="muted">Adreça</span><span class="mono">$(fnc_web_html "${wan_ip:-—}")</span></div>
+  </div>
+  <div class="card">
+    <div class="card-head"><span class="stat-label">Enrutament</span>$(fnc_web_badge "$estat_enr")</div>
+    <div class="stat-row"><span class="muted">Reenviament IPv4</span><b>$(sysctl -n net.ipv4.ip_forward 2>/dev/null | sed 's/1/Sí/;s/0/No/')</b></div>
+    <div class="stat-row"><span class="muted">NAT</span><b>$nat_enr</b></div>
+    <div class="stat-row"><span class="muted">Sortida per</span><span class="mono">$(fnc_web_html "${wan_int:-—}")</span></div>
+  </div>
+  <div class="card">
+    <div class="card-head"><span class="stat-label">LAN</span>$(fnc_web_badge "$estat_lan")</div>
+    <div class="stat-row"><span class="muted">VLANs</span><b>${#VLAN_VIDS[@]}</b></div>
+    <div class="stat-row"><span class="muted">Ports LAN</span><b>$ports_lan</b></div>
+  </div>
+</div>
 EOM
-cat ../utils/styles.css
 
-echo "</head>"
-echo "<body>"
+echo "<div class=\"card\"><div class=\"card-head\"><h3>Ports</h3><span class=\"muted\">Fes clic a un port per configurar-lo</span></div>"
+fnc_lan_frontal_resum
+fnc_lan_llegenda
+echo "</div>"
+
+echo "<div class=\"card\"><div class=\"card-head\"><h3>VLANs</h3><a class=\"btn btn-sm\" href=\"/jsbach/lan/lan_configurar_vlan.cgi\">Gestionar</a></div>"
+echo "<table><tr><th>Nom</th><th>VID</th><th>Xarxa</th><th>Ports</th></tr>"
+for vid in "${VLAN_VIDS[@]}"; do
+	echo "<tr><td><b>$(fnc_web_html "${VLAN_NOM[$vid]}")</b></td><td>$vid</td><td class=\"mono\">$(fnc_web_html "${VLAN_XARXA[$vid]}")</td><td>$(fnc_lan_ports_mini "$vid")</td></tr>"
+done
+echo "</table></div>"
 
 #nova funcio
 
-########################################
-# Exemple
-# echo "<h2>WAN</h2>"
-# echo "<pre>"
-# echo "$(echo "wan estat" | nc 127.0.0.1 1234) <br>"
-# echo "</pre>"
-########################################
-echo "</body>"
-echo "</html>"
+fnc_web_peu

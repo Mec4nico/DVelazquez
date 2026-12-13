@@ -1,49 +1,67 @@
 #!/bin/bash
 
-printf 'Content-Type: text/html; charset=utf-8\n\n'
-echo "<html>"
+echo "Content-Type:text/html;charset=utf-8"
+echo ""
+source ../../scripts/utils/web_usuaris
+
+PROMPT=$(fnc_jsbach prompt)
+NOM_HOST=$(hostname 2>/dev/null)
+
+echo "<!DOCTYPE html>"
+echo "<html lang='ca'>"
 echo "<head>"
+echo "<meta charset='utf-8'>"
 echo "<title>Administrant el Router</title>"
-echo "<meta http-equiv=Content-Type content='text/html; charset=windows-1252'>"
-echo "<meta content='MSHTML 6.00.2900.3660' name=GENERATOR>"
 
 cat ../utils/styles.css
 
+echo "<script src='/jsbach/utils/jsbach.js' defer></script>"
 echo "</head>"
-echo "<body link='#E9AB17' vlink='#E9AB17' alink='#E9AB17'>"
-
-PROMPT=$(echo "prompt" | nc 127.0.0.1 1234)
-echo "<h2 align="center">Administrant el Router "$HOSTNAME" amb "$DIR_PROJECTE" "$PROMPT"</h2>"
-
-if [[ "$JSBACH_PREVIEW" == 1 ]]; then
-	echo '<p>Vista prèvia local. Les accions de xarxa són simulades.</p>'
-fi
+echo "<body class='topbar'>"
 
 echo "<script>"
 
-#nova funcio
+echo "function inici(){"
+echo "window.top.frames['menu'].location.href='/jsbach/main/blanc.cgi';"
+echo "window.top.frames['body'].location.href='/jsbach/main/estat.cgi';"
+echo "}"
 
-######################################################################### 
-#Exemple nova funcio
 echo "function wan(){"
 echo "window.top.frames['menu'].location.href='/jsbach/wan/wan-menu.cgi';"
 echo "window.top.frames['body'].location.href='/jsbach/wan/wan.cgi?comand=estat&';"
 echo "}"
-#########################################################################
+echo "function enrutar(){"
+echo "window.top.frames['menu'].location.href='/jsbach/enrutar/enrutar-menu.cgi';"
+echo "window.top.frames['body'].location.href='/jsbach/enrutar/enrutar.cgi?comand=estat&';"
+echo "}"
+echo "function lan(){"
+echo "window.top.frames['menu'].location.href='/jsbach/lan/lan-menu.cgi';"
+echo "window.top.frames['body'].location.href='/jsbach/lan/lan.cgi?comand=estat&';"
+echo "}"
+#nova funcio
 
 echo "</script>"
 
-echo "<table width="100%">"
-echo "  <tr>"
-echo "  <td>"
-#nou boto
-######################################################################### 
-#Exemple nou boto
+/bin/cat <<EOM
+<div class="topbar-inner">
+  <div class="brand"><span class="brand-logo">J</span> JSBach <small>$(fnc_web_html "$NOM_HOST") · $(fnc_web_html "$PROMPT")</small></div>
+  <nav class="topnav">
+EOM
+
+echo "  <button onclick='inici()' class='actiu'>INICI</button>"
 echo "  <button onclick='wan()'>WAN</button>"
-#########################################################################
-echo "  </td>"
-echo "  </tr>"
-echo "</table>"
+echo "  <button onclick='enrutar()'>ENRUTAR</button>"
+echo "  <button onclick='lan()'>LAN</button>"
+#nou boto
+
+/bin/cat <<EOM
+  </nav>
+  <button class="compte-boto" onclick="window.top.toggleCompte()" aria-label="Menú del compte" title="Compte">
+    <span class="avatar">$(fnc_web_html "${USUARI_ACTUAL:0:1}")</span>
+    <span class="hamb">&#9776;</span>
+  </button>
+</div>
+EOM
 
 echo "</body>"
 echo "</html>"

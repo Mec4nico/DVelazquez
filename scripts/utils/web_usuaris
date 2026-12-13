@@ -1,0 +1,53 @@
+#!/bin/bash
+
+######################################################################
+###  Funcions compartides per les pàgines CGI de gestió d'usuaris
+###  (autenticació bàsica d'Apache amb fitxer htpasswd)
+######################################################################
+
+# Ha de coincidir amb AuthUserFile del vhost d'Apache
+HTPASSWD_FILE="/usr/local/JSBach/auth/jsbach.htpasswd"
+USUARI_ADMIN="admin"
+CONTRASENYA_MIN=8
+
+# Usuari autenticat per Apache
+USUARI_ACTUAL="$REMOTE_USER"
+
+# Funcions HTML/HTTP comunes (escapat, POST, CSRF, capçalera, missatges)
+source "$(dirname "${BASH_SOURCE[0]}")/web_comu"
+
+######################################################################
+###  Usuaris (htpasswd)
+######################################################################
+
+# Noms: lletres, xifres, _ . - (màx. 32). Evita ':' i salts de línia.
+fnc_usuari_valid() {
+	[[ "$1" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,31}$ ]]
+}
+
+# Contrasenya: mínim CONTRASENYA_MIN caràcters i cap caràcter de control
+fnc_contrasenya_valida() {
+	[ "${#1}" -ge "$CONTRASENYA_MIN" ] && [[ ! "$1" =~ [[:cntrl:]] ]]
+}
+
+fnc_usuaris_llista() {
+	awk -F: 'NF > 1 { print $1 }' "$HTPASSWD_FILE" 2>/dev/null
+}
+
+fnc_usuari_existeix() {
+	fnc_usuaris_llista | grep -qxF -- "$1"
+}
+
+# Comprova la contrasenya d'un usuari (es passa per stdin, no per argument)
+fnc_usuari_verifica() {
+	printf '%s\n' "$2" | htpasswd -v -i "$HTPASSWD_FILE" "$1" >/dev/null 2>&1
+}
+
+# Crea l'usuari o li canvia la contrasenya (bcrypt)
+fnc_usuari_posar() {
+	printf '%s\n' "$2" | htpasswd -i -B "$HTPASSWD_FILE" "$1" >/dev/null 2>&1
+}
+
+fnc_usuari_esborrar() {
+	htpasswd -D "$HTPASSWD_FILE" "$1" >/dev/null 2>&1
+}

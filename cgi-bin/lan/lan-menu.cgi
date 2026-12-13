@@ -1,0 +1,19 @@
+#!/bin/bash
+
+source ../../scripts/utils/web_comu
+
+fnc_web_capcalera "LAN" sidebar
+
+/bin/cat << EOM
+<div class="nav-title">LAN</div>
+<a class="nav-item actiu" href="/jsbach/lan/lan.cgi?comand=estat" target="body"><span class="ico">&#9673;</span>Estat</a>
+<a class="nav-item" href="/jsbach/lan/lan_configurar_vlan.cgi" target="body"><span class="ico">&#9776;</span>VLANs</a>
+<a class="nav-item" href="/jsbach/lan/lan_configurar_bridge.cgi" target="body"><span class="ico">&#9638;</span>Ports</a>
+<a class="nav-item" href="/jsbach/lan/lan_bridge.cgi" target="body"><span class="ico">&#8644;</span>Bridge</a>
+<div class="nav-title">Accions</div>
+<a class="nav-item" href="/jsbach/lan/lan.cgi?comand=iniciar" target="body"><span class="ico">&#9654;</span>Iniciar</a>
+<a class="nav-item" href="/jsbach/lan/lan.cgi?comand=aturar" target="body"><span class="ico">&#9632;</span>Aturar</a>
+<a class="nav-item" href="/jsbach/lan/lan.cgi?comand=reiniciar" target="body"><span class="ico">&#8635;</span>Reiniciar</a>
+EOM
+
+fnc_web_peu

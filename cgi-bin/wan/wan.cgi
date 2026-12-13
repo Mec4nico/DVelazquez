@@ -1,45 +1,42 @@
 #!/bin/bash
 
+source ../../scripts/utils/web_comu
 
-echo "Content-type: text/html; charset=utf-8"
-echo ""
+fnc_web_capcalera "WAN"
 
-echo "<html>"
-echo "<head>"
-echo "    <meta charset="utf-8">"
-echo "    <title>Hola món CGI</title>"
+comand=$(fnc_web_get comand)
 
-cat ../utils/styles.css
+# Resum de la configuració i de l'adreça actual de la WAN
+fnc_resum_wan() {
+	local conf mode int ip pe dns ip_actual
+	conf=$(fnc_jsbach wan configurar mostrar parametres)
+	read -r mode int ip pe dns <<< "$conf"
+	ip_actual=$(ip -4 -br addr show dev "$int" 2>/dev/null | awk '{print $3}')
 
-echo "</head>"
-echo "<body>"
+	echo "<div class=\"card\"><div class=\"card-head\"><h3>Configuració</h3>"
+	echo "<a class=\"btn btn-sm\" href=\"wan-configurar.cgi\">Editar</a></div>"
+	echo "<div class=\"stat-row\"><span class=\"muted\">Mode</span><b>$(fnc_web_html "${mode^^}")</b></div>"
+	echo "<div class=\"stat-row\"><span class=\"muted\">Interfície</span><span class=\"mono\">$(fnc_web_html "$int")</span></div>"
+	echo "<div class=\"stat-row\"><span class=\"muted\">Adreça actual</span><span class=\"mono\">$(fnc_web_html "${ip_actual:-—}")</span></div>"
+	if [ "$mode" = "manual" ]; then
+		echo "<div class=\"stat-row\"><span class=\"muted\">Porta d'enllaç</span><span class=\"mono\">$(fnc_web_html "$pe")</span></div>"
+		echo "<div class=\"stat-row\"><span class=\"muted\">DNS</span><span class=\"mono\">$(fnc_web_html "$dns")</span></div>"
+	fi
+	echo "</div>"
+}
 
-comand=$(echo "$QUERY_STRING" | sed -n 's/^.*comand=\([^&]*\).*$/\1/p')
-
-case $comand in	
-    	iniciar|aturar|estat)
-    		echo "<h2>WAN $comand </h2>"
-		echo "<pre>$(echo "wan $comand"|nc 127.0.0.1 1234)</pre>"
-		;;
-	configurar)
-		opcio=$(echo "$QUERY_STRING" | sed -n 's/^.*opcio=\([^&]*\).*$/\1/p')		
-		case $opcio in			
-			guardar)
-				mode=$(echo "$QUERY_STRING" | sed -n 's/^.*mode=\([^&]*\).*$/\1/p')
-				int=$(echo "$QUERY_STRING" | sed -n 's/^.*int=\([^&]*\).*$/\1/p')
-				if [[ "$mode" == "manual" ]]; then
-				    ip=$(echo "$QUERY_STRING" | sed -n 's/^.*ip=\([^&]*\).*$/\1/p')
-				    ip=$(printf '%b' "${ip//%/\\x}")
-				    pe=$(echo "$QUERY_STRING" | sed -n 's/^.*pe=\([^&]*\).*$/\1/p')
-				    pe=$(printf '%b' "${pe//%/\\x}")
-				    dns=$(echo "$QUERY_STRING" | sed -n 's/^.*dns=\([^&]*\).*$/\1/p')
-				fi
-				echo "wan $comand $opcio $mode $int $ip $pe $dns"
-				echo "$(echo "wan $comand $opcio $mode $int $ip $pe $dns"|nc 127.0.0.1 1234)"
-			;;
-		esac
-		;;
+case $comand in
+iniciar|aturar)
+	fnc_web_titol "WAN · ${comand^}" "Resultat de l'acció"
+	sortida=$(fnc_jsbach wan "$comand")
+	fnc_web_resposta "$(fnc_jsbach wan estat)"
+	[ -n "$sortida" ] && echo "<h3>Sortida</h3><pre>$(fnc_web_html "$sortida")</pre>"
+	;;
+*)
+	fnc_web_titol "WAN" "Connexió a Internet"
+	fnc_web_resposta "$(fnc_jsbach wan estat)"
+	fnc_resum_wan
+	;;
 esac
 
-echo "</body>"
-echo "</html>"
+fnc_web_peu

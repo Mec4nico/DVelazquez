@@ -1,17 +1,12 @@
 #!/bin/bash
 
-echo "Content-type: text/html; charset=utf-8"
-echo ""
+source ../../scripts/utils/web_comu
 
-echo "<html>"
-echo "<head>"
-echo "    <meta charset="utf-8">"
-echo "    <title>Hola món CGI</title>"
+fnc_web_capcalera "Inici" sidebar
 
-cat ../utils/styles.css
+/bin/cat << EOM
+<div class="nav-title">Inici</div>
+<a class="nav-item actiu" href="/jsbach/main/estat.cgi" target="body"><span class="ico">&#9673;</span>Tauler</a>
+EOM
 
-echo "</head>"
-echo "<body>"
-
-echo "</body>"
-echo "</html>"
+fnc_web_peu

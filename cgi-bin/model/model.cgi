@@ -1,36 +1,28 @@
 #!/bin/bash
 
+source ../../scripts/utils/web_comu
 
-echo "Content-type: text/html; charset=utf-8"
-echo ""
+fnc_web_capcalera "MODEL"
 
-echo "<html>"
-echo "<head>"
-echo "    <meta charset="utf-8">"
-echo "    <title>Hola món CGI</title>"
+comand=$(fnc_web_get comand)
 
-cat ../utils/styles.css
-
-echo "</head>"
-echo "<body>"
-
-comand=$(echo "$QUERY_STRING" | sed -n 's/^.*comand=\([^&]*\).*$/\1/p')
-
-case $comand in	
-    	iniciar|aturar|estat)
-    		echo "<h2>MODEL $comand </h2>"
-		echo "<pre>$(echo "model $comand"|nc 127.0.0.1 1234)</pre>"
-		;;
-	configurar)
-		opcio=$(echo "$QUERY_STRING" | sed -n 's/^.*opcio=\([^&]*\).*$/\1/p')		
-		case $opcio in			
-			guardar)
-				argument=$(echo "$QUERY_STRING" | sed -n 's/^.*argument=\([^&]*\).*$/\1/p')	
-				echo "$(echo "model $comand $opcio $argument"|nc 127.0.0.1 1234)"
-			;;
-		esac
-		;;
+case $comand in
+iniciar|aturar)
+	fnc_web_titol "MODEL · ${comand^}" "Resultat de l'acció"
+	sortida=$(fnc_jsbach model "$comand")
+	fnc_web_resposta "$(fnc_jsbach model estat)"
+	[ -n "$sortida" ] && echo "<h3>Sortida</h3><pre>$(fnc_web_html "$sortida")</pre>"
+	;;
+configurar)
+	opcio=$(fnc_web_get opcio)
+	argument=$(fnc_web_get argument)
+	fnc_web_titol "MODEL · Configurar"
+	fnc_web_resposta "$(fnc_jsbach model configurar "$opcio" "$argument")"
+	;;
+*)
+	fnc_web_titol "MODEL"
+	fnc_web_resposta "$(fnc_jsbach model estat)"
+	;;
 esac
 
-echo "</body>"
-echo "</html>"
+fnc_web_peu

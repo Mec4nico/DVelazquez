@@ -1,38 +1,53 @@
 #!/bin/bash
 
-######################################################################
-###  Iniciar
-######################################################################
-fnc_enrutar_iniciar() {
+# Enrutament: reenviament IPv4 + NAT (MASQUERADE) de la LAN cap a la WAN.
+# Les regles de JSBach porten el comentari $ENRUTAR_COMENTARI per poder-les
+# esborrar totes encara que s'hagi canviat la interfície WAN.
 
-	RESULTAT=$($DIR_ENRUTAR/enrutar estat| head -n 1)
+ENRUTAR_COMENTARI="jsbach-nat"
 
-	if [ "$RESULTAT" = "$ACTIVAT" ]; then
-	    echo "Ja esta actiu"
-	    exit 1
+# Esborra totes les regles MASQUERADE de JSBach (i la forma antiga sense
+# comentari a la WAN actual)
+fnc_enrutar_esborra_nat() {
+	local regla
+	iptables -t nat -S POSTROUTING 2>/dev/null | grep -- "--comment $ENRUTAR_COMENTARI" | while read -r -a regla; do
+		regla[0]="-D"
+		iptables -t nat "${regla[@]}"
+	done
+	if [ -n "$WAN_INT" ]; then
+		while iptables -t nat -D POSTROUTING -o "$WAN_INT" -j MASQUERADE 2>/dev/null; do :; done
 	fi
-	
-	source $DIR_WAN/wan.conf
-	sysctl -w net.ipv4.ip_forward=1
-	iptables -t nat -A POSTROUTING -o  $WAN_INT -j MASQUERADE
-	
-
 }
 
-######################################################################
-###  Aturar
-######################################################################
-fnc_enrutar_aturar() {
-	
-	RESULTAT=$($DIR_ENRUTAR/enrutar estat| head -n 1)
-
-	if [ "$RESULTAT" = "$DESACTIVAT" ]; then
-	    echo "Ja esta desactivat"
-	    exit 1
+fnc_enrutar_iniciar() {
+	RESULTAT=$("$DIR_ENRUTAR/enrutar" estat | head -n 1)
+	if [ "$RESULTAT" = "$ACTIVAT" ]; then
+		echo "Ja esta actiu"
+		exit 1
 	fi
-	
-	source $DIR_WAN/wan.conf
-	sysctl -w net.ipv4.ip_forward=0
-	iptables -t nat -D POSTROUTING -o $WAN_INT   -j MASQUERADE
 
+	source "$DIR_WAN/wan.conf"
+	if [ -z "$WAN_INT" ] || ! ip link show "$WAN_INT" >/dev/null 2>&1; then
+		echo "Error: la interfície WAN '${WAN_INT}' no existeix. Configura la WAN primer."
+		exit 1
+	fi
+
+	sysctl -w net.ipv4.ip_forward=1
+	# Una sola regla: es treuen les que hi pogués haver (WAN anterior, duplicades)
+	fnc_enrutar_esborra_nat
+	iptables -t nat -A POSTROUTING -o "$WAN_INT" -m comment --comment "$ENRUTAR_COMENTARI" -j MASQUERADE
+	echo "NAT (MASQUERADE) actiu: sortida per $WAN_INT"
+}
+
+fnc_enrutar_aturar() {
+	RESULTAT=$("$DIR_ENRUTAR/enrutar" estat | head -n 1)
+	if [ "$RESULTAT" = "$DESACTIVAT" ]; then
+		echo "Ja esta desactivat"
+		exit 1
+	fi
+
+	source "$DIR_WAN/wan.conf"
+	sysctl -w net.ipv4.ip_forward=0
+	fnc_enrutar_esborra_nat
+	echo "NAT (MASQUERADE) desactivat"
 }

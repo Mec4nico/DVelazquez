@@ -1,0 +1,187 @@
+#!/bin/bash
+
+######################################################################
+###  Funcions comunes de les pàgines CGI
+######################################################################
+
+JSBACH_IP="127.0.0.1"
+JSBACH_PORT="1234"
+
+# Envia una ordre al servei jsbach_srv i retorna la resposta
+fnc_jsbach() {
+	echo "$*" | nc "$JSBACH_IP" "$JSBACH_PORT"
+}
+
+######################################################################
+###  Entrada (GET / POST)
+######################################################################
+
+# Decodifica application/x-www-form-urlencoded (+ i %XX)
+fnc_web_urldecode() {
+	local d="${1//+/ }"
+	printf '%b' "${d//%/\\x}"
+}
+
+# Valor (decodificat) del camp $1 dins de la cadena $2. Clau exacta.
+fnc_web_param() {
+	local parell parells
+	# read -a evita l'expansió de comodins (* no es codifica als formularis)
+	IFS='&' read -r -a parells <<< "$2"
+	for parell in "${parells[@]}"; do
+		if [ "${parell%%=*}" = "$1" ]; then
+			fnc_web_urldecode "${parell#*=}"
+			return 0
+		fi
+	done
+	return 1
+}
+
+# Paràmetre de la URL (GET)
+fnc_web_get() {
+	fnc_web_param "$1" "$QUERY_STRING"
+}
+
+# Llegeix el cos d'una petició POST a POST_DATA (màxim 8 KB)
+fnc_web_llegir_post() {
+	POST_DATA=""
+	if [ "$REQUEST_METHOD" = "POST" ] && [[ "$CONTENT_LENGTH" =~ ^[0-9]+$ ]] && [ "$CONTENT_LENGTH" -le 8192 ]; then
+		read -r -n "$CONTENT_LENGTH" POST_DATA
+	fi
+}
+
+# Camp del formulari POST
+fnc_web_camp() {
+	fnc_web_param "$1" "$POST_DATA"
+}
+
+# Protecció CSRF bàsica: el POST ha de venir d'una pàgina del mateix host
+fnc_web_mateix_origen() {
+	local origen="${HTTP_ORIGIN:-$HTTP_REFERER}"
+	[ -n "$origen" ] || return 1
+	origen="${origen#*://}"
+	origen="${origen%%/*}"
+	[ "$origen" = "$HTTP_HOST" ]
+}
+
+######################################################################
+###  Sortida HTML
+######################################################################
+
+# Escapa text per posar-lo dins d'HTML
+# (amb sed: a bash 5.2 el '&' dins de ${var//patró/substitució} és el text trobat)
+fnc_web_html() {
+	printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' \
+		-e 's/"/\&quot;/g' -e "s/'/\&#39;/g"
+}
+
+# Capçalera HTTP + <head>. $1 títol, $2 classe del <body> (opcional)
+fnc_web_capcalera() {
+	echo "Content-type: text/html; charset=utf-8"
+	echo "Cache-Control: no-store"
+	echo ""
+	echo "<!DOCTYPE html>"
+	echo "<html lang=\"ca\">"
+	echo "<head>"
+	echo "<meta charset=\"utf-8\">"
+	echo "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
+	echo "<title>$(fnc_web_html "$1")</title>"
+	cat ../utils/styles.css
+	echo "<script src=\"/jsbach/utils/jsbach.js\" defer></script>"
+	echo "</head>"
+	echo "<body class=\"${2:-pagina}\">"
+}
+
+fnc_web_peu() {
+	echo "</body>"
+	echo "</html>"
+}
+
+# Títol de pàgina. $1 títol, $2 subtítol (opcional)
+fnc_web_titol() {
+	echo "<div class=\"page-head\">"
+	echo "  <h2>$(fnc_web_html "$1")</h2>"
+	[ -n "$2" ] && echo "  <p class=\"muted\">$(fnc_web_html "$2")</p>"
+	echo "</div>"
+}
+
+fnc_web_ok() {
+	echo "<div class=\"msg-ok\">$(fnc_web_html "$1")</div>"
+}
+
+fnc_web_error() {
+	echo "<div class=\"msg-error\">$(fnc_web_html "$1")</div>"
+}
+
+fnc_web_avis() {
+	echo "<div class=\"msg-avis\">$(fnc_web_html "$1")</div>"
+}
+
+# Pastilla d'estat a partir de la primera línia (ACTIVAT / DESACTIVAT)
+fnc_web_badge() {
+	case "$1" in
+	ACTIVAT) echo "<span class=\"badge badge-ok\">Actiu</span>" ;;
+	DESACTIVAT) echo "<span class=\"badge badge-off\">Inactiu</span>" ;;
+	*) echo "<span class=\"badge badge-warn\">$(fnc_web_html "${1:-Desconegut}")</span>" ;;
+	esac
+}
+
+# Mostra la resposta d'una ordre: si comença per ACTIVAT/DESACTIVAT
+# es mostra com a pastilla i la resta com a detall
+fnc_web_resposta() {
+	local resposta="$1" primera resta
+	primera=$(head -n 1 <<< "$resposta")
+	resta=$(tail -n +2 <<< "$resposta")
+
+	if [ "$primera" = "ACTIVAT" ] || [ "$primera" = "DESACTIVAT" ]; then
+		echo "<div class=\"card estat-card\"><span class=\"muted\">Estat</span> $(fnc_web_badge "$primera")</div>"
+		if [ -n "$(tr -d '[:space:]' <<< "$resta")" ]; then
+			echo "<pre>$(fnc_web_html "$resta")</pre>"
+		fi
+	elif [ -n "$(tr -d '[:space:]' <<< "$resposta")" ]; then
+		echo "<pre>$(fnc_web_html "$resposta")</pre>"
+	else
+		fnc_web_ok "Fet."
+	fi
+}
+
+######################################################################
+###  Ports (frontal del router)
+######################################################################
+
+# Icona d'un connector RJ45
+fnc_web_svg_rj45() {
+	echo '<svg viewBox="0 0 32 26" aria-hidden="true"><path d="M3 2h26a1 1 0 0 1 1 1v15a1 1 0 0 1-1 1h-6v3a1 1 0 0 1-1 1H10a1 1 0 0 1-1-1v-3H3a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1z" fill="currentColor" opacity=".18"/><path d="M8 5v5M12 5v5M16 5v5M20 5v5M24 5v5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>'
+}
+
+# U si la VLAN és la nativa (untagged) del port, T si hi va etiquetada, N si no
+fnc_web_port_estat_vlan() {
+	local untag="$1" tags="$2" vid="$3"
+	if [ "$untag" = "$vid" ]; then
+		echo U
+	elif [[ ",$tags," == *",$vid,"* ]]; then
+		echo T
+	else
+		echo N
+	fi
+}
+
+# Text per a cada estat
+fnc_web_text_estat() {
+	case "$1" in
+	U) echo "Untagged" ;;
+	T) echo "Tagged" ;;
+	W) echo "WAN" ;;
+	*) echo "—" ;;
+	esac
+}
+
+# Velocitat llegible (Mbps -> 1 GbE, 100 Mb...)
+fnc_web_velocitat() {
+	local v="$1"
+	[[ "$v" =~ ^[0-9]+$ ]] || { echo ""; return; }
+	if [ "$v" -ge 1000 ]; then
+		echo "$((v / 1000)) GbE"
+	else
+		echo "$v Mb"
+	fi
+}

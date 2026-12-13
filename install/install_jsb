@@ -1,129 +1,248 @@
 #!/bin/bash
-set -euo pipefail
-export PATH=/usr/sbin:/usr/bin:/sbin:/bin
-umask 022
 
-SOURCE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
-TARGET=/usr/local/JSBach
-PORT=8080
-ADMIN=admin
-CHECK=no
-PACKAGES=(apache2 apache2-utils bash dnsmasq-base iproute2 netplan.io nftables procps sqlite3 sudo util-linux)
+# Instal·lador de JSBach per a Ubuntu 24.04
+# Ús: sudo ./install_jsb [-f|-a|-w|-u|-s]   (sense opcions: tot)
 
-usage() {
-    printf 'Ús: %s [--port 8080] [--admin admin] [--check]\n' "$0"
+# Treballem sempre des del directori de l'instal·lador
+cd "$(dirname "$(readlink -f "$0")")" || exit 1
+
+source install_variables.conf
+
+######################################################################
+###  Funcions
+######################################################################
+
+fnc_copia_fitxers() {
+
+	echo "📁 Copiant fitxers a $DESTI_FINAL..."
+
+	local origen_abs desti_abs tmp f
+	origen_abs=$(readlink -f "$ORIGEN")
+	desti_abs=$(readlink -f "$DESTI_FINAL" 2>/dev/null)
+
+	if [ "$origen_abs" = "$desti_abs" ]; then
+		echo "ℹ️ L'instal·lador ja s'executa des de $DESTI_FINAL: no cal copiar"
+	else
+		# Es conserven les dades d'una instal·lació anterior
+		tmp=$(mktemp -d)
+		for f in $FITXERS_CONSERVAR; do
+			[ -f "$DESTI_FINAL/$f" ] && install -D -m 600 "$DESTI_FINAL/$f" "$tmp/$f"
+		done
+
+		# Es copia tot menys el .git i la base de dades del repositori: una
+		# instal·lació nova comença neta (VLANs Admin i DMZ per defecte)
+		mkdir -p "$DESTI_FINAL"
+		tar -C "$origen_abs" --exclude=./.git --exclude=./scripts/bd/jsbach.db -cf - . | tar -C "$DESTI_FINAL" -xf -
+
+		for f in $FITXERS_CONSERVAR; do
+			if [ -f "$tmp/$f" ]; then
+				cp -a "$tmp/$f" "$DESTI_FINAL/$f"
+				echo "   conservat: $f"
+			fi
+		done
+		rm -rf "$tmp"
+	fi
+
+	# Salts de línia de Windows (CRLF) si s'ha editat des de Windows
+	find "$DESTI_FINAL" -type f -not -name '*.db' \
+		\( -path '*/scripts/*' -o -path '*/system/*' -o -path '*/install/*' -o -name '*.cgi' -o -name '*.css' -o -name '*.js' \) \
+		-exec sed -i 's/\r$//' {} +
+
+	# Propietari i permisos: tot de root; executables els scripts i els CGI
+	chown -R root:root "$DESTI_FINAL"/cgi-bin "$DESTI_FINAL"/scripts "$DESTI_FINAL"/system "$DESTI_FINAL"/install
+	find "$DESTI_FINAL" -type d -not -path "$DESTI_FINAL/auth*" -exec chmod 755 {} +
+	find "$DESTI_FINAL"/cgi-bin "$DESTI_FINAL"/scripts "$DESTI_FINAL"/system "$DESTI_FINAL"/install -type f -exec chmod 644 {} +
+	find "$DESTI_FINAL"/cgi-bin -type f -name '*.cgi' -exec chmod 755 {} +
+	find "$DESTI_FINAL"/scripts "$DESTI_FINAL"/system -type f -not -name '*.conf' -not -name '*.db' -exec chmod 755 {} +
+	chmod 755 "$DESTI_FINAL"/install/install_jsb
+	# La base de dades només la toca jsbach_srv (root)
+	[ -f "$DESTI_FINAL/scripts/bd/jsbach.db" ] && chmod 600 "$DESTI_FINAL/scripts/bd/jsbach.db"
+
+	# Base de dades nova si no n'hi havia (taules + VLANs Admin i DMZ)
+	if [ ! -f "$DESTI_FINAL/scripts/bd/jsbach.db" ] && command -v sqlite3 >/dev/null; then
+		(
+			source "$DESTI_FINAL/scripts/utils/variables.conf"
+			source "$DESTI_FINAL/scripts/bd/lan_bd"
+			fnc_lan_inici_bd
+		)
+		chmod 600 "$DESTI_FINAL/scripts/bd/jsbach.db"
+		echo "   base de dades nova: VLANs Admin (1) i DMZ (2)"
+	fi
+
+	echo "✅ Fitxers copiats"
 }
 
-fail() { printf 'Error: %s\n' "$*" >&2; exit 1; }
+fnc_instala_aplicacions() {
+	local app falten=""
 
-check_sources() {
-    local path
-    for path in install/install_jsb system/jsbach-router cgi-bin/router/router.cgi scripts/router/{config,render,runtime,state,router}; do
-        bash -n "$SOURCE/$path"
-    done
-    for path in cgi-bin/router/web/{index.html,style.css,app.js} install/router-jsbach.conf \
-        install/jsbach-{boot,firewall,rollback,dnsmasq}.service install/jsbach-rollback.timer; do
-        [[ -s $SOURCE/$path ]] || fail "Falta $path."
-    done
+	for app in $APPS; do
+		dpkg -s "$app" >/dev/null 2>&1 || falten+=" $app"
+	done
+
+	if [ -z "$falten" ]; then
+		echo "✅ Aplicacions ja instal·lades: $APPS"
+		return 0
+	fi
+
+	### Comprovar connexió a internet
+	echo "🔍 Comprovant connexió a internet..."
+	servidors_dns=$(resolvectl status 2>/dev/null | grep 'DNS Servers' | grep -oE '([0-9]{1,3}\.){3}[0-9]{1,3}')
+
+	connexio=0
+
+	for dns in $servidors_dns; do
+		echo "Provant $dns ..."
+		if ping -c1 -W1 "$dns" >/dev/null 2>&1; then
+			connexio=1
+			break
+		fi
+	done
+	# Alternativa: resoldre el repositori d'Ubuntu
+	[ "$connexio" -eq 0 ] && getent hosts archive.ubuntu.com >/dev/null 2>&1 && connexio=1
+
+	if [ "$connexio" -eq 0 ]; then
+		echo "❌ Error: No s'ha detectat connexió a internet. L'instal·lació d'aplicacions s'ha aturat."
+		exit 1
+	fi
+	echo "✅ Connexió a internet detectada"
+
+	### instal·lar aplicacions
+	echo "⚙️ Instal·lant:$falten"
+	apt-get update
+	DEBIAN_FRONTEND=noninteractive apt-get install -y $falten || exit 1
 }
 
-install_dependencies() {
-    apt-get update
-    apt-get install -y "${PACKAGES[@]}"
-    [[ $(sqlite3 :memory: "SELECT json_valid('{}');") == 1 ]] || fail 'SQLite necessita suport JSON.'
+fnc_configura_apache() {
+	### Lloc web d'Apache (CGI + autenticació bàsica)
+	echo "🌐 Configurant Apache..."
+
+	local port
+
+	a2enmod -q $MODULS
+
+	sed -e "s#APACHE_IP_PORT#$APACHE_IP_PORT#" \
+		-e "s#APACHE_RUTA_CGI_BIN#$DESTI_FINAL/cgi-bin#g" \
+		-e "s#APACHE_RUTA_HTPASSWD#$AUTH_FITXER#" \
+		"$APACHE_PLANTILLA" > "$APACHE_SITE"
+
+	# Si el port no és el 80 cal afegir un Listen per a cada adreça
+	local adreca
+	for adreca in $APACHE_IP_PORT; do
+		port="${adreca##*:}"
+		if ! grep -qsE "^\s*Listen\s+([0-9.]+:)?$port\s*$" /etc/apache2/ports.conf; then
+			sed -i "1i Listen $adreca" "$APACHE_SITE"
+		fi
+	done
+
+	a2ensite -q "$(basename "$APACHE_SITE" .conf)"
+
+	if ! apache2ctl configtest; then
+		echo "❌ Error: la configuració d'Apache no és vàlida"
+		exit 1
+	fi
+	systemctl enable -q apache2
+	# Reload si ja funciona: conserva els sockets (si el router és en marxa
+	# amb IPv6 desactivat, un restart deixaria Apache només en IPv4)
+	if systemctl is-active --quiet apache2; then
+		systemctl reload apache2
+	else
+		systemctl restart apache2
+	fi
+	echo "✅ Apache escoltant a: $APACHE_IP_PORT"
 }
 
-install_files() {
-    install -d -m 0755 "$TARGET/scripts/router" "$TARGET/cgi-bin/router/web" /etc/jsbach
-    install -d -m 0700 /var/lib/jsbach
-    if ! id -u jsbach-dns >/dev/null 2>&1; then
-        adduser --system --group --no-create-home jsbach-dns
-    fi
-    install -d -o jsbach-dns -g jsbach-dns -m 0750 /var/lib/jsbach-dns
-    install -m 0644 "$SOURCE"/scripts/router/{config,render,runtime,state} "$TARGET/scripts/router/"
-    install -m 0755 "$SOURCE/scripts/router/router" "$TARGET/scripts/router/router"
-    install -m 0755 "$SOURCE/cgi-bin/router/router.cgi" "$TARGET/cgi-bin/router/router.cgi"
-    install -m 0644 "$SOURCE"/cgi-bin/router/web/{index.html,style.css,app.js} "$TARGET/cgi-bin/router/web/"
-    install -m 0755 "$SOURCE/system/jsbach-router" /usr/local/sbin/jsbach-router
-    local sudoers
-    sudoers=$(mktemp)
-    printf 'www-data ALL=(root) NOPASSWD: /usr/local/sbin/jsbach-router ""\n' > "$sudoers"
-    if visudo -cf "$sudoers"; then install -m 0440 "$sudoers" /etc/sudoers.d/jsbach; else rm -f -- "$sudoers"; return 1; fi
-    rm -f -- "$sudoers"
+fnc_configura_auth() {
+	### Autenticació bàsica d'Apache (usuari inicial admin/admin)
+	echo "🔐 Configurant l'autenticació web..."
+
+	if ! command -v htpasswd >/dev/null 2>&1; then
+		echo "❌ Error: falta htpasswd (paquet apache2-utils)"
+		return 1
+	fi
+
+	mkdir -p "$AUTH_DIR"
+
+	# No es sobreescriu: es mantenen els usuaris i contrasenyes existents
+	if [ -s "$AUTH_FITXER" ]; then
+		echo "ℹ️ $AUTH_FITXER ja existeix: es mantenen els usuaris actuals"
+	else
+		htpasswd -c -b -B "$AUTH_FITXER" "$AUTH_USUARI" "$AUTH_CONTRASENYA"
+		echo "⚠️ Usuari inicial $AUTH_USUARI / $AUTH_CONTRASENYA: canvia la contrasenya des del menú ☰"
+	fi
+
+	# Les pàgines CGI (www-data) han de poder modificar el fitxer
+	chown -R "$APACHE_USUARI:$APACHE_USUARI" "$AUTH_DIR"
+	chmod 750 "$AUTH_DIR"
+	chmod 640 "$AUTH_FITXER"
+
+	a2enmod -q auth_basic authn_file authz_user
 }
 
-configure_apache() {
-    local site=router-jsbach.conf destination=/etc/apache2/sites-available/router-jsbach.conf
-    local previous enabled=no legacy=jsbach_cgi_bin_site.conf legacy_enabled=no
-    if [[ ! -s /etc/jsbach/htpasswd ]]; then
-        printf 'Crea la contrasenya del panell per a %s.\n' "$ADMIN"
-        htpasswd -B -c /etc/jsbach/htpasswd "$ADMIN"
-    fi
-    chown root:www-data /etc/jsbach/htpasswd
-    chmod 0640 /etc/jsbach/htpasswd
-    a2enmod cgid headers >/dev/null
-    previous=$(mktemp)
-    if [[ -f $destination ]]; then cp -- "$destination" "$previous"; fi
-    if [[ -L /etc/apache2/sites-enabled/$site ]]; then enabled=yes; fi
-    if [[ -L /etc/apache2/sites-enabled/$legacy ]]; then
-        a2dissite "$legacy" >/dev/null
-        legacy_enabled=yes
-    fi
-    sed "s/JSBACH_PORT/$PORT/g" "$SOURCE/install/$site" > "$destination"
-    if a2ensite "$site" >/dev/null && apache2ctl configtest && reload_apache; then
-        rm -f -- "$previous"
-        return
-    fi
-    if [[ -s $previous ]]; then install -m 0644 "$previous" "$destination"; fi
-    if [[ $enabled == no ]]; then a2dissite "$site" >/dev/null; fi
-    if [[ $legacy_enabled == yes ]]; then a2ensite "$legacy" >/dev/null; fi
-    rm -f -- "$previous"
-    fail "Apache no ha pogut activar el panell al port $PORT."
+fnc_instala_servei() {
+	### activar JSBach
+	echo "✅ Activant JSBach..."
+
+	install -m 644 -o root -g root "$SERVICE_SOURCE" "$SERVICE_DEST"
+	systemctl daemon-reload
+	systemctl enable -q jsbach_srv
+	systemctl restart jsbach_srv
+
+	sleep 1
+	if systemctl is-active --quiet jsbach_srv; then
+		echo "✅ Servei jsbach_srv actiu ($(echo prompt | nc 127.0.0.1 1234))"
+	else
+		echo "❌ Error: el servei jsbach_srv no s'ha pogut iniciar"
+		systemctl status jsbach_srv --no-pager
+		exit 1
+	fi
 }
 
-reload_apache() {
-    if systemctl is-active --quiet apache2; then systemctl reload apache2
-    else systemctl enable --now apache2
-    fi
-}
+######################################################################
+###  Main
+######################################################################
 
-configure_services() {
-    install -m 0644 "$SOURCE"/install/jsbach-{boot,firewall,rollback,dnsmasq}.service /etc/systemd/system/
-    install -m 0644 "$SOURCE/install/jsbach-rollback.timer" /etc/systemd/system/
-    systemctl daemon-reload
-    printf 'installer\n{"action":"status"}\n' | /usr/local/sbin/jsbach-router >/dev/null
-    systemctl enable jsbach-boot.service jsbach-firewall.service
-    systemctl enable --now jsbach-rollback.timer
-}
-
-while (( $# )); do
-    case $1 in
-        --port) (( $# >= 2 )) || fail 'Falta el port.'; PORT=$2; shift ;;
-        --admin) (( $# >= 2 )) || fail 'Falta el nom.'; ADMIN=$2; shift ;;
-        --check) CHECK=yes ;;
-        -h|--help) usage; exit 0 ;;
-        *) usage; exit 2 ;;
-    esac
-    shift
-done
-
-[[ $PORT =~ ^[1-9][0-9]{0,4}$ ]] && (( PORT <= 65535 )) || fail 'Port invàlid.'
-[[ $ADMIN =~ ^[A-Za-z0-9_.-]{1,64}$ && $ADMIN != -* ]] || fail 'Nom d’administrador invàlid.'
-check_sources
-if [[ $CHECK == yes ]]; then
-    printf 'Fitxers comprovats. Dependències APT: %s\n' "${PACKAGES[*]}"
-    exit 0
+if [[ "$EUID" -ne 0 ]]; then
+	echo "Aquest script s'ha d'executar com a root" >&2
+	exit 1
 fi
-(( EUID == 0 )) || fail 'Executa el programa amb sudo.'
-source /etc/os-release
-[[ $ID == ubuntu ]] || fail 'Aquest instal·lador està preparat per a Ubuntu.'
-[[ -d /run/systemd/system ]] || fail 'Cal un sistema iniciat amb systemd.'
-install_dependencies
-install_files
-configure_services
-configure_apache
-if [[ $(systemctl show -p LoadState --value jsbach_srv.service) == loaded ]]; then
-    systemctl disable --now jsbach_srv.service
+
+# si no hi ha arguments ho fa tot
+if [ $# -lt 1 ]; then
+	fnc_instala_aplicacions
+	fnc_copia_fitxers
+	fnc_configura_auth
+	fnc_configura_apache
+	fnc_instala_servei
+	echo ""
+	echo "🎵 JSBach instal·lat: http://${APACHE_IP_PORT%% *}/jsbach/main/main.cgi  (usuari admin / admin)"
+	exit 0
 fi
-printf '\nPanell disponible a http://127.0.0.1:%s/jsbach/\n' "$PORT"
-printf 'Tria la WAN i la LAN des del panell quan els ports físics estiguen connectats.\n'
+
+OPCIO_1=$1
+shift
+
+# Fem switch per executar la funció que toca
+case "$OPCIO_1" in
+-f)
+	fnc_copia_fitxers
+	;;
+-a)
+	fnc_instala_aplicacions
+	;;
+-w)
+	fnc_configura_apache
+	;;
+-s)
+	fnc_instala_servei
+	;;
+-u)
+	fnc_configura_auth
+	;;
+*)
+	echo "-f sols instal·la els fitxer"
+	echo "-a sols instal·la les aplicacion amb apt"
+	echo "-w sols configura el lloc web d'Apache"
+	echo "-s sols instal·la i arranca el servei jsbach_srv"
+	echo "-u sols configura l'autenticació web (usuari inicial admin/admin)"
+	;;
+esac

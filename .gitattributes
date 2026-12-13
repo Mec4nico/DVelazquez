@@ -1,7 +1,7 @@
-cgi-bin/** text eol=lf
-install/** text eol=lf
-scripts/** text eol=lf
-system/** text eol=lf
-dev/** text eol=lf
-tests/** text eol=lf
+# Tots els fitxers de text amb salts de línia Unix (LF), també si es fa
+# commit des de Windows: els scripts bash no funcionen amb CRLF
+* text=auto eol=lf
+
 *.db binary
+*.png binary
+*.jpg binary

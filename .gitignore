@@ -1,25 +1,8 @@
-# Build and Release Folders
-bin-debug/
-bin-release/
-[Oo]bj/
-[Bb]in/
-
-# Other files and folders
-.settings/
-
-# Executables
-*.swf
-*.air
-*.ipa
-*.apk
-
-# Local development tooling
-/.venv/
-/graphify-out/
-__pycache__/
+# Base de dades local: l'instal·lador en crea una de nova
 /scripts/bd/jsbach.db
 /scripts/bd/jsbach.db-*
 
-# Project files, i.e. `.project`, `.actionScriptProperties` and `.flexProperties`
-# should NOT be excluded as they contain compiler settings and other important
-# information for Eclipse / Flash Builder.
+# Eines locals
+/graphify-out/
+__pycache__/
+/.venv/

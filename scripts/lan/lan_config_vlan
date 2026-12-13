@@ -5,7 +5,7 @@
 ######################################################################
 
 fnc_lan_config_vlan_guardar() {
-	echo fnc_lan_config_vlan_guardar
+	#echo fnc_lan_config_vlan_guardar
 	
 	MSG="Error: son quatre arguments: vid nom ip_xarxa ip_gateway"
 
@@ -19,6 +19,23 @@ fnc_lan_config_vlan_guardar() {
 	nom=$2
 	ip_xarxa=$3
 	ip_gateway=$4
+
+	if ! fnc_valida_vid "$vid"; then
+		echo "Error: VID no vàlid. Ha de ser un número entre 1 i 4094"
+		exit 1
+	fi
+	if ! fnc_valida_nom_vlan "$nom"; then
+		echo "Error: nom no vàlid. Lletres, xifres, _ . - (màxim 32, sense espais)"
+		exit 1
+	fi
+	if ! fnc_valida_ip_cidr "$ip_xarxa"; then
+		echo "Error: IP de xarxa no vàlida. Format: 10.0.10.0/24"
+		exit 1
+	fi
+	if ! fnc_valida_ip_cidr "$ip_gateway"; then
+		echo "Error: IP de porta d'enllaç no vàlida. Format: 10.0.10.1/24"
+		exit 1
+	fi
 	
 	sqlite3 "$DIR_BD/$BD" "
 	PRAGMA foreign_keys=ON;
@@ -34,13 +51,18 @@ fnc_lan_config_vlan_guardar() {
 }
 
 fnc_lan_config_vlan_esborrar() {
-	echo fnc_lan_config_vlan_esborrar
+	#echo fnc_lan_config_vlan_esborrar
 	
 	MSG="Error: un argument: vid "
 
 	# Comprovem que hi hagi almenys un argument
 	if [ $# -lt 1 ]; then
 		echo "$MSG"
+		exit 1
+	fi
+
+	if ! fnc_valida_vid "$1"; then
+		echo "Error: VID no vàlid. Ha de ser un número entre 1 i 4094"
 		exit 1
 	fi
 	
@@ -53,10 +75,17 @@ fnc_lan_config_vlan_esborrar() {
 	    FROM vlan
 	    WHERE vid = '$1');
 	"
+
+	# La VLAN desapareix també dels ports del bridge
+	source "$DIR_LAN/lan_config_bridge"
+	local iface
+	for iface in $(sqlite3 "$DIR_BD/$BD" "SELECT interface FROM bridge_ports;"); do
+		fnc_lan_port_vlan_estat "$iface" "$1" N
+	done
 }
 
 fnc_lan_config_vlan_modificar() {
-	echo fnc_lan_config_vlan_modificar
+	#echo fnc_lan_config_vlan_modificar
 	
 	MSG="Error: son quatre arguments: vid nom ip_xarxa ip_gateway"
 
@@ -70,6 +99,23 @@ fnc_lan_config_vlan_modificar() {
 	nom=$2
 	ip_xarxa=$3
 	ip_gateway=$4
+
+	if ! fnc_valida_vid "$vid"; then
+		echo "Error: VID no vàlid. Ha de ser un número entre 1 i 4094"
+		exit 1
+	fi
+	if ! fnc_valida_nom_vlan "$nom"; then
+		echo "Error: nom no vàlid. Lletres, xifres, _ . - (màxim 32, sense espais)"
+		exit 1
+	fi
+	if ! fnc_valida_ip_cidr "$ip_xarxa"; then
+		echo "Error: IP de xarxa no vàlida. Format: 10.0.10.0/24"
+		exit 1
+	fi
+	if ! fnc_valida_ip_cidr "$ip_gateway"; then
+		echo "Error: IP de porta d'enllaç no vàlida. Format: 10.0.10.1/24"
+		exit 1
+	fi
 	
 	sqlite3 "$DIR_BD/$BD" "
 	PRAGMA foreign_keys = ON;
@@ -87,5 +133,52 @@ fnc_lan_config_vlan_modificar() {
 }
 
 fnc_lan_config_vlan_mostrar() {
-	echo fnc_lan_config_vlan_mostrar
+	#echo fnc_lan_config_vlan_mostrar
+	
+	sqlite3 "$DIR_BD/$BD" "
+	SELECT vlan.nom, vlan.vid, lan.ip_xarxa, lan.ip_gateway
+	FROM vlan JOIN lan ON vlan.lan_id = lan.id;
+	"
+}
+
+######################################################################
+###  Ports d'una VLAN (interfície gràfica)
+######################################################################
+
+# vid interfície:estat ...   (estat: U untagged, T tagged, N cap)
+fnc_lan_config_vlan_ports() {
+	MSG="Error: arguments: vid interfaç:U|T|N ..."
+
+	if [ $# -lt 2 ]; then
+		echo "$MSG"
+		exit 1
+	fi
+
+	local vid="$1" parell iface estat
+	shift
+
+	if ! fnc_valida_vid "$vid"; then
+		echo "Error: VID no vàlid. Ha de ser un número entre 1 i 4094"
+		exit 1
+	fi
+
+	# Primer es valida tot i després s'aplica (o tot o res)
+	for parell in "$@"; do
+		iface="${parell%%:*}"
+		estat="${parell#*:}"
+		if ! fnc_es_port_lan "$iface"; then
+			echo "Error: $iface no és un port LAN físic"
+			exit 1
+		fi
+		if [[ ! "$estat" =~ ^[UTN]$ ]]; then
+			echo "Error: estat no vàlid per a $iface (U, T o N)"
+			exit 1
+		fi
+	done
+
+	source "$DIR_LAN/lan_config_bridge"
+	for parell in "$@"; do
+		fnc_lan_port_vlan_estat "${parell%%:*}" "$vid" "${parell#*:}"
+	done
+	echo "OK VLAN $vid: $*"
 }

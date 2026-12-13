@@ -1,26 +1,16 @@
 #!/bin/bash
 
+source ../../scripts/utils/web_comu
+
+fnc_web_capcalera "MODEL" sidebar
 
 /bin/cat << EOM
-
-<html>
-<head>
-<meta http-equiv=Content-Type content="text/html; charset=windows-1252">
-<meta content="MSHTML 6.00.2900.3660" name=GENERATOR> 
-
+<div class="nav-title">MODEL</div>
+<a class="nav-item actiu" href="/jsbach/model/model.cgi?comand=estat" target="body"><span class="ico">&#9673;</span>Estat</a>
+<a class="nav-item" href="/jsbach/model/model-configurar.cgi" target="body"><span class="ico">&#9881;</span>Configuració</a>
+<div class="nav-title">Accions</div>
+<a class="nav-item" href="/jsbach/model/model.cgi?comand=iniciar" target="body"><span class="ico">&#9654;</span>Iniciar</a>
+<a class="nav-item" href="/jsbach/model/model.cgi?comand=aturar" target="body"><span class="ico">&#9632;</span>Aturar</a>
 EOM
-cat ../utils/styles.css
-/bin/cat << EOM
 
-</head>
-<body>
-<h2>MODEL</h2>
-
-<h4><a href="/jsbach/model/model.cgi?comand=iniciar&" target="body">iniciar</a></h4>
-<h4><a href="/jsbach/model/model.cgi?comand=aturar&" target="body">aturar</a></h4>
-<h4><a href="/jsbach/model/model.cgi?comand=estat&" target="body">estat</a></h4>
-<h4><a href="/jsbach/model/model-configurar.cgi" target="body">configuracio</a></h4>
-</body>
-</html>
-
-EOM
+fnc_web_peu

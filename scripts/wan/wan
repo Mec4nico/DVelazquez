@@ -2,6 +2,7 @@
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/../utils/variables.conf"
+source "$SCRIPT_DIR/../utils/utils"
 
 ######################################################################
 ###  Configurar

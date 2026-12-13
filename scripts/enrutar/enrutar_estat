@@ -1,15 +1,29 @@
 #!/bin/bash
 
-######################################################################
-###  Estat
-######################################################################
-fnc_enrutar_estat() {
+# Regla MASQUERADE de sortida per la WAN actual (amb comentari o sense)
+fnc_enrutar_regla_nat() {
+	[ -n "$WAN_INT" ] || return 1
+	iptables -t nat -S POSTROUTING 2>/dev/null | grep -E -- "-o $WAN_INT( |$).*-j MASQUERADE" | head -n 1
+}
 
-	source $DIR_WAN/wan.conf
-	if sysctl -n net.ipv4.ip_forward | grep -q '^1$' && \
-	   iptables -t nat -C POSTROUTING -o $WAN_INT  -j MASQUERADE 2>/dev/null; then
-	    echo "$ACTIVAT"
+fnc_enrutar_estat() {
+	source "$DIR_WAN/wan.conf"
+	local forward regla paquets
+	forward=$(sysctl -n net.ipv4.ip_forward)
+	regla=$(fnc_enrutar_regla_nat)
+
+	if [ "$forward" = "1" ] && [ -n "$regla" ]; then
+		echo "$ACTIVAT"
 	else
-	    echo "$DESACTIVAT"
+		echo "$DESACTIVAT"
+	fi
+
+	# enrutar estat detall: clau|valor per a la web
+	if [ "$1" = "detall" ]; then
+		paquets=$(iptables -t nat -L POSTROUTING -v -n -x 2>/dev/null | awk -v w="$WAN_INT" '$3=="MASQUERADE" && $7==w {p+=$1} END {print p+0}')
+		echo "forward|$forward"
+		echo "nat|$([ -n "$regla" ] && echo 1 || echo 0)"
+		echo "wan|$WAN_INT"
+		echo "paquets|$paquets"
 	fi
 }

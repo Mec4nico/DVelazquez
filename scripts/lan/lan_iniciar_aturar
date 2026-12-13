@@ -4,58 +4,75 @@
 ###  Iniciar
 ######################################################################
 fnc_lan_iniciar() {
-	echo fnc_lan_iniciar
-	
+	#echo fnc_lan_iniciar
+
+	if ip link show br0 &>/dev/null; then
+		echo "Ja esta actiu"
+		exit 1
+	fi
+
 	###########################
 	###  Vlans
 	###########################
-	
-	ip l a name br0 type bridge vlan_filtering 1
+
+	# STP i temps de memòria de les MAC desats a bridge.conf (LAN → Bridge)
+	source "$DIR_LAN/lan_bridge"
+	fnc_bridge_llegir_conf
+	ip l a name br0 type bridge vlan_filtering 1 stp_state "$BRIDGE_STP" ageing_time $((BRIDGE_AGEING * 100))
 	ip l s dev br0 up
-	
+
 	sqlite3 "$DIR_BD/$BD" "
 	SELECT vlan.vid, lan.ip_gateway, lan.if_lan
 	FROM vlan JOIN lan ON vlan.lan_id = lan.id;
 	"| while IFS='|' read -r vid ip_gateway if_lan; do
 		ip l a l br0 name "$if_lan" type vlan id "$vid"
+		# El bridge (br0) ha de ser membre TAGGED de la VLAN perquè la
+		# subinterfície br0.<vid> rebi el trànsit. Per defecte la VLAN 1
+		# hi és com a PVID untagged: s'esborra i es torna a afegir.
+		bridge vlan del dev br0 vid "$vid" self 2>/dev/null
+		bridge vlan add dev br0 vid "$vid" self
 		ip a a "$ip_gateway" dev "$if_lan"
 		ip l s dev "$if_lan" up
 	done
-	
+
 	###########################
 	###  Tag Untag
-	###########################	
-	
+	###########################
+
 	sqlite3 "$DIR_BD/$BD" "
 	SELECT interface,vlan_untag,vlans_tag FROM bridge_ports;
 	"| while IFS='|' read -r interface vlan_untag vlans_tag; do
+		# Mai s'afegeix al bridge la WAN ni una interfície que no sigui un port físic
+		if ! fnc_es_port_lan "$interface"; then
+			echo "Avís: $interface no és un port LAN, s'omet"
+			continue
+		fi
 		ip l s "$interface" master br0
 		ip l s dev "$interface" up
-		bridge vlan del dev $interface vid 1 pvid untagged
+		bridge vlan del dev "$interface" vid 1 pvid untagged
 		if [ "$vlan_untag" != "0" ]; then
-			bridge vlan add dev $interface vid $vlan_untag pvid untagged
-			bridge vlan add dev br0 vid $vlan_untag self
+			bridge vlan add dev "$interface" vid "$vlan_untag" pvid untagged
 		fi
 		if [ "$vlans_tag" != "0" ]; then
 			for CAMP in ${vlans_tag//,/ }; do
-				bridge vlan add dev $interface vid $CAMP
-				bridge vlan add dev br0 vid $CAMP self
+				bridge vlan add dev "$interface" vid "$CAMP"
 			done
 		fi
 	done
-	
-	
 }
 
 ######################################################################
 ###  Aturar
 ######################################################################
 fnc_lan_aturar() {
-	echo fnc_lan_aturar
-	
-	###########################
-	###  Vlans
-	###########################
-	
-	ip l d name br0 type bridge vlan_filtering 1
+	#echo fnc_lan_aturar
+
+	if ! ip link show br0 &>/dev/null; then
+		echo "Ja esta desactivat"
+		exit 1
+	fi
+
+	# En esborrar el bridge s'esborren també les subinterfícies br0.<vid>
+	# i els ports en queden alliberats
+	ip l d name br0 type bridge
 }

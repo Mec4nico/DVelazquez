@@ -2,13 +2,14 @@
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/../utils/variables.conf"
+source "$SCRIPT_DIR/../utils/utils"
 
 ######################################################################
 ###  Configurar
 ######################################################################
 
 fnc_lan_configurar() {
-	echo fnc_lan_configurar
+	#echo fnc_lan_configurar
 	MSG="Error: opcio desconeguda falta [ vlan | bridge ]"
 
 	# Comprovem que hi hagi almenys un argument
@@ -38,8 +39,8 @@ fnc_lan_configurar() {
 ######################################################################
 
 fnc_lan_config_vlan() {
-	echo fnc_lan_config_vlan
-	MSG="Error: opcio desconeguda falta [ guardar | esborrar | modificar | mostrar ]"
+	#echo fnc_lan_config_vlan
+	MSG="Error: opcio desconeguda falta [ guardar | esborrar | modificar | mostrar | ports ]"
 
 	# Comprovem que hi hagi almenys un argument
 	if [ $# -lt 1 ]; then
@@ -67,6 +68,10 @@ fnc_lan_config_vlan() {
 		source "$DIR_LAN/lan_config_vlan"
 		fnc_lan_config_vlan_mostrar $@
 		;;
+	ports)
+		source "$DIR_LAN/lan_config_vlan"
+		fnc_lan_config_vlan_ports $@
+		;;
 	*)
 		echo "$MSG"
 		;;
@@ -78,7 +83,7 @@ fnc_lan_config_vlan() {
 ######################################################################
 
 fnc_lan_config_bridge() {
-	MSG="Error: opcio desconeguda falta [ guardar | esborrar | modificar | mostrar ]"
+	MSG="Error: opcio desconeguda falta [ guardar | esborrar | modificar | establir | mostrar ]"
 
 
 	# Comprovem que hi hagi almenys un argument
@@ -103,9 +108,30 @@ fnc_lan_config_bridge() {
 		source "$DIR_LAN/lan_config_bridge"
 		fnc_lan_config_bridge_modificar $@
 		;;
+	establir)
+		source "$DIR_LAN/lan_config_bridge"
+		fnc_lan_config_bridge_establir $@
+		;;
 	mostrar)
 		source "$DIR_LAN/lan_config_bridge"
-		fnc_lan_config_bridge_mostrar $@
+		
+		# Comprovem si demana 'tot' o 'interfaces'
+		OPCIO_MOSTRAR=$1
+		case "$OPCIO_MOSTRAR" in
+		tot)
+			fnc_lan_config_bridge_mostrar_tot
+			;;
+		interfaces)
+			fnc_lan_config_bridge_mostrar_interfaces
+			;;
+		ports)
+			fnc_lan_config_bridge_mostrar_ports
+			;;
+		*)
+			echo "Error: falta indicar [ tot | interfaces | ports ]"
+			exit 1
+			;;
+		esac
 		;;
 	*)
 		echo "$MSG"
@@ -122,7 +148,7 @@ fnc_lan_inici_bd
 
 source "$DIR_LAN/lan.conf"
 
-MSG="Error: opcio desconeguda falta [ iniciar | aturar | configurar | estat ]"
+MSG="Error: opcio desconeguda falta [ iniciar | aturar | reiniciar | configurar | estat | bridge ]"
 
 # Comprovem que hi hagi almenys un argument
 if [ $# -lt 1 ]; then
@@ -142,12 +168,21 @@ aturar)
 	source "$DIR_LAN/lan_iniciar_aturar"
 	fnc_lan_aturar $@
 	;;
+reiniciar)
+	source "$DIR_LAN/lan_iniciar_aturar"
+	( fnc_lan_aturar ) >/dev/null 2>&1
+	fnc_lan_iniciar $@
+	;;
 configurar)
 	fnc_lan_configurar $@
 	;;
 estat)
 	source "$DIR_LAN/lan_estat"
 	fnc_lan_estat $@
+	;;
+bridge)
+	source "$DIR_LAN/lan_bridge"
+	fnc_lan_bridge "$@"
 	;;
 *)
 	echo "$MSG"

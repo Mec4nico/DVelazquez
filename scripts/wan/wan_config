@@ -38,7 +38,20 @@ fnc_wan_config_guardar_manual() {
 	WAN_IP_MASC=$2
 	WAN_PE=$3
 	WAN_DNS=$4
-	 
+
+	if ! fnc_valida_ip_cidr "$WAN_IP_MASC"; then
+		echo "Error: IP/màscara no vàlida. Format: 192.168.1.10/24"
+		exit 1
+	fi
+	if ! fnc_valida_ip "$WAN_PE"; then
+		echo "Error: porta d'enllaç no vàlida. Format: 192.168.1.1"
+		exit 1
+	fi
+	if ! fnc_valida_ip "$WAN_DNS"; then
+		echo "Error: DNS no vàlid. Format: 8.8.8.8"
+		exit 1
+	fi
+
 	(
 		echo "WAN_MODE=manual"
 		echo "WAN_INT=$WAN_INT"
@@ -61,16 +74,6 @@ fnc_wan_config_mostrar_parametres() {
 fnc_wan_config_mostrar_interfaces() {
 	#echo fnc_wan_config_mostrar_interfaces
 
-	for interf in /sys/class/net/*; do
-		nom=$(basename "$interf")
-
-		# Excloure loopback
-		[[ "$nom" == "lo" ]] && continue
-
-		# Excloure interfícies Wi-Fi
-		[[ -d "$interf/wireless" ]] && continue
-
-		echo "$nom"
-    	done
-	
+	# Només ports físics cablejats (sense lo, Wi-Fi, bridges ni VLANs)
+	fnc_interfaces_fisiques
 }

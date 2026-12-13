@@ -1,0 +1,258 @@
+#!/bin/bash
+
+######################################################################
+###  Funcions web de la LAN: VLANs, ports i frontal gràfic
+######################################################################
+
+source "$(dirname "${BASH_SOURCE[0]}")/web_comu"
+
+# Carrega VLANs i ports del servei jsbach_srv a variables globals:
+#   VLAN_VIDS (ordenats), VLAN_NOM[vid], VLAN_XARXA[vid], VLAN_GW[vid]
+#   PORT_IFACES (ordre físic), PORT_ROL/ESTAT/VEL/UNTAG/TAGS/NUM[iface]
+fnc_lan_carregar() {
+	local nom vid xarxa gw iface rol estat vel untag tags n=0
+
+	declare -gA VLAN_NOM=() VLAN_XARXA=() VLAN_GW=()
+	declare -gA PORT_ROL=() PORT_ESTAT=() PORT_VEL=() PORT_UNTAG=() PORT_TAGS=() PORT_NUM=()
+	VLAN_VIDS=()
+	PORT_IFACES=()
+
+	while IFS='|' read -r nom vid xarxa gw; do
+		[[ "$vid" =~ ^[0-9]+$ ]] || continue
+		VLAN_VIDS+=("$vid")
+		VLAN_NOM[$vid]="$nom"
+		VLAN_XARXA[$vid]="$xarxa"
+		VLAN_GW[$vid]="$gw"
+	done < <(fnc_jsbach lan configurar vlan mostrar)
+	mapfile -t VLAN_VIDS < <(printf '%s\n' "${VLAN_VIDS[@]}" | grep . | sort -n)
+
+	while IFS='|' read -r iface rol estat vel untag tags; do
+		[ -n "$iface" ] && [ -n "$rol" ] || continue
+		n=$((n + 1))
+		PORT_IFACES+=("$iface")
+		PORT_NUM[$iface]=$n
+		PORT_ROL[$iface]="$rol"
+		PORT_ESTAT[$iface]="$estat"
+		PORT_VEL[$iface]="$vel"
+		PORT_UNTAG[$iface]="${untag:-0}"
+		PORT_TAGS[$iface]="${tags:-0}"
+	done < <(fnc_jsbach lan configurar bridge mostrar ports)
+}
+
+# Nom llegible d'una VLAN: "Admin (1)" o "VLAN 30"
+fnc_lan_nom_vlan() {
+	if [ -n "${VLAN_NOM[$1]}" ]; then
+		echo "${VLAN_NOM[$1]} ($1)"
+	else
+		echo "VLAN $1"
+	fi
+}
+
+# Estat d'un port respecte a una VLAN: U / T / N, o W si és la WAN
+fnc_lan_estat_port_vlan() {
+	local iface="$1" vid="$2"
+	if [ "${PORT_ROL[$iface]}" = "wan" ]; then
+		echo W
+	else
+		fnc_web_port_estat_vlan "${PORT_UNTAG[$iface]}" "${PORT_TAGS[$iface]}" "$vid"
+	fi
+}
+
+# Estat resum d'un port: U si té nativa, T si només tagged, N si cap, W si WAN
+fnc_lan_estat_port() {
+	local iface="$1"
+	if [ "${PORT_ROL[$iface]}" = "wan" ]; then
+		echo W
+	elif [ "${PORT_UNTAG[$iface]}" != "0" ]; then
+		echo U
+	elif [ "${PORT_TAGS[$iface]}" != "0" ]; then
+		echo T
+	else
+		echo N
+	fi
+}
+
+# Text curt d'un port: nom de la VLAN nativa (+nT si també té tagged), Trunk o —
+fnc_lan_text_port() {
+	local iface="$1" text n
+	case "$(fnc_lan_estat_port "$iface")" in
+	W) echo "WAN" ;;
+	U) text="${VLAN_NOM[${PORT_UNTAG[$iface]}]:-VLAN ${PORT_UNTAG[$iface]}}"
+	   if [ "${PORT_TAGS[$iface]}" != "0" ]; then
+		n=$(tr ',' '\n' <<< "${PORT_TAGS[$iface]}" | grep -c .)
+		text+=" +${n}T"
+	   fi
+	   echo "$text" ;;
+	T) echo "Trunk" ;;
+	*) echo "—" ;;
+	esac
+}
+
+# Dibuixa un port del frontal
+#   $1 etiqueta (a|button|div)  $2 interfície  $3 estat (U/T/N/W)
+#   $4 text d'estat (buit = per defecte)  $5 atributs extra  $6 classes extra
+fnc_lan_port() {
+	local tag="$1" iface="$2" estat="$3" text="$4" attrs="$5" cls="$6" led="" vel titol extra_tag=""
+
+	[ "${PORT_ESTAT[$iface]}" = "up" ] && led=" up"
+	[ -z "$text" ] && text=$(fnc_web_text_estat "$estat")
+	vel=$(fnc_web_velocitat "${PORT_VEL[$iface]}")
+	titol="$iface"
+	[ "${PORT_ESTAT[$iface]}" = "up" ] && titol+=" · enllaç actiu" || titol+=" · sense enllaç"
+	[ -n "$vel" ] && titol+=" · $vel"
+	[ "$tag" = "button" ] && extra_tag=" type=\"button\""
+
+	echo "<$tag$extra_tag class=\"port is-$estat $cls\" data-iface=\"$(fnc_web_html "$iface")\" data-estat=\"$estat\" title=\"$(fnc_web_html "$titol")\" $attrs>"
+	echo "  <span class=\"port-led$led\"></span>"
+	echo "  <span class=\"port-jack\">$(fnc_web_svg_rj45)</span>"
+	echo "  <span class=\"port-num\">${PORT_NUM[$iface]}</span>"
+	echo "  <span class=\"port-name\">$(fnc_web_html "$iface")</span>"
+	echo "  <span class=\"port-state\">$(fnc_web_html "$text")</span>"
+	[[ " $cls " == *" amb-nota "* ]] && echo "  <span class=\"port-nota\"></span>"
+	echo "</$tag>"
+}
+
+# Mini frontal (taules): un quadret per port amb l'estat per a la VLAN $1
+fnc_lan_ports_mini() {
+	local vid="$1" iface estat
+	echo -n "<span class=\"ports-mini\">"
+	for iface in "${PORT_IFACES[@]}"; do
+		estat=$(fnc_lan_estat_port_vlan "$iface" "$vid")
+		echo -n "<span class=\"is-$estat\" title=\"${PORT_NUM[$iface]} · $(fnc_web_html "$iface"): $(fnc_web_text_estat "$estat")\"></span>"
+	done
+	echo "</span>"
+}
+
+# Llegenda de colors
+fnc_lan_llegenda() {
+	echo "<div class=\"legend\">"
+	echo "  <span><i class=\"is-U\"></i>Untagged (VLAN nativa)</span>"
+	echo "  <span><i class=\"is-T\"></i>Tagged</span>"
+	echo "  <span><i></i>No membre</span>"
+	echo "  <span><i class=\"is-W\"></i>WAN</span>"
+	echo "</div>"
+}
+
+# Frontal resum de tots els ports (enllaços a l'editor de cada port)
+fnc_lan_frontal_resum() {
+	local iface estat
+	echo "<div class=\"faceplate\">"
+	for iface in "${PORT_IFACES[@]}"; do
+		estat=$(fnc_lan_estat_port "$iface")
+		if [ "$estat" = "W" ]; then
+			fnc_lan_port div "$iface" W "WAN"
+		else
+			fnc_lan_port a "$iface" "$estat" "$(fnc_lan_text_port "$iface")" "href=\"/jsbach/lan/lan_modificar_bridge.cgi?interface=$(fnc_web_html "$iface")\""
+		fi
+	done
+	[ ${#PORT_IFACES[@]} -eq 0 ] && echo "<span class=\"muted\">No s'ha detectat cap port físic.</span>"
+	echo "</div>"
+}
+
+# Avís: la LAN està activa i cal reiniciar-la per aplicar els canvis desats
+fnc_lan_avis_aplicar() {
+	if [ "$(fnc_jsbach lan estat | head -n 1)" = "ACTIVAT" ]; then
+		echo "<div class=\"msg-avis\">La LAN està activa: els canvis que desis s'apliquen en reiniciar-la."
+		echo " <a class=\"btn btn-sm\" href=\"/jsbach/lan/lan.cgi?comand=reiniciar\">Aplicar ara</a></div>"
+	fi
+}
+
+# Redirecció després d'un POST correcte (patró Post/Redirect/Get)
+fnc_web_redirigeix() {
+	echo "Status: 303 See Other"
+	echo "Location: $1"
+	echo ""
+	exit 0
+}
+
+# Patrons HTML per als formularis (la validació real es fa al servidor)
+PATRO_OCTET='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
+PATRO_CIDR="(${PATRO_OCTET}\\.){3}${PATRO_OCTET}/(3[0-2]|[12]?[0-9])"
+PATRO_IP="(${PATRO_OCTET}\\.){3}${PATRO_OCTET}"
+PATRO_NOM='[A-Za-z0-9_.\-]{1,32}'
+
+######################################################################
+###  Formulari de VLAN amb selector gràfic de ports
+######################################################################
+
+# $1 nova|modificar  $2 vid  $3 nom  $4 xarxa  $5 porta d'enllaç  $6 acció del form
+fnc_lan_form_vlan() {
+	local mode="$1" vid="$2" nom="$3" xarxa="$4" gw="$5" accio="$6" iface estat natiu
+
+	echo "<form method=\"POST\" action=\"$accio\" autocomplete=\"off\">"
+	echo "<input type=\"hidden\" name=\"accio\" value=\"desar\">"
+
+	# --- Dades de la xarxa ---
+	echo "<div class=\"card\"><h3>Xarxa</h3><div class=\"form-grid\">"
+	echo "  <label for=\"nom\">Nom</label>"
+	echo "  <input type=\"text\" id=\"nom\" name=\"nom\" value=\"$(fnc_web_html "$nom")\" required maxlength=\"32\" pattern=\"$PATRO_NOM\" placeholder=\"Convidats\">"
+	echo "  <span class=\"hint\">Lletres, xifres, _ . - (sense espais)</span>"
+	echo "  <label for=\"vid\">VLAN ID</label>"
+	if [ "$mode" = "nova" ]; then
+		echo "  <input type=\"number\" id=\"vid\" name=\"vid\" value=\"$(fnc_web_html "$vid")\" required min=\"1\" max=\"4094\" placeholder=\"10\">"
+		echo "  <span class=\"hint\">Entre 1 i 4094</span>"
+	else
+		echo "  <div><b>$vid</b> <span class=\"muted\">· no es pot canviar</span><input type=\"hidden\" name=\"vid\" value=\"$vid\"></div>"
+	fi
+	echo "  <label for=\"ip_xarxa\">Xarxa (CIDR)</label>"
+	echo "  <input type=\"text\" id=\"ip_xarxa\" name=\"ip_xarxa\" value=\"$(fnc_web_html "$xarxa")\" required pattern=\"$PATRO_CIDR\" placeholder=\"10.0.10.0/24\">"
+	echo "  <label for=\"ip_gateway\">Porta d'enllaç (CIDR)</label>"
+	echo "  <input type=\"text\" id=\"ip_gateway\" name=\"ip_gateway\" value=\"$(fnc_web_html "$gw")\" required pattern=\"$PATRO_CIDR\" placeholder=\"10.0.10.1/24\">"
+	echo "  <span class=\"hint\">Adreça del router a la VLAN (subinterfície br0.&lt;vid&gt;)</span>"
+	echo "</div></div>"
+
+	# --- Ports ---
+	echo "<div class=\"card\">"
+	echo "  <div class=\"card-head\"><h3>Ports</h3><span class=\"muted\" id=\"resum-ports\"></span></div>"
+	echo "  <p class=\"muted\">Fes clic a cada port per canviar-ne l'estat: <b>—</b> → <b>Untagged</b> → <b>Tagged</b>. Un port només pot tenir una VLAN untagged (nativa).</p>"
+	fnc_lan_llegenda
+	echo "  <div class=\"faceplate\" data-editor=\"vlan\" data-vid=\"$vid\">"
+	for iface in "${PORT_IFACES[@]}"; do
+		if [ "${PORT_ROL[$iface]}" = "wan" ]; then
+			fnc_lan_port div "$iface" W "WAN"
+			continue
+		fi
+		if [ -n "$vid" ]; then
+			estat=$(fnc_lan_estat_port_vlan "$iface" "$vid")
+		else
+			estat=N
+		fi
+		natiu=""
+		[ "${PORT_UNTAG[$iface]}" != "0" ] && natiu="${PORT_UNTAG[$iface]}"
+		fnc_lan_port button "$iface" "$estat" "" "data-natiu=\"$natiu\" aria-label=\"$(fnc_web_html "$iface")\"" "amb-nota"
+	done
+	echo "  </div>"
+	for iface in "${PORT_IFACES[@]}"; do
+		[ "${PORT_ROL[$iface]}" = "wan" ] && continue
+		if [ -n "$vid" ]; then
+			estat=$(fnc_lan_estat_port_vlan "$iface" "$vid")
+		else
+			estat=N
+		fi
+		echo "  <input type=\"hidden\" id=\"p_$(fnc_web_html "$iface")\" name=\"p_$(fnc_web_html "$iface")\" value=\"$estat\">"
+	done
+	echo "  <div class=\"toolbar\" style=\"margin:0\">"
+	echo "    <button type=\"button\" class=\"btn-sm\" data-tots=\"T\">Tots tagged</button>"
+	echo "    <button type=\"button\" class=\"btn-sm\" data-tots=\"N\">Cap port</button>"
+	echo "  </div>"
+	echo "</div>"
+
+	echo "<div class=\"form-actions\">"
+	echo "  <button type=\"submit\">$([ "$mode" = "nova" ] && echo "Crear VLAN" || echo "Desar canvis")</button>"
+	echo "  <a class=\"btn\" href=\"lan_configurar_vlan.cgi\">Cancel·lar</a>"
+	echo "</div>"
+	echo "</form>"
+}
+
+# Desa els ports de la VLAN $1 a partir dels camps p_<interfície> del POST
+fnc_lan_desar_ports_vlan() {
+	local vid="$1" iface estat args=()
+	for iface in "${PORT_IFACES[@]}"; do
+		[ "${PORT_ROL[$iface]}" = "wan" ] && continue
+		estat=$(fnc_web_camp "p_$iface")
+		[[ "$estat" =~ ^[UTN]$ ]] || continue
+		args+=("$iface:$estat")
+	done
+	[ ${#args[@]} -eq 0 ] && return 0
+	fnc_jsbach lan configurar vlan ports "$vid" "${args[@]}"
+}
