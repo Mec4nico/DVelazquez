@@ -35,7 +35,7 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
 	elif [ "$nova" = "$actual" ]; then
 		fnc_web_error "La contrasenya nova ha de ser diferent de l'actual."
 	elif fnc_usuari_posar "$USUARI_ACTUAL" "$nova"; then
-		fnc_web_ok "Contrasenya canviada. El navegador et tornarà a demanar les credencials."
+		fnc_web_ok "Contrasenya canviada. En la pròxima pàgina hauràs de tornar a iniciar sessió amb la nova contrasenya."
 	else
 		fnc_web_error "No s'ha pogut desar la contrasenya (revisa els permisos de $HTPASSWD_FILE)."
 	fi

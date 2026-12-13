@@ -13,6 +13,19 @@ Cada versión tiene su etiqueta git `v<versión>`. Las versiones publicadas ante
 
 ---
 
+## 0.4.0 — 2026-12-13 (beta)
+
+Página de login y acceso por cualquier dirección.
+
+- **Página de login** propia con el estilo de la web (en lugar de la ventana del navegador): `mod_auth_form` con el mismo fichero de usuarios. Sesión en galeta cifrada (`mod_session_crypto`), `HttpOnly`, `Secure`, `SameSite=Strict`, 1 hora. Mensajes de contraseña incorrecta y de sesión cerrada.
+- Menú ☰ → **Tancar sessió**.
+- Si la sesión caduca dentro de un marco, el login ocupa toda la ventana.
+- Se entre como se entre (`http://`, `https://`, `localhost`, la IP, `/`, cualquier ruta) se acaba en el login por HTTPS: el HTTPS redirige todo lo que no es `/jsbach/` a la web.
+- El instalador desactiva el sitio por defecto de Apache (`000-default`), que en una máquina limpia mostraba la página de bienvenida de Apache.
+- `APACHE_IPS="*"` por defecto: la web responde por todas las interfaces (la IP del PC, otra máquina). Se puede limitar como antes.
+- El certificado incluye también las IPs del PC al instalar, y se genera como certificado de servidor (`CA:FALSE`), sin el aviso de Apache.
+- Pruebas: login, logout, galeta, redirecciones desde `/`, por IP y sitio por defecto desactivado (198 pruebas).
+
 ## 0.3.1 — 2026-12-13 (beta)
 
 Correcciones de documentación para instalar en una máquina nueva.

@@ -45,6 +45,8 @@ cat ../utils/styles.css
         </div>
         <a href="#" onclick="return obreCompte('usuaris-contrasenya.cgi')">Canviar contrasenya</a>
         $ENLLAC_GESTIO
+        <div class="compte-sep"></div>
+        <a href="/jsbach/sortir" class="compte-sortir">Tancar sessió</a>
     </div>
 
     <script>

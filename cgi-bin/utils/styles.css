@@ -245,6 +245,25 @@ a.port:hover, button.port:hover { background: rgba(255,255,255,.7); border-color
 .term-llegenda .t-sil-m { color: #8a7272; font-style: italic; }
 .term-llegenda .t-res-m { color: #a5d6ff; }
 
+/* ==================================================================
+   Login
+   ================================================================== */
+body.login { min-height: 100vh; display: grid; place-items: center; padding: 24px;
+  background: radial-gradient(1200px 600px at 50% -10%, #dce9ff 0%, var(--bg) 60%); }
+.login-caixa { width: 100%; max-width: 380px; }
+.login-marca { display: flex; align-items: center; gap: 14px; justify-content: center; margin-bottom: 22px; }
+.login-logo { width: 44px; height: 44px; border-radius: 11px; font-size: 22px; box-shadow: 0 4px 12px rgba(0,111,255,.3); }
+.login-nom { font-size: 22px; font-weight: 700; letter-spacing: -.01em; }
+.login-card { padding: 24px; box-shadow: var(--shadow-lg); }
+.card.login-card > h3:first-child { margin: -24px -24px 20px; padding: 14px 24px; }
+.login-form { display: flex; flex-direction: column; gap: 6px; }
+.login-form label { font-weight: 500; color: var(--text-2); margin-top: 8px; }
+.login-form input { height: 40px; }
+.login-boto { justify-content: center; height: 40px; margin-top: 18px; font-size: 14px; }
+.login-card .msg-error, .login-card .msg-ok { margin-bottom: 4px; }
+.login-peu { text-align: center; font-size: 12.5px; margin-top: 16px; }
+.login-cadenat { color: var(--ok); }
+
 /* Control segmentat (Untagged / Tagged / Cap) */
 .seg { display: inline-flex; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); overflow: hidden; background: #fff; }
 .seg input { position: absolute; opacity: 0; pointer-events: none; }
@@ -291,6 +310,8 @@ body.topbar { background: #fff; height: 56px; overflow: hidden; }
 .compte-cap .avatar { width: 34px; height: 34px; font-size: 14px; }
 .compte-menu a { display: block; padding: 8px 10px; border-radius: var(--radius-sm); color: var(--text); font-size: 13.5px; }
 .compte-menu a:hover { background: var(--bg); text-decoration: none; }
+.compte-sep { height: 1px; background: var(--border); margin: 6px 4px; }
+.compte-menu a.compte-sortir { color: var(--danger); }
 
 /* Menú lateral (X-menu.cgi) */
 body.sidebar { background: #fff; padding: 16px 12px; min-height: 100vh; }

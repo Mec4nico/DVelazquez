@@ -1,7 +1,7 @@
 #!/bin/bash
 
 # Gestió d'usuaris: només el compte admin.
-# Apache ja ho restringeix (<Files "usuaris-gestio.cgi"> Require user admin),
+# Apache ja ho restringeix (<Location .../usuaris-gestio.cgi> Require user admin),
 # però ho tornem a comprovar aquí per si es desplega sense aquesta regla.
 
 source ../../scripts/utils/web_usuaris

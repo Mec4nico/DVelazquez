@@ -37,10 +37,23 @@ comprova_no() {
 }
 
 cli() { echo "$*" | nc 127.0.0.1 1234; }
-web() { curl -s -u "$AUTH" "$WEB/$1"; }
-web_codi() { curl -s -o /dev/null -w '%{http_code}' -u "${2:-$AUTH}" "$WEB/$1"; }
-web_post() { curl -s -u "$AUTH" -H "$ORIGIN" -o /dev/null -w '%{http_code} %{redirect_url}' --data "$2" "$WEB/$1"; }
-web_post_html() { curl -s -u "$AUTH" -H "$ORIGIN" --data "$2" "$WEB/$1"; }
+
+# Login amb el formulari (mod_auth_form): deixa la galeta de sessió en un fitxer
+# sessio usuari:contrasenya [base]  -> escriu el camí del fitxer de galetes
+GALETES=$(mktemp -d)
+trap 'rm -rf "$GALETES"' EXIT
+sessio() {
+	local base="${2:-$WEB}" f
+	f="$GALETES/$(printf '%s %s' "$1" "$base" | md5sum | cut -c1-12)"
+	rm -f "$f"
+	curl -s -o /dev/null -c "$f" --data-urlencode "httpd_username=${1%%:*}" \
+		--data-urlencode "httpd_password=${1#*:}" "$base/entrar"
+	echo "$f"
+}
+web() { curl -s -b "$(sessio "$AUTH")" "$WEB/$1"; }
+web_codi() { curl -s -o /dev/null -w '%{http_code}' -b "$(sessio "${2:-$AUTH}")" "$WEB/$1"; }
+web_post() { curl -s -b "$(sessio "$AUTH")" -H "$ORIGIN" -o /dev/null -w '%{http_code} %{redirect_url}' --data "$2" "$WEB/$1"; }
+web_post_html() { curl -s -b "$(sessio "$AUTH")" -H "$ORIGIN" --data "$2" "$WEB/$1"; }
 conte() { grep -q -- "$2" <<< "$1"; }
 pc() { local n="$1"; shift; ip netns exec "$n" "$@"; }
 ping_pc() { pc "$1" ping -c 2 -W 1 -i 0.3 "$2"; }
@@ -99,7 +112,19 @@ seccio "2b. HTTPS"
 comprova "certificat amb localhost i 127.0.0.1" bash -c "openssl x509 -in $TLS_CERT -noout -ext subjectAltName | grep -q 'DNS:localhost' && openssl x509 -in $TLS_CERT -noout -ext subjectAltName | grep -q 'IP Address:127.0.0.1'"
 comprova "clau privada només llegible per root (600)" test "$(stat -c '%a %U' /etc/jsbach/tls/jsbach.key)" = "600 root"
 comprova "HTTPS amb el certificat verificat: 200" test "$(web_codi main/main.cgi)" = 200
-comprova "https://localhost verifica el nom del certificat" test "$(curl -s -o /dev/null -w '%{http_code}' -u $AUTH https://localhost/jsbach/main/main.cgi)" = 200
+comprova "https://localhost verifica el nom del certificat" test "$(curl -s -o /dev/null -w '%{http_code}' -b "$(sessio $AUTH https://localhost/jsbach)" https://localhost/jsbach/main/main.cgi)" = 200
+r=$(command curl -s -o /dev/null -w '%{http_code} %{redirect_url}' http://127.0.0.1/)
+comprova "http://IP/ (arrel) porta a HTTPS" test "$r" = "301 https://127.0.0.1/"
+r=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' https://localhost/)
+comprova "https://localhost/ porta a la web (no a la pàgina d'Apache)" test "$r" = "302 https://localhost/jsbach/main/main.cgi"
+r=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' https://localhost/index.html)
+comprova "qualsevol altra ruta també porta a la web" test "$r" = "302 https://localhost/jsbach/main/main.cgi"
+r=$(curl -s -L -o /dev/null -w '%{http_code} %{url_effective}' http://localhost)
+comprova "http://localhost acaba al login per HTTPS" test "$r" = "200 https://localhost/jsbach/login/login.cgi"
+IP_EXT=$(hostname -I | awk '{print $1}')
+r=$(command curl -sk -L -o /dev/null -w '%{http_code} %{url_effective}' "http://$IP_EXT")
+comprova "per la IP del PC ($IP_EXT) també s'arriba al login" test "$r" = "200 https://$IP_EXT/jsbach/login/login.cgi"
+comprova "el lloc per defecte d'Apache està desactivat" test ! -e /etc/apache2/sites-enabled/000-default.conf
 r=$(command curl -s -o /dev/null -w '%{http_code} %{redirect_url}' http://127.0.0.1/jsbach/main/main.cgi)
 comprova "HTTP redirigeix a HTTPS (301)" test "$r" = "301 https://127.0.0.1/jsbach/main/main.cgi"
 r=$(command curl -s -o /dev/null -w '%{http_code} %{redirect_url}' 'http://localhost/jsbach/lan/lan.cgi?comand=estat')
@@ -109,24 +134,43 @@ comprova "TLS 1.3 acceptat" bash -c "openssl s_client -connect 127.0.0.1:443 -tl
 comprova "TLS 1.2 acceptat" bash -c "openssl s_client -connect 127.0.0.1:443 -tls1_2 </dev/null 2>&1 | grep -q 'TLSv1.2'"
 comprova "TLS 1.1 rebutjat pel servidor" bash -c "openssl s_client -connect 127.0.0.1:443 -tls1_1 -cipher 'DEFAULT:@SECLEVEL=0' </dev/null 2>&1 | grep -q 'alert protocol version'"
 comprova "TLS 1.0 rebutjat pel servidor" bash -c "openssl s_client -connect 127.0.0.1:443 -tls1 -cipher 'DEFAULT:@SECLEVEL=0' </dev/null 2>&1 | grep -q 'alert protocol version'"
-cap=$(curl -s -D - -o /dev/null -u $AUTH "$WEB/main/main.cgi")
+cap=$(curl -s -D - -o /dev/null -b "$(sessio $AUTH)" "$WEB/main/main.cgi")
 comprova "capçalera X-Content-Type-Options" grep -qi '^X-Content-Type-Options: nosniff' <<< "$cap"
 comprova "capçalera X-Frame-Options" grep -qi '^X-Frame-Options: SAMEORIGIN' <<< "$cap"
 
 ######################################################################
 seccio "3. Autenticació web"
 ######################################################################
-comprova "sense credencials: 401" test "$(curl -s -o /dev/null -w '%{http_code}' $WEB/main/main.cgi)" = 401
+LOGIN="https://127.0.0.1/jsbach/login/login.cgi"
+comprova "sense sessió: redirigeix al login" test "$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' $WEB/main/main.cgi)" = "302 $LOGIN"
+comprova "la pàgina de login s'obre sense sessió" grep -q 'name="httpd_password"' <<< "$(curl -s $LOGIN)"
+comprova "el login té l'estil de la web" grep -q 'class="card login-card"' <<< "$(curl -s $LOGIN)"
+comprova "el navegador no mostra la finestra d'autenticació" bash -c "! curl -s -D - -o /dev/null $WEB/main/main.cgi | grep -qi 'WWW-Authenticate'"
+r=$(curl -s -D - -o /dev/null --data 'httpd_username=admin&httpd_password=admin' $WEB/entrar)
+comprova "login correcte: galeta HttpOnly, Secure i SameSite" grep -qiE '^Set-Cookie: jsbach_sessio=.*HttpOnly.*Secure.*SameSite=Strict' <<< "$r"
+comprova "login correcte: entra a la web" grep -qi '^Location: /jsbach/main/main.cgi' <<< "$r"
+valor=$(sed -n 's/^Set-Cookie: jsbach_sessio=\([^;]*\).*/\1/Ip' <<< "$r")
+comprova "la galeta va xifrada (no conté usuari ni contrasenya)" bash -c "[ \${#1} -gt 40 ] && ! grep -qi 'admin\|httpd' <<< \"\$1\"" _ "$valor"
 comprova "admin:admin entra: 200" test "$(web_codi main/main.cgi)" = 200
-comprova "credencials dolentes: 401" test "$(web_codi main/main.cgi admin:dolenta)" = 401
+r=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' --data 'httpd_username=admin&httpd_password=dolenta' $WEB/entrar)
+comprova "contrasenya dolenta: torna al login amb error" test "$r" = "302 $LOGIN?error=1"
+comprova "contrasenya dolenta: sense sessió" test "$(web_codi main/main.cgi admin:dolenta)" = 302
+comprova "el login avisa de l'error" grep -q 'msg-error' <<< "$(curl -s "$LOGIN?error=1")"
+j=$(sessio $AUTH)
+r=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' -b "$j" -c "$j" $WEB/sortir)
+comprova "tancar sessió torna al login" grep -qxE "30[27] $LOGIN\?sortit=1" <<< "$r"
+comprova "després de tancar la sessió ja no s'entra" test "$(curl -s -o /dev/null -w '%{http_code}' -b "$j" $WEB/main/main.cgi)" = 302
+comprova "el menú té l'opció Tancar sessió" grep -q '/jsbach/sortir' <<< "$(web main/main.cgi)"
 comprova "fitxers estàtics (jsbach.js): 200" test "$(web_codi utils/jsbach.js)" = 200
 r=$(web_post usuaris/usuaris-gestio.cgi "accio=crear&usuari=prova&nova=Prova1234&repeteix=Prova1234")
 comprova "admin crea l'usuari prova" grep -q "^200" <<< "$r"
 comprova "prova entra a la web" test "$(web_codi main/main.cgi prova:Prova1234)" = 200
-comprova "prova NO pot obrir la gestió d'usuaris (401)" test "$(web_codi usuaris/usuaris-gestio.cgi prova:Prova1234)" = 401
-comprova "petició d'un altre origen rebutjada (CSRF)" grep -q "origen no vàlid" <<< "$(curl -s -u $AUTH -H 'Origin: https://evil.test' --data 'accio=esborrar&usuari=prova' $WEB/usuaris/usuaris-gestio.cgi)"
+comprova "prova NO pot obrir la gestió d'usuaris" test "$(web_codi usuaris/usuaris-gestio.cgi prova:Prova1234)" != 200
+comprova "petició d'un altre origen rebutjada (CSRF)" grep -q "origen no vàlid" <<< "$(curl -s -b "$(sessio $AUTH)" -H 'Origin: https://evil.test' --data 'accio=esborrar&usuari=prova' $WEB/usuaris/usuaris-gestio.cgi)"
+jp=$(sessio prova:Prova1234)
 web_post usuaris/usuaris-gestio.cgi "accio=esborrar&usuari=prova" >/dev/null
-comprova "admin esborra l'usuari prova" test "$(web_codi main/main.cgi prova:Prova1234)" = 401
+comprova "admin esborra l'usuari prova: ja no pot entrar" test "$(web_codi main/main.cgi prova:Prova1234)" = 302
+comprova "la sessió oberta de prova també queda tancada" test "$(curl -s -o /dev/null -w '%{http_code}' -b "$jp" $WEB/main/main.cgi)" = 302
 
 ######################################################################
 seccio "4. Validació (CLI port 1234)"
@@ -221,14 +265,16 @@ comprova "desar WAN dhcp a wan0 des de la web" grep -q "Configuració desada" <<
 cli wan iniciar >/dev/null 2>&1
 for i in $(seq 1 20); do ip -4 -br addr show dev wan0 | grep -q 203.0.113 && break; sleep 0.5; done
 comprova "wan0 rep adreça per DHCP (203.0.113.x)" grep -q "203.0.113.1[0-5][0-9]" <<< "$(ip -4 -br addr show dev wan0)"
+# L'estat comprova també la passarel·la i el DNS: just després del DHCP pot trigar un moment
+for i in $(seq 1 10); do [ "$(cli wan estat | head -1)" = ACTIVAT ] && break; sleep 1; done
 comprova "estat WAN: ACTIVAT" test "$(cli wan estat | head -1)" = ACTIVAT
 comprova "la web mostra la WAN activa" grep -q "badge-ok" <<< "$(web wan/wan.cgi?comand=estat)"
 comprova "IPv6 desactivat a wan0" test "$(cat /proc/sys/net/ipv6/conf/wan0/disable_ipv6)" = 1
 comprova "IPv6 actiu al loopback (web local per ::1)" test "$(cat /proc/sys/net/ipv6/conf/lo/disable_ipv6)" = 0
-comprova "la web respon per localhost amb la WAN activa" test "$(curl -s -o /dev/null -w '%{http_code}' -u $AUTH 'https://localhost/jsbach/main/main.cgi')" = 200
+comprova "la web respon per localhost amb la WAN activa" test "$(curl -s -o /dev/null -w '%{http_code}' -b "$(sessio $AUTH https://localhost/jsbach)" 'https://localhost/jsbach/main/main.cgi')" = 200
 # Si Apache escolta en IPv6 (arrencat abans de la WAN), ::1 ha de donar JSBach i no el lloc per defecte
 if ss -ltn | grep -qE '\[::(1)?\]:443 '; then
-	comprova "per [::1] respon JSBach (no el 404 del lloc per defecte)" test "$(curl -s -o /dev/null -w '%{http_code}' -u $AUTH 'https://[::1]/jsbach/main/main.cgi')" = 200
+	comprova "per [::1] respon JSBach (no el 404 del lloc per defecte)" test "$(curl -s -o /dev/null -w '%{http_code}' -b "$(sessio $AUTH 'https://[::1]/jsbach')" 'https://[::1]/jsbach/main/main.cgi')" = 200
 fi
 
 ######################################################################
@@ -291,7 +337,7 @@ comprova "web: desar STP activat i 120 s (303)" grep -q "^303 .*ok=desat" <<< "$
 br=$(cli lan bridge estat)
 comprova "aplicat en viu: STP actiu i memòria 120 s" bash -c "grep -qx 'stp|1' <<< \"$br\" && grep -qx 'ageing|120' <<< \"$br\""
 comprova "web: memòria 5 s rebutjada" grep -q "msg-error" <<< "$(web_post_html lan/lan_bridge.cgi 'accio=desar&stp=0&ageing=5')"
-comprova "web: POST sense origen rebutjat" grep -q "origen no vàlid" <<< "$(curl -s -u "$AUTH" --data 'accio=buidar' "$WEB/lan/lan_bridge.cgi")"
+comprova "web: POST sense origen rebutjat" grep -q "origen no vàlid" <<< "$(curl -s -b "$(sessio "$AUTH")" --data 'accio=buidar' "$WEB/lan/lan_bridge.cgi")"
 web_post lan/lan_bridge.cgi "accio=desar&stp=0&ageing=300" >/dev/null
 comprova "STP desactivat: port1 torna a forwarding" grep -qx 'port1|forwarding' <<< "$(cli lan bridge ports)"
 comprova "després de l'STP pc1 torna a arribar a 10.0.1.1" ping_pc pc1 10.0.1.1
@@ -365,7 +411,7 @@ comprova "terminal: el text s'escapa (HTML)" grep -q '&quot;br0&quot; does not e
 comprova "terminal: bloc amb error marcat" grep -q 'data-error="1"' <<< "$html"
 comprova "barra superior: pestanya DEBUG-LOG" grep -q "DEBUG-LOG" <<< "$(web main/index-admin.cgi)"
 comprova "descàrrega en text pla" grep -q "|REQ|" <<< "$(web 'debug/debug-dades.cgi?format=text&n=100&veure=tot')"
-comprova "web: POST sense origen no buida el log" bash -c "curl -s -o /dev/null -u '$AUTH' --data accio=buidar '$WEB/debug/debug.cgi'; test \$(echo 'log mida' | nc 127.0.0.1 1234) -gt 0"
+comprova "web: POST sense origen no buida el log" bash -c "curl -s -o /dev/null -b '$(sessio "$AUTH")' --data accio=buidar '$WEB/debug/debug.cgi'; test \$(echo 'log mida' | nc 127.0.0.1 1234) -gt 0"
 comprova "web: buidar el log (303)" grep -q "^303" <<< "$(web_post debug/debug.cgi accio=buidar)"
 comprova "després de buidar, el log és buit" test "$(cli log mida)" -lt 2000
 
