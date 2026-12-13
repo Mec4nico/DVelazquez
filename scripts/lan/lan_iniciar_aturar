@@ -59,6 +59,14 @@ fnc_lan_iniciar() {
 			done
 		fi
 	done
+
+	###########################
+	###  DHCP
+	###########################
+
+	# Servidor DHCP a les VLANs que el tenen activat (LAN → DHCP)
+	source "$DIR_LAN/lan_dhcp"
+	fnc_dhcp_aplicar
 }
 
 ######################################################################
@@ -71,6 +79,10 @@ fnc_lan_aturar() {
 		echo "Ja esta desactivat"
 		exit 1
 	fi
+
+	# Primer el DHCP (serveix a les interfícies br0.<vid>)
+	source "$DIR_LAN/lan_dhcp"
+	fnc_dhcp_aturar
 
 	# En esborrar el bridge s'esborren també les subinterfícies br0.<vid>
 	# i els ports en queden alliberats

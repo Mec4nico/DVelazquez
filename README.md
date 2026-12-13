@@ -59,7 +59,7 @@ sudo bash install/install_jsb
 
 El instalador, en este orden:
 
-1. Instala los paquetes: `socat sqlite3 apache2 apache2-utils netcat-openbsd iproute2 iptables dhcpcd-base openssl`.
+1. Instala los paquetes: `socat sqlite3 apache2 apache2-utils netcat-openbsd iproute2 iptables dhcpcd-base openssl dnsmasq-base`.
 2. Copia el proyecto a `/usr/local/JSBach` (sin `.git`) y pone permisos.
 3. Crea una base de datos nueva con las VLANs por defecto **Admin (1)** `10.0.1.0/24` y **DMZ (2)** `10.0.2.0/24`.
 4. Crea el usuario web `admin` / `admin`.
@@ -150,6 +150,30 @@ Desde ahí también puedes:
 
 Estos cambios se aplican al momento si la LAN está activa y se guardan en `scripts/lan/bridge.conf`.
 
+### Paso 7c — DHCP (opcional): repartir IPs
+
+Pestaña **LAN → DHCP**. Como en un router con switch gestionado, el DHCP es **por VLAN** (por red), no por cable:
+
+- Cada puerto recibe las IPs de la VLAN que tiene **untagged** (PCs, impresoras...).
+- En un puerto **trunk**, cada VLAN **tagged** recibe las suyas (switch gestionable, punto de acceso con varias SSID).
+- Para que un puerto concreto reparta IPs de un rango: pon ese puerto *untagged* en una VLAN (LAN → Ports) y activa el DHCP de esa VLAN. La tarjeta de cada VLAN dice qué puertos recibirán IP.
+
+En cada VLAN:
+
+| Campo | Ejemplo | |
+|---|---|---|
+| Servidor DHCP | Activat | |
+| Rango | `10.0.1.100` – `10.0.1.200` | Dentro de la red de la VLAN, sin la puerta de enlace. Deja fuera las IPs fijas. |
+| Duración | 12 h | Cada cuánto renuevan los equipos. |
+| DNS | `1.1.1.1,8.8.8.8` | La puerta de enlace (`10.0.1.1`) se envía sola. |
+
+Abajo:
+
+- **Equips amb IP**: cada equipo que ha recibido IP, con su nombre, MAC, VLAN, **puerto** del router y cuándo caduca. **Fixar IP** le reserva esa IP.
+- **Reserves (IP fixa)**: una MAC siempre recibe la misma IP (servidores, impresoras). Mejor fuera del rango.
+
+Los cambios se aplican al momento si la LAN está activa. El servidor (dnsmasq, solo DHCP) arranca y se para con la LAN.
+
 ### DEBUG-LOG (para encontrar fallos)
 
 Pestaña **DEBUG-LOG** (a la derecha de LAN): una terminal con todo lo que hace el router, agrupado por orden:
@@ -182,7 +206,7 @@ En **INICI** (tablero) las tres tarjetas deben estar en verde **Actiu**.
 
 ### Paso 9 — Conectar equipos
 
-JSBach **no incluye servidor DHCP en la LAN**: configura los equipos con IP fija de su VLAN. Ejemplo en la VLAN Admin:
+Si has activado el **DHCP** en la VLAN (paso 7c), conecta el equipo y ya recibe IP, puerta de enlace y DNS. Si no, configúralo con IP fija de su VLAN. Ejemplo en la VLAN Admin:
 
 | | |
 |---|---|

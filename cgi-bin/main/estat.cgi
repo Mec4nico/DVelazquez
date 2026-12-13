@@ -17,6 +17,16 @@ estat_lan=$(fnc_jsbach lan estat | head -n 1)
 read -r wan_mode wan_int _ <<< "$(fnc_jsbach wan configurar mostrar parametres)"
 wan_ip=$(ip -4 -br addr show dev "$wan_int" 2>/dev/null | awk '{print $3}')
 
+declare -A DHCP_ESTAT=()
+while IFS='|' read -r clau valor; do
+	[ -n "$clau" ] && DHCP_ESTAT[$clau]="$valor"
+done < <(fnc_jsbach lan dhcp estat)
+if [ "${DHCP_ESTAT[actiu]}" = "1" ]; then
+	txt_dhcp="Actiu · $(tr ',' '\n' <<< "${DHCP_ESTAT[vlans]}" | grep -c .) VLAN(s), ${DHCP_ESTAT[concessions]:-0} equip(s)"
+else
+	txt_dhcp="No"
+fi
+
 ports_lan=0
 for p in "${PORT_IFACES[@]}"; do
 	[ "${PORT_ROL[$p]}" = "lan" ] && ports_lan=$((ports_lan + 1))
@@ -40,6 +50,7 @@ done
     <div class="card-head"><span class="stat-label">LAN</span>$(fnc_web_badge "$estat_lan")</div>
     <div class="stat-row"><span class="muted">VLANs</span><b>${#VLAN_VIDS[@]}</b></div>
     <div class="stat-row"><span class="muted">Ports LAN</span><b>$ports_lan</b></div>
+    <div class="stat-row"><span class="muted">DHCP</span><a href="/jsbach/lan/lan_dhcp.cgi"><b>$(fnc_web_html "$txt_dhcp")</b></a></div>
   </div>
 </div>
 EOM

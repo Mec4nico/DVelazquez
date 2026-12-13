@@ -42,6 +42,9 @@ fnc_wan_aturar() {
 	case "$WAN_MODE" in
 	dhcp)
 		dhcpcd -k "$WAN_INT"  2>&1 
+		# Si el dhcpcd ja no hi era (p. ex. un reinici antic de jsbach_srv l'havia
+		# matat), l'adreça hauria quedat a la interfície
+		ip -4 addr flush dev "$WAN_INT" 2>/dev/null
 		sysctl -w net.ipv6.conf.all.disable_ipv6=0
 		sysctl -w net.ipv6.conf.default.disable_ipv6=0
 		systemctl start NetworkManager

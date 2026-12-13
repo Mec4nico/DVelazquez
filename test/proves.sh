@@ -57,6 +57,14 @@ web_post_html() { curl -s -b "$(sessio "$AUTH")" -H "$ORIGIN" --data "$2" "$WEB/
 conte() { grep -q -- "$2" <<< "$1"; }
 pc() { local n="$1"; shift; ip netns exec "$n" "$@"; }
 ping_pc() { pc "$1" ping -c 2 -W 1 -i 0.3 "$2"; }
+# Demana IP per DHCP des d'un PC del laboratori (dhcpcd sense scripts: no toca
+# el resolv.conf de la màquina). Escriu l'adreça obtinguda (buida si cap)
+dhcp_pc() {
+	rm -f /var/lib/dhcpcd/"$2"*.lease*
+	pc "$1" ip -4 addr flush dev "$2"
+	timeout 25 ip netns exec "$1" dhcpcd -1 -4 -t 12 -c /bin/true -L "$2" >/dev/null 2>&1
+	pc "$1" ip -4 -br addr show dev "$2" | awk '{print $3}'
+}
 
 # Estat port per a una VLAN segons el servei: U / T / N
 estat_port() {
@@ -254,7 +262,7 @@ n_vlans=$(cli lan configurar vlan mostrar | grep -c '|')
 comprova "editor de port: control U/T/— per a cada VLAN ($n_vlans)" test "$(grep -c 'name="v_' <<< "$html")" -eq $((n_vlans * 3))
 for pg in main/main.cgi main/index-admin.cgi main/estat.cgi main/blanc.cgi wan/wan.cgi wan/wan-menu.cgi wan/wan-configurar.cgi \
 	enrutar/enrutar.cgi enrutar/enrutar-menu.cgi lan/lan.cgi lan/lan-menu.cgi lan/lan_configurar_vlan.cgi lan/lan_nova_vlan.cgi \
-	lan/lan_configurar_bridge.cgi lan/lan_bridge.cgi debug/debug.cgi debug/debug-menu.cgi usuaris/usuaris-menu.cgi usuaris/usuaris-contrasenya.cgi usuaris/usuaris-gestio.cgi; do
+	lan/lan_configurar_bridge.cgi lan/lan_bridge.cgi lan/lan_dhcp.cgi usuaris/usuaris-desinstalar.cgi debug/debug.cgi debug/debug-menu.cgi usuaris/usuaris-menu.cgi usuaris/usuaris-contrasenya.cgi usuaris/usuaris-gestio.cgi; do
 	codi=$(web_codi "$pg")
 	[ "$codi" = 200 ] && ok "pàgina $pg (200)" || ko "pàgina $pg ($codi)"
 done
@@ -368,6 +376,72 @@ comprova "una sola regla MASQUERADE" test "$(iptables -t nat -S POSTROUTING | gr
 comprova "el tauler mostra els 3 mòduls actius" test "$(web main/estat.cgi | grep -c 'badge-ok')" -ge 3
 
 ######################################################################
+seccio "8b. Servidor DHCP (LAN → DHCP)"
+######################################################################
+# pc5 és al port5: VLAN 2 (DMZ) untagged i VLAN 10 tagged
+pc pc5 ip -4 addr flush dev eth0
+# Es parteix de cap DHCP configurat
+sqlite3 "$JSBACH/scripts/bd/jsbach.db" "DELETE FROM dhcp; DELETE FROM dhcp_reserva;"
+cli lan dhcp aplicar >/dev/null
+pg=$(web lan/lan_dhcp.cgi)
+comprova "pàgina DHCP: una targeta per VLAN (1, 2, 10)" bash -c "grep -q 'id=\"vlan-1\"' <<< \"\$1\" && grep -q 'id=\"vlan-2\"' <<< \"\$1\" && grep -q 'id=\"vlan-10\"' <<< \"\$1\"" _ "$pg"
+comprova "pàgina DHCP: diu quins ports reben IP (VLAN 2: ports 3 i 6 del frontal)" grep -q 'Reben IP els ports <b>3, 6</b> (untagged)' <<< "$pg"
+comprova "menú LAN amb l'entrada DHCP" grep -q 'lan_dhcp.cgi' <<< "$(web lan/lan-menu.cgi)"
+comprova "rang per defecte .100 - .200" grep -qx '2|0|10.0.2.100|10.0.2.200|12|1.1.1.1,8.8.8.8' <<< "$(cli lan dhcp mostrar)"
+comprova "sense cap VLAN activada no hi ha servidor" bash -c "! systemctl is-active --quiet jsbach-dhcp"
+comprova "rang fora de la xarxa rebutjat" grep -q "dins de la xarxa" <<< "$(cli lan dhcp guardar 2 1 10.0.3.100 10.0.3.150 12 1.1.1.1)"
+comprova "rang amb la porta d'enllaç rebutjat" grep -q "porta d'enllaç" <<< "$(cli lan dhcp guardar 2 1 10.0.2.1 10.0.2.50 12 1.1.1.1)"
+comprova "rang al revés rebutjat" grep -q "més petita" <<< "$(cli lan dhcp guardar 2 1 10.0.2.150 10.0.2.100 12 1.1.1.1)"
+comprova "broadcast al rang rebutjat" grep -q "dins de la xarxa" <<< "$(cli lan dhcp guardar 2 1 10.0.2.100 10.0.2.255 12 1.1.1.1)"
+comprova "DNS amb ordres rebutjat" grep -q "DNS no vàlids" <<< "$(cli 'lan dhcp guardar 2 1 10.0.2.100 10.0.2.150 12 1.1.1.1;reboot')"
+comprova "durada 0 rebutjada" grep -q "durada" <<< "$(cli lan dhcp guardar 2 1 10.0.2.100 10.0.2.150 0 1.1.1.1)"
+comprova "VLAN inexistent rebutjada" grep -q "no existeix" <<< "$(cli lan dhcp guardar 77 1 10.0.2.100 10.0.2.150 12 1.1.1.1)"
+r=$(web_post_html lan/lan_dhcp.cgi "accio=desar&vid=2&actiu=1&inici=10.0.3.100&fi=10.0.3.150&hores=12&dns=1.1.1.1")
+comprova "web: rang erroni mostra l'error" grep -q "dins de la xarxa" <<< "$r"
+r=$(curl -s -b "$(sessio "$AUTH")" --data "accio=desar&vid=2&actiu=1&inici=10.0.2.100&fi=10.0.2.150&hores=12&dns=1.1.1.1" "$WEB/lan/lan_dhcp.cgi")
+comprova "web: POST sense origen rebutjat (CSRF)" grep -q "origen no vàlid" <<< "$r"
+r=$(web_post lan/lan_dhcp.cgi "accio=desar&vid=2&actiu=1&inici=10.0.2.100&fi=10.0.2.150&hores=12&dns=1.1.1.1%2C8.8.8.8")
+comprova "web: activar DHCP a la DMZ (303)" grep -q "^303 .*ok=desat" <<< "$r"
+comprova "servidor DHCP actiu (unitat jsbach-dhcp)" systemctl is-active --quiet jsbach-dhcp
+comprova "només serveix a les VLANs activades" bash -c "grep -qx 'interface=br0.2' /run/jsbach/dhcp.conf && ! grep -qx 'interface=br0.1' /run/jsbach/dhcp.conf"
+ip5=$(dhcp_pc pc5 eth0)
+comprova "pc5 (port5, VLAN 2 untagged) rep IP del rang ($ip5)" grep -qE '^10\.0\.2\.(1[0-4][0-9]|150)/24$' <<< "$ip5"
+comprova "pc5 rep la porta d'enllaç 10.0.2.1" grep -q "default via 10.0.2.1" <<< "$(pc pc5 ip -4 route)"
+comprova "pc5 arriba a la porta d'enllaç i a Internet" bash -c "ip netns exec pc5 ping -c1 -W2 10.0.2.1 && ip netns exec pc5 ping -c1 -W2 203.0.113.1"
+pc pc5 ip link add link eth0 name eth0.10 type vlan id 10; pc pc5 ip link set eth0.10 up
+comprova "VLAN 10 sense DHCP: pc5 (tagged 10) no rep IP" test -z "$(dhcp_pc pc5 eth0.10)"
+cli lan dhcp guardar 10 1 10.0.10.200 10.0.10.210 1 9.9.9.9 >/dev/null
+ip5t=$(dhcp_pc pc5 eth0.10)
+comprova "pc5 per la VLAN 10 tagged (trunk) rep 10.0.10.200-210 ($ip5t)" grep -qE '^10\.0\.10\.2(0[0-9]|10)/24$' <<< "$ip5t"
+M5=$(pc pc5 cat /sys/class/net/eth0/address)
+conc=$(cli lan dhcp concessions)
+comprova "concessions: pc5 al port5, VLAN 2" grep -q "^$M5|${ip5%/*}||[0-9]*|2|port5$" <<< "$conc"
+comprova "web: llista l'equip amb el botó Fixar IP" bash -c "grep -q '$M5' <<< \"\$1\" && grep -q 'Fixar IP' <<< \"\$1\"" _ "$(web lan/lan_dhcp.cgi)"
+comprova "reserva: IP de la porta d'enllaç rebutjada" grep -q "porta d'enllaç" <<< "$(cli lan dhcp reservar 02:00:00:00:00:01 10.0.2.1)"
+comprova "reserva: IP de cap VLAN rebutjada" grep -q "no és de cap VLAN" <<< "$(cli lan dhcp reservar 02:00:00:00:00:01 192.168.50.5)"
+comprova "reserva: MAC no vàlida rebutjada" grep -q "MAC no vàlida" <<< "$(cli "lan dhcp reservar 02:00:00:00:00:0z 10.0.2.60")"
+r=$(web_post lan/lan_dhcp.cgi "accio=reservar&mac=$M5&ip=10.0.2.50&nom=pc5")
+comprova "web: reservar 10.0.2.50 per a pc5 (303)" grep -q "^303 .*ok=reservat" <<< "$r"
+comprova "reserva: la mateixa IP per a una altra MAC rebutjada" grep -q "ja està reservada" <<< "$(cli lan dhcp reservar 02:00:00:00:00:01 10.0.2.50)"
+comprova "pc5 rep la IP reservada 10.0.2.50" test "$(dhcp_pc pc5 eth0)" = "10.0.2.50/24"
+comprova "web: la reserva surt a la llista" grep -q "10.0.2.50" <<< "$(web lan/lan_dhcp.cgi)"
+comprova "el tauler mostra el DHCP actiu" grep -q "Actiu · 2 VLAN" <<< "$(web main/estat.cgi)"
+cli lan configurar vlan guardar 31 Temp 10.0.31.0/24 10.0.31.1/24 >/dev/null
+cli lan dhcp guardar 31 1 10.0.31.100 10.0.31.110 12 1.1.1.1 >/dev/null
+comprova "VLAN nova (sense interfície fins reiniciar): el servidor continua actiu" systemctl is-active --quiet jsbach-dhcp
+cli lan configurar vlan esborrar 31 >/dev/null
+comprova "esborrar la VLAN esborra el seu DHCP" test -z "$(sqlite3 "$JSBACH/scripts/bd/jsbach.db" 'SELECT vid FROM dhcp WHERE vid=31')"
+cli lan reiniciar >/dev/null 2>&1
+comprova "lan reiniciar: el DHCP torna a arrencar" systemctl is-active --quiet jsbach-dhcp
+systemctl restart jsbach_srv; sleep 1
+comprova "reiniciar jsbach_srv no atura el DHCP" systemctl is-active --quiet jsbach-dhcp
+comprova "reiniciar jsbach_srv no mata el dhcpcd de la WAN" pgrep -f "dhcpcd.*wan0"
+r=$(web_post lan/lan_dhcp.cgi "accio=alliberar&mac=$M5")
+comprova "web: esborrar la reserva (303)" grep -q "^303 .*ok=alliberat" <<< "$r"
+comprova "reserva esborrada" test -z "$(cli lan dhcp reserves)"
+comprova "DEBUG-LOG: registra l'arrencada del DHCP (systemd-run)" grep -q "systemd-run.*jsbach-dhcp" /var/log/jsbach/debug.log
+
+######################################################################
 seccio "9. Reiniciar i aturar"
 ######################################################################
 cli lan bridge configurar 0 120 >/dev/null
@@ -384,6 +458,7 @@ comprova "enrutar aturar: DESACTIVAT" test "$(cli enrutar estat)" = DESACTIVAT
 comprova "enrutar aturar treu la regla MASQUERADE" test "$(iptables -t nat -S POSTROUTING | grep -c MASQUERADE)" = 0
 cli lan aturar >/dev/null 2>&1
 comprova "LAN aturar: br0 esborrat" bash -c "! ip link show br0"
+comprova "LAN aturar atura també el DHCP" bash -c "! systemctl is-active --quiet jsbach-dhcp"
 comprova "pàgina Bridge amb la LAN aturada" grep -q "La LAN està aturada" <<< "$(web lan/lan_bridge.cgi)"
 comprova "LAN aturar dos cops: 'Ja esta desactivat'" grep -q "Ja esta desactivat" <<< "$(cli lan aturar)"
 cli wan aturar >/dev/null 2>&1
@@ -447,7 +522,8 @@ r=$(curl -s -b "$(sessio "$AUTH")" -H 'Origin: https://evil.test' --data-urlenco
 comprova "web: POST d'un altre origen rebutjat (CSRF)" grep -q "origen no vàlid" <<< "$r"
 comprova "després de tot, JSBach continua instal·lat" bash -c "test -d $JSBACH && systemctl is-active --quiet jsbach_srv && ! systemctl is-active --quiet jsbach-desinstalacio"
 
-# Neteja dels clients
+# Neteja dels clients (i de les concessions DHCP de les proves: la LAN és aturada)
+rm -f /var/lib/jsbach/dhcp.leases /var/lib/dhcpcd/eth0*.lease*
 for n in pc1 pc2 pc3 pc4 pc5; do
 	pc "$n" ip -4 addr flush dev eth0 2>/dev/null
 	pc "$n" ip link del eth0.10 2>/dev/null

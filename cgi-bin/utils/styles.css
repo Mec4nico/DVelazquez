@@ -265,6 +265,17 @@ body.login { min-height: 100vh; display: grid; place-items: center; padding: 24p
 .login-cadenat { color: var(--ok); }
 
 /* ==================================================================
+   DHCP
+   ================================================================== */
+.dhcp-ports { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 0 0 16px; padding: 10px 12px;
+  background: var(--surface-2); border: 1px solid var(--border-soft); border-radius: 8px; }
+.rang { display: flex; align-items: center; gap: 8px; }
+.rang input { flex: 1; min-width: 0; }
+.card-head h3 .muted { font-weight: 400; font-size: 13px; }
+.stat-row + p { margin-top: 14px; }
+.card table + form { margin-top: 18px; }
+
+/* ==================================================================
    Desinstal·lar (zona perillosa i diàleg de confirmació)
    ================================================================== */
 .card.zona-perill { border-color: #f0b4b6; }

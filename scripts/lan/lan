@@ -148,7 +148,7 @@ fnc_lan_inici_bd
 
 source "$DIR_LAN/lan.conf"
 
-MSG="Error: opcio desconeguda falta [ iniciar | aturar | reiniciar | configurar | estat | bridge ]"
+MSG="Error: opcio desconeguda falta [ iniciar | aturar | reiniciar | configurar | estat | bridge | dhcp ]"
 
 # Comprovem que hi hagi almenys un argument
 if [ $# -lt 1 ]; then
@@ -183,6 +183,10 @@ estat)
 bridge)
 	source "$DIR_LAN/lan_bridge"
 	fnc_lan_bridge "$@"
+	;;
+dhcp)
+	source "$DIR_LAN/lan_dhcp"
+	fnc_lan_dhcp "$@"
 	;;
 *)
 	echo "$MSG"

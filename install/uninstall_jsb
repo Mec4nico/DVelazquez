@@ -27,10 +27,12 @@ PAQUETS_NO_UBUNTU="${PAQUETS_NO_UBUNTU:-apache2 apache2-utils socat sqlite3}"
 DEPENDENCIES_NO_UBUNTU="${DEPENDENCIES_NO_UBUNTU:-apache2-bin apache2-data libapr1t64 libaprutil1t64 libaprutil1-dbd-sqlite3 libaprutil1-ldap liblua5.4-0 ssl-cert}"
 MODULS_NO_UBUNTU="${MODULS_NO_UBUNTU:-cgi cgid auth_form session session_cookie session_crypto request ssl rewrite headers}"
 FRASE_DESINSTALAR="${FRASE_DESINSTALAR:-Si estoy seguro de que deseo borrarlo}"
-APPS="${APPS:-socat sqlite3 apache2 apache2-utils netcat-openbsd iproute2 iptables dhcpcd-base openssl}"
+APPS="${APPS:-socat sqlite3 apache2 apache2-utils netcat-openbsd iproute2 iptables dhcpcd-base openssl dnsmasq-base}"
 LOG_DESINSTALAR="${LOG_DESINSTALAR:-/var/log/jsbach-desinstalacio.log}"
 DIR_ETC="/etc/jsbach"
 DIR_LOG="/var/log/jsbach"
+DIR_DADES="/var/lib/jsbach"
+DIR_RUN="/run/jsbach"
 DIR_TEMPORAL="/run/jsbach-desinstalacio"
 UNITAT="jsbach-desinstalacio"
 
@@ -142,7 +144,7 @@ fnc_pla() {
 	esac
 	grep '^es-mante ' <<< "$paquets" | while read -r _ p m; do echo "es-mante|$p (el necessita: $m)"; done
 	paquets=$(grep -v '^es-mante ' <<< "$paquets")
-	echo "router|Atura Enrutar, LAN i WAN: treu el NAT i el bridge br0, torna a activar l'IPv6 i el NetworkManager"
+	echo "router|Atura Enrutar, LAN (i el servidor DHCP) i WAN: treu el NAT i el bridge br0, torna a activar l'IPv6 i el NetworkManager"
 	echo "servei|jsbach_srv (s'atura i s'esborra)"
 	echo "web|Lloc jsbach d'Apache, certificat HTTPS i clau de sessió"
 	for p in $paquets; do echo "paquet|$p"; done
@@ -152,7 +154,7 @@ fnc_pla() {
 		done
 		for l in $(fnc_registre lloc); do echo "lloc|$l"; done
 	fi
-	for p in "$DESTI_FINAL" "$DIR_ETC" "$DIR_LOG"; do
+	for p in "$DESTI_FINAL" "$DIR_ETC" "$DIR_LOG" "$DIR_DADES"; do
 		[ -e "$p" ] && echo "fitxers|$p"
 	done
 }
@@ -173,6 +175,9 @@ fnc_atura_router() {
 	fnc_cli enrutar aturar
 	fnc_cli lan aturar
 	fnc_cli wan aturar
+	# Servidor DHCP de la LAN (per si la LAN no s'ha pogut aturar)
+	systemctl stop jsbach-dhcp 2>/dev/null
+	systemctl reset-failed jsbach-dhcp 2>/dev/null
 
 	# Per si alguna cosa ha quedat a mitges
 	while read -r -a regla; do
@@ -235,8 +240,8 @@ fnc_esborra_web() {
 
 fnc_esborra_fitxers() {
 	echo "🗑️ Esborrant fitxers..."
-	rm -rf "$DESTI_FINAL" "$DIR_ETC" "$DIR_LOG"
-	echo "   $DESTI_FINAL, $DIR_ETC i $DIR_LOG esborrats"
+	rm -rf "$DESTI_FINAL" "$DIR_ETC" "$DIR_LOG" "$DIR_DADES" "$DIR_RUN"
+	echo "   $DESTI_FINAL, $DIR_ETC, $DIR_LOG i $DIR_DADES esborrats"
 }
 
 fnc_esborra_paquets() {

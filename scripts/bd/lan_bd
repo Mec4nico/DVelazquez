@@ -28,6 +28,21 @@ fnc_lan_inici_bd() {
 		interface TEXT PRIMARY KEY, 
 		vlan_untag INTEGER DEFAULT '0', 
 		vlans_tag TEXT DEFAULT '0');
+
+	-- Servidor DHCP: un rang per VLAN (LAN → DHCP)
+	CREATE TABLE IF NOT EXISTS dhcp (
+		vid INTEGER PRIMARY KEY,
+		actiu INTEGER NOT NULL DEFAULT 0,
+		inici TEXT NOT NULL,
+		fi TEXT NOT NULL,
+		hores INTEGER NOT NULL DEFAULT 12,
+		dns TEXT NOT NULL DEFAULT '1.1.1.1,8.8.8.8');
+
+	-- Reserves DHCP: IP fixa per a una MAC
+	CREATE TABLE IF NOT EXISTS dhcp_reserva (
+		mac TEXT PRIMARY KEY,
+		ip TEXT NOT NULL UNIQUE,
+		nom TEXT DEFAULT '');
 		
 		
 		

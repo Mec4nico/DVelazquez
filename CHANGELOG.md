@@ -13,6 +13,21 @@ Cada versión tiene su etiqueta git `v<versión>`. Las versiones publicadas ante
 
 ---
 
+## 0.6.0 — 2026-12-13 (beta)
+
+Servidor DHCP en la LAN.
+
+- **LAN → DHCP**: un rango por VLAN, como en un router con switch gestionado. Cada puerto recibe IPs de su VLAN untagged y, en un trunk, de cada VLAN tagged. La tarjeta de cada VLAN dice qué puertos reciben IP.
+- Por VLAN: activar/desactivar, rango, duración de la concesión y DNS. La puerta de enlace es la del router en la VLAN. Validación: rango dentro de la red, sin la puerta de enlace, red ni broadcast; DNS solo IPv4.
+- **Equips amb IP**: concesiones vigentes con nombre, MAC, VLAN, **puerto** (de la tabla MAC del bridge) y caducidad. Botón **Fixar IP**.
+- **Reserves**: IP fija por MAC (no la puerta de enlace, sin IPs repetidas, dentro de alguna VLAN).
+- Servidor: `dnsmasq` solo DHCP (`port=0`), en una unidad propia `jsbach-dhcp` (`systemd-run`): arranca y se para con la LAN, se aplica al guardar, y sobrevive a un reinicio de `jsbach_srv`. Si una VLAN cambia de red, el rango se ajusta; si se borra, se borra su DHCP. Tablas nuevas `dhcp` y `dhcp_reserva` (se crean solas en bases de datos antiguas).
+- CLI: `lan dhcp mostrar | guardar | reserves | reservar | alliberar | concessions | estat | aplicar`.
+- Tablero: fila DHCP en la tarjeta LAN. DEBUG-LOG: registra `systemd-run`.
+- Paquete nuevo: `dnsmasq-base` (ya viene en Ubuntu Desktop). El desinstalador para el DHCP y borra `/var/lib/jsbach`.
+- **Corrección**: reiniciar `jsbach_srv` (p. ej. `install_jsb -s` al actualizar) mataba el `dhcpcd` de la WAN, que dejaba de renovar la IP. Ahora `KillMode=process`, y "WAN → Aturar" borra la IP aunque el `dhcpcd` ya no esté.
+- Pruebas: 261 (sección DHCP: validaciones, CSRF, PCs del laboratorio que piden IP por un puerto normal y por un trunk, reservas, puertos, reinicios).
+
 ## 0.5.1 — 2026-12-13 (beta)
 
 Desinstalar desde el instalador.

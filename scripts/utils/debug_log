@@ -28,7 +28,7 @@ LOG_DEBUG_MAX=2097152           # 2 MB: aleshores es rota a debug.log.1
 LOG_LINIES_SORTIDA=40           # línies de sortida que es guarden per comanda
 
 # Comandes de Linux que es registren
-JSBACH_COMANDES_LOG="ip bridge iptables sysctl sqlite3 dhcpcd nmcli resolvectl systemctl ping"
+JSBACH_COMANDES_LOG="ip bridge iptables sysctl sqlite3 dhcpcd nmcli resolvectl systemctl systemd-run ping"
 
 fnc_debug_escriu() {
 	local data
@@ -86,7 +86,7 @@ fnc_debug_comanda() {
 
 # Consulta (només llegeix) o acció (canvia alguna cosa)
 fnc_debug_classe() {
-	local consulta=' (estat|mostrar|prompt|help|pla) ' bridge='^lan bridge (ports|interficies|fdb)'
+	local consulta=' (estat|mostrar|prompt|help|pla|concessions|reserves) ' bridge='^lan bridge (ports|interficies|fdb)'
 	if [[ " $1 " =~ $consulta ]] || [[ "$1" =~ $bridge ]]; then
 		echo C
 	else

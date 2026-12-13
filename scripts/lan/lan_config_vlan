@@ -76,6 +76,10 @@ fnc_lan_config_vlan_esborrar() {
 	    WHERE vid = '$1');
 	"
 
+	# I la seva configuració DHCP
+	source "$DIR_LAN/lan_dhcp"
+	fnc_dhcp_esborra_vlan "$1"
+
 	# La VLAN desapareix també dels ports del bridge
 	source "$DIR_LAN/lan_config_bridge"
 	local iface
@@ -130,6 +134,10 @@ fnc_lan_config_vlan_modificar() {
 			FROM vlan
 			WHERE vid='$vid');
 	"
+
+	# Si la xarxa ha canviat, el rang DHCP ha de continuar cabent-hi
+	source "$DIR_LAN/lan_dhcp"
+	fnc_dhcp_revisa_vlan "$vid"
 }
 
 fnc_lan_config_vlan_mostrar() {
