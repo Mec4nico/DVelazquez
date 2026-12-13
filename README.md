@@ -72,7 +72,7 @@ Al final debe salir:
    Vàlid per a: DNS:localhost DNS:<nombre-del-pc> IP:127.0.0.1 IP:::1 IP:10.0.1.1
    Empremta: 1B:0E:27:...
 ...
-✅ Servei jsbach_srv actiu (JSBACH_v1.2.0)
+✅ Servei jsbach_srv actiu (JSBACH_v0.3.0)
 🎵 JSBach instal·lat: https://localhost/jsbach/main/main.cgi  (usuari admin / admin)
 ```
 
@@ -261,7 +261,7 @@ sudo bash test/lab_wsl.sh destruir     # borrar el laboratorio
 
 ## 7. Versiones
 
-La versión instalada se ve en la barra superior de la web. Los cambios de cada versión están en [`CHANGELOG.md`](CHANGELOG.md) y cada una tiene su etiqueta git (`v1.0.0`, …). Para instalar una versión concreta: `git checkout v1.0.0 && sudo bash install/install_jsb`.
+La versión instalada se ve en la barra superior de la web. Los cambios de cada versión están en [`CHANGELOG.md`](CHANGELOG.md) y cada una tiene su etiqueta git (`v0.1.0`, `v0.2.0`, …). El proyecto está en **beta** (`0.x.y`). Para instalar una versión concreta: `git checkout v0.3.0 && sudo bash install/install_jsb`.
 
 ## 8. Seguridad (léelo antes de conectarlo a Internet)
 

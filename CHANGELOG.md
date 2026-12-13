@@ -2,19 +2,18 @@
 
 La versión está en `scripts/utils/variables.conf` (`VERSIO`) y se ve en la barra superior de la web y en el prompt del servicio (`JSBACH_v<versión>`).
 
-Numeración `MAYOR.MENOR.PARCHE`:
+El proyecto está en **beta**: las versiones son `0.x.y`. La `1.0.0` queda para la primera versión estable.
 
 | Cambio | Se suma a | Ejemplo |
 |---|---|---|
-| Gran cambio (rediseño, módulo nuevo, cambio incompatible) | MAYOR | 1.4.2 → 2.0.0 |
-| Funcionalidad nueva pequeña | MENOR | 1.4.2 → 1.5.0 |
-| Pequeño extra o corrección | PARCHE | 1.4.2 → 1.4.3 |
+| Gran cambio o funcionalidad nueva | x | 0.3.2 → 0.4.0 |
+| Pequeño extra o corrección | y | 0.3.2 → 0.3.3 |
 
-Cada versión tiene su etiqueta git `v<versión>`.
+Cada versión tiene su etiqueta git `v<versión>`. Las versiones publicadas antes como `1.0.0`, `1.1.0` y `1.2.0` son ahora `0.1.0`, `0.2.0` y `0.3.0`.
 
 ---
 
-## 1.2.0 — 2026-12-13
+## 0.3.0 — 2026-12-13 (beta)
 
 Funcionalidad nueva.
 
@@ -25,7 +24,7 @@ Funcionalidad nueva.
 - El instalador comprueba que Apache escucha en HTTPS (un reload no abre puertos nuevos).
 - 180 pruebas.
 
-## 1.1.0 — 2026-12-13
+## 0.2.0 — 2026-12-13 (beta)
 
 Funcionalidad nueva.
 
@@ -36,7 +35,7 @@ Funcionalidad nueva.
 - El registro está en `/var/log/jsbach/debug.log` (rota a `debug.log.1` a los 2 MB). Nueva orden del servicio: `log mostrar [N] [accions|tot] | buidar | mida`.
 - 167 pruebas.
 
-## 1.0.0 — 2026-12-13
+## 0.1.0 — 2026-12-13 (beta)
 
 Gran cambio respecto a la versión inicial.
 
@@ -65,6 +64,6 @@ Gran cambio respecto a la versión inicial.
 - Instalador completo para Ubuntu 24.04 (`sudo bash install/install_jsb`): paquetes, ficheros, base de datos nueva, Apache, usuarios y servicio. Al reinstalar conserva base de datos, WAN, bridge y usuarios.
 - Laboratorio WSL con interfaces veth (`test/lab_wsl.sh`) y batería de 145 pruebas (`test/proves.sh`).
 
-## 0.01
+## 0.0.1
 
-Versión inicial: CLI `jsbach` con módulos WAN, Enrutar y LAN, y web CGI básica.
+Versión inicial (`0.01`): CLI `jsbach` con módulos WAN, Enrutar y LAN, y web CGI básica.
