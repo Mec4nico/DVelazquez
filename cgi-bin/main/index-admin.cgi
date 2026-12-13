@@ -38,6 +38,10 @@ echo "function lan(){"
 echo "window.top.frames['menu'].location.href='/jsbach/lan/lan-menu.cgi';"
 echo "window.top.frames['body'].location.href='/jsbach/lan/lan.cgi?comand=estat&';"
 echo "}"
+echo "function debuglog(){"
+echo "window.top.frames['menu'].location.href='/jsbach/debug/debug-menu.cgi';"
+echo "window.top.frames['body'].location.href='/jsbach/debug/debug.cgi';"
+echo "}"
 #nova funcio
 
 echo "</script>"
@@ -52,6 +56,7 @@ echo "  <button onclick='inici()' class='actiu'>INICI</button>"
 echo "  <button onclick='wan()'>WAN</button>"
 echo "  <button onclick='enrutar()'>ENRUTAR</button>"
 echo "  <button onclick='lan()'>LAN</button>"
+echo "  <button onclick='debuglog()'>DEBUG-LOG</button>"
 #nou boto
 
 /bin/cat <<EOM

@@ -165,11 +165,70 @@
     });
   }
 
+  /* ---------- DEBUG-LOG: pseudo terminal amb auto-refresc ---------- */
+  function initTerminal() {
+    var term = document.getElementById("terminal");
+    if (!term) return;
+    var veure = document.getElementById("term-veure");
+    var n = document.getElementById("term-n");
+    var cerca = document.getElementById("term-cerca");
+    var errors = document.getElementById("term-errors");
+    var auto = document.getElementById("term-auto");
+    var estat = document.getElementById("term-estat");
+    var primer = true, carregant = false, temporitzador = null, darrer = "";
+
+    function filtra() {
+      var text = cerca.value.trim().toLowerCase();
+      $all(".t-bloc", term).forEach(function (b) {
+        var visible = (!errors.checked || b.getAttribute("data-error") === "1") &&
+          (!text || b.textContent.toLowerCase().indexOf(text) !== -1);
+        b.hidden = !visible;
+      });
+    }
+
+    function carrega() {
+      if (carregant) return;
+      carregant = true;
+      // URL sense credencials (fetch rebutja les URL amb usuari:contrasenya@)
+      var base = location.origin + location.pathname.replace(/[^\/]*$/, "");
+      var url = base + term.getAttribute("data-font") + "?n=" + encodeURIComponent(n.value) + "&veure=" + encodeURIComponent(veure.value);
+      fetch(url, { cache: "no-store", credentials: "same-origin" })
+        .then(function (r) { if (!r.ok) throw new Error("HTTP " + r.status); return r.text(); })
+        .then(function (html) {
+          var alFinal = term.scrollTop + term.clientHeight >= term.scrollHeight - 40;
+          if (html !== darrer) {
+            darrer = html;
+            term.innerHTML = html;
+            filtra();
+            if (alFinal || primer) term.scrollTop = term.scrollHeight;
+          }
+          primer = false;
+          estat.textContent = "actualitzat " + new Date().toLocaleTimeString();
+        })
+        .catch(function (e) { estat.textContent = "error: " + e.message; })
+        .then(function () { carregant = false; });
+    }
+
+    function programa() {
+      clearInterval(temporitzador);
+      if (auto.checked) temporitzador = setInterval(function () { if (!document.hidden) carrega(); }, 3000);
+    }
+
+    veure.addEventListener("change", function () { primer = true; carrega(); });
+    n.addEventListener("change", function () { primer = true; carrega(); });
+    cerca.addEventListener("input", filtra);
+    errors.addEventListener("change", filtra);
+    auto.addEventListener("change", programa);
+    carrega();
+    programa();
+  }
+
   document.addEventListener("DOMContentLoaded", function () {
     initNavegacio();
     initConfirmacions();
     initEditorVlan();
     initEditorPort();
     initWan();
+    initTerminal();
   });
 })();

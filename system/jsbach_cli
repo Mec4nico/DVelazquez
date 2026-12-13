@@ -1,16 +1,14 @@
 #!/bin/bash
 
 source /usr/local/JSBach/scripts/utils/variables.conf
+source "$DIR_SCRIPTS/utils/debug_log"
 	
 
-MSG="[ wan  enrutar  lan ]"#nou_comand
+MSG="[ wan  enrutar  lan  log ]"#nou_comand
 MSG_ERROR="Error: opcio desconeguda falta $MSG"
 
-read ordre
-if [[ -n $ordre ]]; then
-	Comando=$(echo $ordre | awk '{print $1}')
-	Arguments=$(echo $ordre | awk '{for (i=2; i<=NF; ++i)  printf $i " " }')
-
+# Executa l'ordre rebuda (es registra al DEBUG-LOG)
+fnc_cli_ordre() {
 	case "$Comando" in
 	"prompt")
 		echo "$PROMPT""_v""$VERSIO"
@@ -32,5 +30,18 @@ if [[ -n $ordre ]]; then
 		echo "$MSG_ERROR"
 		;;
 	esac
+}
+
+read ordre
+if [[ -n $ordre ]]; then
+	Comando=$(echo $ordre | awk '{print $1}')
+	Arguments=$(echo $ordre | awk '{for (i=2; i<=NF; ++i)  printf $i " " }')
+
+	if [ "$Comando" = "log" ]; then
+		# Lectura del propi log: no es registra
+		fnc_debug_cli $Arguments
+	else
+		fnc_debug_executa "$ordre" fnc_cli_ordre
+	fi
 fi
 

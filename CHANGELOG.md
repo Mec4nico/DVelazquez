@@ -14,6 +14,17 @@ Cada versión tiene su etiqueta git `v<versión>`.
 
 ---
 
+## 1.1.0 — 2026-12-13
+
+Funcionalidad nueva.
+
+- **DEBUG-LOG** (pestaña nueva a la derecha de LAN): pseudo terminal con todo lo que ejecuta el router.
+  - Cada orden recibida, los comandos de Linux que lanza (`ip`, `bridge`, `iptables`, `sysctl`, `sqlite3`, `dhcpcd`, `nmcli`, `resolvectl`, `systemctl`, `ping`) con su salida, errores y código de retorno, la respuesta enviada a la web y los errores de bash.
+  - Los errores esperados (que el script descarta con `2>/dev/null`) se muestran atenuados para distinguirlos de los fallos reales.
+  - Auto-refresco cada 3 s, búsqueda, filtro "Només errors", acciones o todo (con consultas), descarga en texto y botón para vaciar.
+- El registro está en `/var/log/jsbach/debug.log` (rota a `debug.log.1` a los 2 MB). Nueva orden del servicio: `log mostrar [N] [accions|tot] | buidar | mida`.
+- 167 pruebas.
+
 ## 1.0.0 — 2026-12-13
 
 Gran cambio respecto a la versión inicial.

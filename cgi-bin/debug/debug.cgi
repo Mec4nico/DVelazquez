@@ -1,0 +1,74 @@
+#!/bin/bash
+
+# DEBUG-LOG: pseudo terminal amb tot el que executa el servei jsbach
+# (ordres, comandes de Linux, sortida, errors i codis de retorn)
+
+source ../../scripts/utils/web_comu
+
+if [ "$REQUEST_METHOD" = "POST" ]; then
+	fnc_web_llegir_post
+	if fnc_web_mateix_origen && [ "$(fnc_web_camp accio)" = "buidar" ]; then
+		fnc_jsbach log buidar >/dev/null
+		echo "Status: 303 See Other"
+		echo "Location: debug.cgi?ok=buidat"
+		echo ""
+		exit 0
+	fi
+fi
+
+veure=$(fnc_web_get veure)
+[ "$veure" = "tot" ] || veure="accions"
+sel_acc=" selected"; sel_tot=""
+[ "$veure" = "tot" ] && { sel_acc=""; sel_tot=" selected"; }
+mida=$(fnc_jsbach log mida)
+[[ "$mida" =~ ^[0-9]+$ ]] || mida=0
+NOM_HOST=$(hostname 2>/dev/null)
+
+fnc_web_capcalera "DEBUG-LOG"
+fnc_web_titol "DEBUG-LOG" "Tot el que executa el router: ordres rebudes, comandes de Linux, la seva sortida, errors i codis de retorn"
+[ "$(fnc_web_get ok)" = "buidat" ] && fnc_web_ok "Log buidat."
+
+/bin/cat <<EOM
+<div class="toolbar term-toolbar">
+  <label class="term-opcio">Mostrar
+    <select id="term-veure">
+      <option value="accions"$sel_acc>Accions</option>
+      <option value="tot"$sel_tot>Tot (amb consultes)</option>
+    </select>
+  </label>
+  <label class="term-opcio">Línies
+    <select id="term-n">
+      <option>200</option><option selected>1000</option><option>5000</option><option>20000</option>
+    </select>
+  </label>
+  <input type="text" id="term-cerca" placeholder="Cerca (ordre, comanda, error...)" aria-label="Cerca">
+  <label class="term-check"><input type="checkbox" id="term-errors"> Només errors</label>
+  <label class="term-check"><input type="checkbox" id="term-auto" checked> Auto (3 s)</label>
+  <span class="spacer"></span>
+  <a class="btn btn-sm" href="debug-dades.cgi?format=text&amp;n=20000&amp;veure=tot">Descarregar</a>
+  <form method="post" action="debug.cgi" class="inline" data-confirm="Buidar tot el DEBUG-LOG?">
+    <input type="hidden" name="accio" value="buidar">
+    <button type="submit" class="btn btn-sm btn-danger">Buidar</button>
+  </form>
+</div>
+
+<div class="term">
+  <div class="term-barra">
+    <span class="term-punts"><i></i><i></i><i></i></span>
+    <span class="term-titol">root@$(fnc_web_html "$NOM_HOST"): /var/log/jsbach/debug.log</span>
+    <span class="term-estat" id="term-estat">$(( mida / 1024 )) KB</span>
+  </div>
+  <div class="term-cos" id="terminal" data-font="debug-dades.cgi" tabindex="0">Carregant…</div>
+</div>
+
+<div class="legend term-llegenda">
+  <span><b class="t-prompt">jsbach&gt;</b> ordre rebuda</span>
+  <span><b class="t-dolar">#</b> comanda de Linux</span>
+  <span><b class="t-out-m">text</b> sortida</span>
+  <span><b class="t-err-m">text</b> error</span>
+  <span><b class="t-sil-m">text</b> error esperat (silenciat per l'script)</span>
+  <span><b class="t-res-m">text</b> resposta a la web</span>
+</div>
+EOM
+
+fnc_web_peu

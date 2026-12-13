@@ -181,7 +181,7 @@ n_vlans=$(cli lan configurar vlan mostrar | grep -c '|')
 comprova "editor de port: control U/T/— per a cada VLAN ($n_vlans)" test "$(grep -c 'name="v_' <<< "$html")" -eq $((n_vlans * 3))
 for pg in main/main.cgi main/index-admin.cgi main/estat.cgi main/blanc.cgi wan/wan.cgi wan/wan-menu.cgi wan/wan-configurar.cgi \
 	enrutar/enrutar.cgi enrutar/enrutar-menu.cgi lan/lan.cgi lan/lan-menu.cgi lan/lan_configurar_vlan.cgi lan/lan_nova_vlan.cgi \
-	lan/lan_configurar_bridge.cgi lan/lan_bridge.cgi usuaris/usuaris-menu.cgi usuaris/usuaris-contrasenya.cgi usuaris/usuaris-gestio.cgi; do
+	lan/lan_configurar_bridge.cgi lan/lan_bridge.cgi debug/debug.cgi debug/debug-menu.cgi usuaris/usuaris-menu.cgi usuaris/usuaris-contrasenya.cgi usuaris/usuaris-gestio.cgi; do
 	codi=$(web_codi "$pg")
 	[ "$codi" = 200 ] && ok "pàgina $pg (200)" || ko "pàgina $pg ($codi)"
 done
@@ -312,6 +312,36 @@ comprova "LAN aturar dos cops: 'Ja esta desactivat'" grep -q "Ja esta desactivat
 cli wan aturar >/dev/null 2>&1
 comprova "WAN aturar: wan0 sense adreça" bash -c "! ip -4 addr show dev wan0 | grep -q inet"
 comprova "IPv6 restaurat" test "$(cat /proc/sys/net/ipv6/conf/all/disable_ipv6)" = 0
+
+######################################################################
+seccio "10. DEBUG-LOG"
+######################################################################
+comprova "log buidar" grep -q "Log buidat" <<< "$(cli log buidar)"
+cli lan iniciar >/dev/null 2>&1
+cli lan aturar >/dev/null 2>&1
+cli wan estat >/dev/null
+cli lan configurar vlan guardar Mal 0 10.9.9.0/24 10.9.9.1/24 >/dev/null
+log=$(cli log mostrar 5000)
+comprova "registra l'ordre rebuda (lan iniciar)" grep -q '|REQ|[0-9]*|A||lan iniciar$' <<< "$log"
+comprova "registra les comandes de Linux (ip ... br0 type bridge)" grep -q '|CMD|[0-9]*|A|0|ip l a name br0 type bridge' <<< "$log"
+comprova "registra la sortida de les comandes (sqlite3)" grep -q '|OUT|[0-9]*|A||1|10.0.1.1/24|br0.1' <<< "$log"
+comprova "registra el codi de retorn d'una comanda que falla" grep -qE '\|CMD\|[0-9]+\|A\|1\|ip link show br0' <<< "$log"
+comprova "marca els errors que l'script silencia" grep -q '|ERR|[0-9]*|A|s|Device "br0" does not exist.' <<< "$log"
+comprova "registra la resposta enviada (error de validació)" grep -q '|RES|[0-9]*|A||Error: VID no vàlid' <<< "$log"
+comprova "les consultes es marquen com a C" grep -q '|REQ|[0-9]*|C||wan estat$' <<< "$log"
+comprova "fi de cada ordre amb codi i durada" grep -qE '\|END\|[0-9]+\|A\|[0-9]+\|[0-9]+$' <<< "$log"
+comprova "mostrar accions exclou les consultes" bash -c "! echo 'log mostrar 5000 accions' | nc 127.0.0.1 1234 | grep -q '|C|'"
+comprova "l'ordre log no es registra" bash -c "! echo 'log mostrar 5000' | nc 127.0.0.1 1234 | grep -q '|REQ|.*|log '"
+comprova "les respostes no canvien amb el registre" test "$(cli prompt)" = "JSBACH_v$(sed -n 's/^VERSIO=//p' /usr/local/JSBach/scripts/utils/variables.conf)"
+html=$(web "debug/debug-dades.cgi?n=5000&veure=accions")
+comprova "terminal: un bloc per ordre amb el prompt" grep -q 'class="t-req"' <<< "$html"
+comprova "terminal: el text s'escapa (HTML)" grep -q '&quot;br0&quot; does not exist' <<< "$html"
+comprova "terminal: bloc amb error marcat" grep -q 'data-error="1"' <<< "$html"
+comprova "barra superior: pestanya DEBUG-LOG" grep -q "DEBUG-LOG" <<< "$(web main/index-admin.cgi)"
+comprova "descàrrega en text pla" grep -q "|REQ|" <<< "$(web 'debug/debug-dades.cgi?format=text&n=100&veure=tot')"
+comprova "web: POST sense origen no buida el log" bash -c "curl -s -o /dev/null -u '$AUTH' --data accio=buidar '$WEB/debug/debug.cgi'; test \$(echo 'log mida' | nc 127.0.0.1 1234) -gt 0"
+comprova "web: buidar el log (303)" grep -q "^303" <<< "$(web_post debug/debug.cgi accio=buidar)"
+comprova "després de buidar, el log és buit" test "$(cli log mida)" -lt 2000
 
 # Neteja dels clients
 for n in pc1 pc2 pc3 pc4 pc5; do

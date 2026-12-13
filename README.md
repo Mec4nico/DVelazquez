@@ -138,6 +138,24 @@ Desde ahí también puedes:
 
 Estos cambios se aplican al momento si la LAN está activa y se guardan en `scripts/lan/bridge.conf`.
 
+### DEBUG-LOG (para encontrar fallos)
+
+Pestaña **DEBUG-LOG** (a la derecha de LAN): una terminal con todo lo que hace el router, agrupado por orden:
+
+```
+19:15:51 jsbach> enrutar iniciar
+19:15:51   # sysctl -w net.ipv4.ip_forward=1
+             net.ipv4.ip_forward = 1
+19:15:51   # iptables -t nat -A POSTROUTING -o wan0 -m comment --comment jsbach-nat -j MASQUERADE
+         → NAT (MASQUERADE) actiu: sortida per wan0
+19:15:51   └ correcte · 44 ms
+```
+
+- `jsbach>` orden recibida · `#` comando de Linux (con su **código** si falla) · en rojo los **errores** · atenuados los errores esperados (comprobaciones que el script ignora) · `→` respuesta a la web.
+- **Només errors** deja solo las órdenes que han fallado; el buscador filtra por cualquier texto (`br0`, `iptables`, `Error`...).
+- Por defecto se ven las **acciones**; "Tot" muestra también las consultas de estado que hace la web al cargar cada página.
+- El fichero es `/var/log/jsbach/debug.log` y se puede descargar desde la web.
+
 ### Paso 8 — Arrancar el router (en este orden)
 
 1. **WAN → Iniciar**
@@ -171,6 +189,7 @@ Comprueba con `ping 10.0.1.1` (router) y `ping 8.8.8.8` (Internet).
 | Tras reiniciar el PC | La web y el servicio arrancan solos. La configuración se conserva, pero **WAN, LAN y Enrutar hay que iniciarlos** (paso 8). |
 | Parar el router | ENRUTAR → Aturar, LAN → Aturar, WAN → Aturar (vuelve NetworkManager). |
 | Línea de comandos | `bash /usr/local/JSBach/system/client_jsbach` → `wan estat`, `lan estat`, `help`… |
+| Ver el log desde la consola | `sudo tail -f /var/log/jsbach/debug.log` |
 | Actualizar | `cd JSBach && git pull && sudo bash install/install_jsb` — se conservan la base de datos (VLANs y puertos), la WAN, el bridge y los usuarios. |
 
 ### Administrar desde otro equipo
@@ -217,7 +236,7 @@ sudo bash install/install_jsb -s    # solo servicio jsbach_srv
 ```bash
 sudo bash install/install_jsb          # instalar
 sudo bash test/lab_wsl.sh crear        # puertos wan0 + port1..port5
-sudo bash test/proves.sh               # batería de pruebas (~145)
+sudo bash test/proves.sh               # batería de pruebas (~167)
 sudo bash test/lab_wsl.sh destruir     # borrar el laboratorio
 ```
 

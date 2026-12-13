@@ -1,0 +1,162 @@
+#!/bin/bash
+
+######################################################################
+###  DEBUG-LOG: registre de tot el que passa pel servei jsbach
+###
+###  jsbach_cli registra cada ordre rebuda i, mentre s'executa, les
+###  comandes de Linux que llancen els scripts (ip, bridge, iptables...)
+###  amb la seva sortida, els errors i el codi de retorn.
+###
+###  Format: una línia per esdeveniment, camps separats per | (el text
+###  és l'últim camp i pot contenir |):
+###
+###    data|tipus|id|classe|extra|text
+###
+###    tipus  REQ ordre rebuda
+###           CMD comanda de Linux          extra = codi de retorn
+###           OUT sortida de la comanda
+###           ERR error de la comanda       extra = s si l'script el silenciava
+###           RES resposta enviada al client
+###           SER error del propi script (stderr de bash)
+###           END fi de l'ordre             extra = codi, text = durada en ms
+###    id     PID del jsbach_cli (agrupa les línies d'una mateixa ordre)
+###    classe A = acció, C = consulta (estat, mostrar...)
+######################################################################
+
+LOG_DEBUG="${LOG_DEBUG:-/var/log/jsbach/debug.log}"
+LOG_DEBUG_MAX=2097152           # 2 MB: aleshores es rota a debug.log.1
+LOG_LINIES_SORTIDA=40           # línies de sortida que es guarden per comanda
+
+# Comandes de Linux que es registren
+JSBACH_COMANDES_LOG="ip bridge iptables sysctl sqlite3 dhcpcd nmcli resolvectl systemctl ping"
+
+fnc_debug_escriu() {
+	local data
+	printf -v data '%(%F %T)T' -1
+	printf '%s|%s|%s|%s|%s|%s\n' "$data" "$1" "$JSBACH_LOG_ID" "$JSBACH_LOG_CLASSE" "$2" "$3" >> "$LOG_DEBUG" 2>/dev/null
+}
+
+# Registra el contingut d'un fitxer línia a línia (com a màxim LOG_LINIES_SORTIDA)
+fnc_debug_fitxer() {
+	local tipus="$1" extra="$2" fitxer="$3" linia n=0 total
+	[ -s "$fitxer" ] || return 0
+	while IFS= read -r linia || [ -n "$linia" ]; do
+		n=$((n + 1))
+		if [ "$n" -gt "$LOG_LINIES_SORTIDA" ]; then
+			total=$(wc -l < "$fitxer")
+			fnc_debug_escriu "$tipus" "$extra" "… ($((total - LOG_LINIES_SORTIDA)) línies més)"
+			break
+		fi
+		fnc_debug_escriu "$tipus" "$extra" "$linia"
+	done < "$fitxer"
+}
+
+# Executa una comanda de Linux registrant-la. Torna la mateixa sortida,
+# errors i codi de retorn que la comanda original.
+fnc_debug_comanda() {
+	local o e rc arg linia="" silenci="" especials=$'[[:space:]\'";&|<>$()]'
+	o=$(mktemp) e=$(mktemp)
+	command "$@" > "$o" 2> "$e"
+	rc=$?
+
+	for arg in "$@"; do
+		if [ -z "$arg" ] || [[ "$arg" =~ $especials ]]; then
+			linia+="'${arg//\'/\'\\\'\'}' "
+		else
+			linia+="$arg "
+		fi
+	done
+	linia=${linia//$'\n'/ }
+	linia=${linia//$'\t'/ }
+	while [[ "$linia" == *"  "* ]]; do linia=${linia//  / }; done
+
+	# Errors que l'script descartava (2>/dev/null): normalment comprovacions
+	[ /proc/self/fd/2 -ef /dev/null ] && silenci="s"
+
+	fnc_debug_escriu CMD "$rc" "${linia% }"
+	fnc_debug_fitxer OUT "" "$o"
+	fnc_debug_fitxer ERR "$silenci" "$e"
+
+	cat "$o"
+	# L'stderr que només aniria al registre de l'script ja s'ha desat
+	[ /proc/self/fd/2 -ef "$JSBACH_LOG_SERR" ] || cat "$e" >&2
+	rm -f "$o" "$e"
+	return "$rc"
+}
+
+# Consulta (només llegeix) o acció (canvia alguna cosa)
+fnc_debug_classe() {
+	local consulta=' (estat|mostrar|prompt|help) ' bridge='^lan bridge (ports|interficies|fdb)'
+	if [[ " $1 " =~ $consulta ]] || [[ "$1" =~ $bridge ]]; then
+		echo C
+	else
+		echo A
+	fi
+}
+
+# Executa una ordre del servei registrant-la: fnc_debug_executa "ordre" funció...
+fnc_debug_executa() {
+	local ordre="$1" out inici rc c
+	shift
+
+	mkdir -p "${LOG_DEBUG%/*}" && chmod 750 "${LOG_DEBUG%/*}"
+	if [ -f "$LOG_DEBUG" ] && [ "$(stat -c %s "$LOG_DEBUG")" -gt "$LOG_DEBUG_MAX" ]; then
+		mv -f "$LOG_DEBUG" "$LOG_DEBUG.1"
+	fi
+
+	JSBACH_LOG_ID=$$
+	JSBACH_LOG_CLASSE=$(fnc_debug_classe "$ordre")
+	JSBACH_LOG_SERR=$(mktemp)
+	out=$(mktemp)
+
+	# Les comandes es substitueixen per funcions que les registren; els
+	# scripts fills (wan, lan, enrutar...) les hereten amb export -f
+	for c in $JSBACH_COMANDES_LOG; do
+		eval "$c() { fnc_debug_comanda $c \"\$@\"; }"
+		export -f "$c"
+	done
+	export -f fnc_debug_comanda fnc_debug_escriu fnc_debug_fitxer
+	export LOG_DEBUG LOG_LINIES_SORTIDA JSBACH_LOG_ID JSBACH_LOG_CLASSE JSBACH_LOG_SERR
+
+	fnc_debug_escriu REQ "" "$ordre"
+	inici=${EPOCHREALTIME//[.,]/}
+
+	"$@" > "$out" 2> "$JSBACH_LOG_SERR"
+	rc=$?
+
+	cat "$out"
+	fnc_debug_fitxer RES "" "$out"
+	fnc_debug_fitxer SER "" "$JSBACH_LOG_SERR"
+	fnc_debug_escriu END "$rc" "$(( (${EPOCHREALTIME//[.,]/} - inici) / 1000 ))"
+
+	cat "$JSBACH_LOG_SERR" >&2
+	rm -f "$out" "$JSBACH_LOG_SERR"
+	return "$rc"
+}
+
+# Ordre "log" del servei (no es registra)
+fnc_debug_cli() {
+	local n
+	case "$1" in
+	mostrar)
+		n="${2:-500}"
+		[[ "$n" =~ ^[1-9][0-9]{0,4}$ ]] || n=500
+		if [ "$3" = "accions" ]; then
+			awk -F'|' '$4 == "A"' "$LOG_DEBUG" 2>/dev/null | tail -n "$n"
+		else
+			tail -n "$n" "$LOG_DEBUG" 2>/dev/null
+		fi
+		;;
+	buidar)
+		: > "$LOG_DEBUG"
+		rm -f "$LOG_DEBUG.1"
+		echo "Log buidat"
+		;;
+	mida)
+		stat -c %s "$LOG_DEBUG" 2>/dev/null || echo 0
+		;;
+	*)
+		echo "Error: opcio desconeguda falta [ mostrar [N] [accions|tot] | buidar | mida ]"
+		;;
+	esac
+}
