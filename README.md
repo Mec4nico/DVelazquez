@@ -5,10 +5,11 @@ JSBach convierte un PC con Ubuntu 24.04 y varias tarjetas de red en un router:
 - **WAN**: salida a Internet por DHCP o con IP fija.
 - **LAN**: bridge `br0` con VLANs (untagged / tagged) en los puertos físicos.
 - **Enrutar**: reenvío IPv4 y NAT de las VLANs hacia la WAN.
-- **Web** de administración con usuarios (autenticación básica de Apache).
+- **Web** de administración por **HTTPS** con usuarios (autenticación básica de Apache).
+- **DEBUG-LOG**: terminal en la web con todos los comandos que ejecuta el router.
 
 ```
-Navegador ─► Apache (CGI /jsbach) ─► servicio jsbach_srv (127.0.0.1:1234, root) ─► scripts wan / lan / enrutar
+Navegador ─HTTPS─► Apache (CGI /jsbach) ─► servicio jsbach_srv (puerto 1234, root) ─► scripts wan / lan / enrutar
 ```
 
 ---
@@ -34,7 +35,7 @@ Navegador ─► Apache (CGI /jsbach) ─► servicio jsbach_srv (127.0.0.1:1234
 ```bash
 sudo apt update
 sudo apt install -y git
-git clone <URL-DEL-REPOSITORIO> JSBach
+git clone https://github.com/Mec4nico/JSBach.git
 cd JSBach
 ```
 
@@ -58,12 +59,13 @@ sudo bash install/install_jsb
 
 El instalador, en este orden:
 
-1. Instala los paquetes: `socat sqlite3 apache2 apache2-utils netcat-openbsd iproute2 iptables dhcpcd-base`.
+1. Instala los paquetes: `socat sqlite3 apache2 apache2-utils netcat-openbsd iproute2 iptables dhcpcd-base openssl`.
 2. Copia el proyecto a `/usr/local/JSBach` (sin `.git`) y pone permisos.
 3. Crea una base de datos nueva con las VLANs por defecto **Admin (1)** `10.0.1.0/24` y **DMZ (2)** `10.0.2.0/24`.
 4. Crea el usuario web `admin` / `admin`.
-5. Configura Apache (`/etc/apache2/sites-available/jsbach.conf`).
-6. Instala y arranca el servicio `jsbach_srv`.
+5. Genera el certificado HTTPS autofirmado (`/etc/jsbach/tls/`).
+6. Configura Apache: HTTPS en el 443 y el 80 redirigiendo a HTTPS (`/etc/apache2/sites-available/jsbach.conf`).
+7. Instala y arranca el servicio `jsbach_srv`.
 
 Al final debe salir:
 
@@ -72,7 +74,7 @@ Al final debe salir:
    Vàlid per a: DNS:localhost DNS:<nombre-del-pc> IP:127.0.0.1 IP:::1 IP:10.0.1.1
    Empremta: 1B:0E:27:...
 ...
-✅ Servei jsbach_srv actiu (JSBACH_v0.3.0)
+✅ Servei jsbach_srv actiu (JSBACH_v0.x.y)
 🎵 JSBach instal·lat: https://localhost/jsbach/main/main.cgi  (usuari admin / admin)
 ```
 
@@ -233,14 +235,47 @@ sudo bash install/install_jsb -t    # regenerar el certificado HTTPS (p. ej. tra
 | "La conexión no es privada" / `NET::ERR_CERT_AUTHORITY_INVALID` | Normal: el certificado es autofirmado. Configuración avanzada → Continuar. Ver paso 4. |
 | La web da **404** | `sudo a2ensite jsbach && sudo systemctl reload apache2`. Abre `localhost` en el **mismo** PC (o ver *Administrar desde otro equipo*). |
 | La web se queda en blanco o da error 500 | `systemctl status jsbach_srv apache2` y `sudo tail /var/log/apache2/error_jsbach.log` |
-| No aparecen los puertos | Solo se muestran tarjetas **cableadas físicas** (no Wi-Fi ni virtuales). En una VM o con nombres raros, lístalas a mano en `/usr/local/JSBach/scripts/utils/variables.conf`: `INTERFICIES_FISIQUES="enp1s0 enp2s0 ..."` |
+| No aparecen los puertos | Se muestran las tarjetas **cableadas** (también las de una VM: virtio, e1000, Hyper-V), no la Wi-Fi ni las interfaces virtuales (bridges, veth, docker). Si falta alguna, lístalas a mano en `/usr/local/JSBach/scripts/utils/variables.conf`: `INTERFICIES_FISIQUES="enp1s0 enp2s0 ..."` |
+| En una VM los equipos de la LAN no llegan a `10.0.x.1` | El hipervisor descarta las tramas que no son para la MAC de la tarjeta: activa el **modo promiscuo** (VirtualBox) o la **suplantación de MAC** (Hyper-V) en las tarjetas LAN. Ver la sección 6. |
 | He perdido la red al iniciar la WAN | Es normal (para NetworkManager). **WAN → Aturar** lo devuelve. Revisa que el puerto WAN elegido sea el del cable de Internet. |
 | WAN en DHCP pero "Inactiu" | El cable no llega a un router con DHCP, o el DNS no responde. Mira el detalle en **WAN → Estat**. |
 | He olvidado la contraseña de admin | `sudo htpasswd -B /usr/local/JSBach/auth/jsbach.htpasswd admin` |
 
 ---
 
-## 6. Probarlo sin 6 tarjetas (WSL o máquina virtual)
+## 6. Probarlo en una máquina virtual
+
+### Opción A — VM de Ubuntu 24.04 con varias tarjetas (lo más parecido al PC real)
+
+**Router** (Ubuntu 24.04 Desktop, 2 CPU, 4 GB, 25 GB):
+
+| Tarjeta | VirtualBox | Hyper-V | Función |
+|---|---|---|---|
+| 1 | NAT | *Default Switch* | **WAN** (Internet por DHCP) |
+| 2 | Red interna `lan1` | Conmutador privado `lan1` | LAN puerto 2 |
+| 3 | Red interna `lan2` | Conmutador privado `lan2` | LAN puerto 3 |
+| 4 | Red interna `trunk` | Conmutador privado `trunk` | LAN puerto 4 (tagged) |
+
+Imprescindible en las tarjetas **LAN** (2, 3, 4), o el bridge no recibirá el tráfico de los clientes:
+
+- **VirtualBox**: Configuración → Red → Avanzadas → **Modo promiscuo: Permitir todo**. (La interfaz gráfica permite 4 tarjetas; hasta 8 con `VBoxManage modifyvm <vm> --nic5 intnet --intnet5 lan3 --nicpromisc5 allow-all`.)
+- **Hyper-V** (PowerShell como administrador):
+  ```powershell
+  Get-VMNetworkAdapter -VMName Router | Where-Object SwitchName -ne "Default Switch" | Set-VMNetworkAdapter -MacAddressSpoofing On
+  # Puerto trunk (VLANs tagged): en la tarjeta "trunk" del router y en la del cliente
+  Get-VMNetworkAdapter -VMName Router, Cliente | Where-Object SwitchName -eq "trunk" | Set-VMNetworkAdapterVlan -Trunk -AllowedVlanIdList "1-4094" -NativeVlanId 0
+  ```
+
+**Clientes**: otra VM (o varias) conectada a `lan1`, `lan2`… con IP fija de la VLAN (paso 9). Para probar un trunk, en un cliente Linux en `trunk`:
+`sudo ip link add link eth0 name eth0.10 type vlan id 10 && sudo ip addr add 10.0.10.30/24 dev eth0.10 && sudo ip link set eth0.10 up`.
+
+**Pasos**: instala JSBach (sección 2) y sigue los pasos 4 a 9. Consejos:
+
+- Trabaja desde la **consola de la VM**: al iniciar la WAN se para NetworkManager y una sesión SSH por la WAN se puede cortar.
+- La tarjeta 1 es la WAN: en **WAN → Configuració** elige ese puerto (normalmente `enp0s3` en VirtualBox, `eth0` en Hyper-V).
+- Si algo falla, mira la pestaña **DEBUG-LOG**.
+
+### Opción B — Sin tarjetas extra: laboratorio virtual (WSL o una VM con una sola tarjeta)
 
 `test/lab_wsl.sh` simula los 6 puertos con interfaces virtuales (veth) conectadas a 5 "PCs" y a un "ISP" con DHCP, cada uno en su propio namespace de red. No toca la red real de la máquina.
 

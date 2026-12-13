@@ -13,6 +13,15 @@ Cada versión tiene su etiqueta git `v<versión>`. Las versiones publicadas ante
 
 ---
 
+## 0.3.1 — 2026-12-13 (beta)
+
+Correcciones de documentación para instalar en una máquina nueva.
+
+- README: URL real del repositorio, paquete `openssl` y paso del certificado HTTPS en la lista del instalador.
+- README: guía para probarlo en una VM de Ubuntu 24.04 (VirtualBox o Hyper-V) con varias tarjetas: modo promiscuo / suplantación de MAC en las tarjetas LAN, trunk de VLANs y clientes.
+- Las tarjetas de red de una VM (virtio, e1000, Hyper-V) se detectan solas.
+- Instalación limpia probada desde `git clone` (sin instalación previa ni certificado).
+
 ## 0.3.0 — 2026-12-13 (beta)
 
 Funcionalidad nueva.
