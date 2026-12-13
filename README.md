@@ -44,7 +44,8 @@ Abre `install/install_variables.conf`. Lo único que normalmente querrás tocar:
 
 | Variable | Por defecto | Para qué |
 |---|---|---|
-| `APACHE_IP_PORT` | `127.0.0.1:80 [::1]:80` | Desde dónde se puede abrir la web. Por defecto **solo desde el propio PC**. Ver [administrar desde otro equipo](#administrar-desde-otro-equipo). |
+| `APACHE_IPS` | `127.0.0.1 [::1]` | Desde dónde se puede abrir la web. Por defecto **solo desde el propio PC**. Ver [administrar desde otro equipo](#administrar-desde-otro-equipo). |
+| `APACHE_PORT_HTTPS` / `APACHE_PORT_HTTP` | `443` / `80` | La web va por **HTTPS**; el puerto HTTP solo redirige a HTTPS. |
 | `AUTH_USUARI` / `AUTH_CONTRASENYA` | `admin` / `admin` | Usuario inicial de la web (lo cambiarás en el paso 4). |
 
 ### Paso 3 — Ejecutar el instalador
@@ -67,9 +68,15 @@ El instalador, en este orden:
 Al final debe salir:
 
 ```
-✅ Servei jsbach_srv actiu (JSBACH_v1.0.0)
-🎵 JSBach instal·lat: http://127.0.0.1:80/jsbach/main/main.cgi  (usuari admin / admin)
+🔒 Generant el certificat TLS autofirmat...
+   Vàlid per a: DNS:localhost DNS:<nombre-del-pc> IP:127.0.0.1 IP:::1 IP:10.0.1.1
+   Empremta: 1B:0E:27:...
+...
+✅ Servei jsbach_srv actiu (JSBACH_v1.2.0)
+🎵 JSBach instal·lat: https://localhost/jsbach/main/main.cgi  (usuari admin / admin)
 ```
+
+Apunta la **empremta** (huella SHA-256 del certificado): sirve para comprobar en el navegador que el certificado es el de tu router.
 
 Apache y `jsbach_srv` quedan habilitados: **arrancan solos al encender el PC**.
 
@@ -79,9 +86,10 @@ Apache y `jsbach_srv` quedan habilitados: **arrancan solos al encender el PC**.
 
 ### Paso 4 — Entrar y cambiar la contraseña
 
-1. En el navegador del PC: **http://localhost/jsbach/main/main.cgi**
-2. Usuario `admin`, contraseña `admin`.
-3. Arriba a la derecha, menú **☰ → Canviar contrasenya** (mínimo 8 caracteres).
+1. En el navegador del PC: **https://localhost/jsbach/main/main.cgi** (si escribes `http://` te redirige a `https://`).
+2. La primera vez el navegador avisa de que **la conexión no es privada**: es normal, el certificado es **autofirmado** (lo ha creado el instalador, no una autoridad de Internet). La conexión sí va cifrada. Pulsa **Configuración avanzada → Continuar a localhost**. Si quieres comprobarlo, en el candado → certificado, la huella SHA-256 debe coincidir con la "Empremta" del instalador (`openssl x509 -in /etc/jsbach/tls/jsbach.crt -noout -fingerprint -sha256`).
+3. Usuario `admin`, contraseña `admin`.
+4. Arriba a la derecha, menú **☰ → Canviar contrasenya** (mínimo 8 caracteres).
    El navegador te volverá a pedir usuario y contraseña.
 
 Desde **☰ → Gestionar usuaris** (solo `admin`) puedes crear más usuarios. Los usuarios normales pueden usar la web pero no gestionar usuarios.
@@ -197,10 +205,11 @@ Comprueba con `ping 10.0.1.1` (router) y `ping 8.8.8.8` (Internet).
 Por defecto la web solo responde en el propio PC. Dos opciones:
 
 - **Túnel SSH** (sin tocar nada): desde el otro equipo
-  `ssh -L 8080:127.0.0.1:80 usuario@IP-DEL-ROUTER` y abre `http://localhost:8080/jsbach/main/main.cgi`.
+  `ssh -L 8443:127.0.0.1:443 usuario@IP-DEL-ROUTER` y abre `https://localhost:8443/jsbach/main/main.cgi`.
 - **Desde la VLAN Admin**: en `install/install_variables.conf` pon
-  `APACHE_IP_PORT="127.0.0.1:80 [::1]:80 10.0.1.1:80"` y ejecuta `sudo bash install/install_jsb -w`.
-  (Funciona cuando la LAN está iniciada, porque `10.0.1.1` es la IP del router en la VLAN Admin.)
+  `APACHE_IPS="127.0.0.1 [::1] 10.0.1.1"` y ejecuta `sudo bash install/install_jsb -w`.
+  Abre `https://10.0.1.1/jsbach/main/main.cgi` (funciona con la LAN iniciada, porque `10.0.1.1` es la IP del router en la VLAN Admin).
+  El certificado ya incluye `10.0.1.1`; si añades otra IP, regenera el certificado con `sudo bash install/install_jsb -t`.
 
 ### Opciones del instalador
 
@@ -211,6 +220,7 @@ sudo bash install/install_jsb -f    # solo copiar ficheros
 sudo bash install/install_jsb -w    # solo Apache
 sudo bash install/install_jsb -u    # solo usuario web inicial
 sudo bash install/install_jsb -s    # solo servicio jsbach_srv
+sudo bash install/install_jsb -t    # regenerar el certificado HTTPS (p. ej. tras cambiar el nombre del PC)
 ```
 
 ---
@@ -220,6 +230,7 @@ sudo bash install/install_jsb -s    # solo servicio jsbach_srv
 | Síntoma | Solución |
 |---|---|
 | `$'\r': command not found` al instalar | Ficheros con saltos de línia de Windows: `sed -i 's/\r$//' install/install_jsb install/install_variables.conf` y vuelve a instalar. |
+| "La conexión no es privada" / `NET::ERR_CERT_AUTHORITY_INVALID` | Normal: el certificado es autofirmado. Configuración avanzada → Continuar. Ver paso 4. |
 | La web da **404** | `sudo a2ensite jsbach && sudo systemctl reload apache2`. Abre `localhost` en el **mismo** PC (o ver *Administrar desde otro equipo*). |
 | La web se queda en blanco o da error 500 | `systemctl status jsbach_srv apache2` y `sudo tail /var/log/apache2/error_jsbach.log` |
 | No aparecen los puertos | Solo se muestran tarjetas **cableadas físicas** (no Wi-Fi ni virtuales). En una VM o con nombres raros, lístalas a mano en `/usr/local/JSBach/scripts/utils/variables.conf`: `INTERFICIES_FISIQUES="enp1s0 enp2s0 ..."` |
@@ -236,7 +247,7 @@ sudo bash install/install_jsb -s    # solo servicio jsbach_srv
 ```bash
 sudo bash install/install_jsb          # instalar
 sudo bash test/lab_wsl.sh crear        # puertos wan0 + port1..port5
-sudo bash test/proves.sh               # batería de pruebas (~167)
+sudo bash test/proves.sh               # batería de pruebas (~180)
 sudo bash test/lab_wsl.sh destruir     # borrar el laboratorio
 ```
 
@@ -261,4 +272,4 @@ La versión instalada se ve en la barra superior de la web. Los cambios de cada 
   sed -i 's/bind=\*/bind=127.0.0.1/' install/jsbach_srv.service
   ```
 
-- La web usa autenticación básica sin cifrar: si la abres a la red (`10.0.1.1:80`), hazlo solo desde la VLAN Admin.
+- La web va por **HTTPS** (solo TLS 1.2 y 1.3) con certificado autofirmado: el puerto 80 solo redirige y nunca pide la contraseña, así que usuario y contraseña viajan siempre cifrados. Si la abres a la red (`10.0.1.1`), hazlo solo desde la VLAN Admin. La clave privada está en `/etc/jsbach/tls/jsbach.key` (solo root) y se conserva al reinstalar.

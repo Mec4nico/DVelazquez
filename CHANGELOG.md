@@ -14,6 +14,17 @@ Cada versión tiene su etiqueta git `v<versión>`.
 
 ---
 
+## 1.2.0 — 2026-12-13
+
+Funcionalidad nueva.
+
+- **HTTPS**: la web va por `https://` (puerto 443) con un certificado autofirmado que genera el instalador (EC P-256, válido para `localhost`, el nombre del PC, `127.0.0.1`, `::1` y `10.0.1.1`). Se guarda en `/etc/jsbach/tls/` y se conserva al reinstalar; `install_jsb -t` lo regenera.
+- El puerto 80 solo redirige a HTTPS (conserva el host y la ruta) y nunca pide la contraseña.
+- Solo TLS 1.2 y 1.3; cabeceras `X-Content-Type-Options`, `X-Frame-Options` y `Referrer-Policy`.
+- Configuración: `APACHE_IPS`, `APACHE_PORT_HTTPS` y `APACHE_PORT_HTTP` sustituyen a `APACHE_IP_PORT`.
+- El instalador comprueba que Apache escucha en HTTPS (un reload no abre puertos nuevos).
+- 180 pruebas.
+
 ## 1.1.0 — 2026-12-13
 
 Funcionalidad nueva.

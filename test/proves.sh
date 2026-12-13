@@ -7,9 +7,15 @@
 # Ús: sudo ./proves.sh
 
 JSBACH="${JSBACH:-/usr/local/JSBach}"
-WEB="http://127.0.0.1/jsbach"
+WEB="https://127.0.0.1/jsbach"
 AUTH="admin:admin"
-ORIGIN="Origin: http://127.0.0.1"
+ORIGIN="Origin: https://127.0.0.1"
+TLS_CERT="/etc/jsbach/tls/jsbach.crt"
+
+# El certificat és autofirmat: curl el verifica contra el propi certificat
+curl() { command curl --cacert "$TLS_CERT" "$@"; }
+export -f curl
+export TLS_CERT
 
 PASS=0
 FAIL=0
@@ -88,6 +94,26 @@ comprova "la llista de WAN només ofereix ports físics" test "$(cli wan configu
 comprova "eth0 de WSL no apareix com a port" bash -c "! grep -q '^eth0|' <<< \"$ports\""
 
 ######################################################################
+seccio "2b. HTTPS"
+######################################################################
+comprova "certificat amb localhost i 127.0.0.1" bash -c "openssl x509 -in $TLS_CERT -noout -ext subjectAltName | grep -q 'DNS:localhost' && openssl x509 -in $TLS_CERT -noout -ext subjectAltName | grep -q 'IP Address:127.0.0.1'"
+comprova "clau privada només llegible per root (600)" test "$(stat -c '%a %U' /etc/jsbach/tls/jsbach.key)" = "600 root"
+comprova "HTTPS amb el certificat verificat: 200" test "$(web_codi main/main.cgi)" = 200
+comprova "https://localhost verifica el nom del certificat" test "$(curl -s -o /dev/null -w '%{http_code}' -u $AUTH https://localhost/jsbach/main/main.cgi)" = 200
+r=$(command curl -s -o /dev/null -w '%{http_code} %{redirect_url}' http://127.0.0.1/jsbach/main/main.cgi)
+comprova "HTTP redirigeix a HTTPS (301)" test "$r" = "301 https://127.0.0.1/jsbach/main/main.cgi"
+r=$(command curl -s -o /dev/null -w '%{http_code} %{redirect_url}' 'http://localhost/jsbach/lan/lan.cgi?comand=estat')
+comprova "la redirecció conserva el host i la consulta" test "$r" = "301 https://localhost/jsbach/lan/lan.cgi?comand=estat"
+comprova "per HTTP no es demana la contrasenya (no hi ha 401)" bash -c "! command curl -s -D - -o /dev/null http://127.0.0.1/jsbach/main/main.cgi | grep -qi 'WWW-Authenticate'"
+comprova "TLS 1.3 acceptat" bash -c "openssl s_client -connect 127.0.0.1:443 -tls1_3 </dev/null 2>&1 | grep -q 'TLSv1.3'"
+comprova "TLS 1.2 acceptat" bash -c "openssl s_client -connect 127.0.0.1:443 -tls1_2 </dev/null 2>&1 | grep -q 'TLSv1.2'"
+comprova "TLS 1.1 rebutjat pel servidor" bash -c "openssl s_client -connect 127.0.0.1:443 -tls1_1 -cipher 'DEFAULT:@SECLEVEL=0' </dev/null 2>&1 | grep -q 'alert protocol version'"
+comprova "TLS 1.0 rebutjat pel servidor" bash -c "openssl s_client -connect 127.0.0.1:443 -tls1 -cipher 'DEFAULT:@SECLEVEL=0' </dev/null 2>&1 | grep -q 'alert protocol version'"
+cap=$(curl -s -D - -o /dev/null -u $AUTH "$WEB/main/main.cgi")
+comprova "capçalera X-Content-Type-Options" grep -qi '^X-Content-Type-Options: nosniff' <<< "$cap"
+comprova "capçalera X-Frame-Options" grep -qi '^X-Frame-Options: SAMEORIGIN' <<< "$cap"
+
+######################################################################
 seccio "3. Autenticació web"
 ######################################################################
 comprova "sense credencials: 401" test "$(curl -s -o /dev/null -w '%{http_code}' $WEB/main/main.cgi)" = 401
@@ -98,7 +124,7 @@ r=$(web_post usuaris/usuaris-gestio.cgi "accio=crear&usuari=prova&nova=Prova1234
 comprova "admin crea l'usuari prova" grep -q "^200" <<< "$r"
 comprova "prova entra a la web" test "$(web_codi main/main.cgi prova:Prova1234)" = 200
 comprova "prova NO pot obrir la gestió d'usuaris (401)" test "$(web_codi usuaris/usuaris-gestio.cgi prova:Prova1234)" = 401
-comprova "petició d'un altre origen rebutjada (CSRF)" grep -q "origen no vàlid" <<< "$(curl -s -u $AUTH -H 'Origin: http://evil.test' --data 'accio=esborrar&usuari=prova' $WEB/usuaris/usuaris-gestio.cgi)"
+comprova "petició d'un altre origen rebutjada (CSRF)" grep -q "origen no vàlid" <<< "$(curl -s -u $AUTH -H 'Origin: https://evil.test' --data 'accio=esborrar&usuari=prova' $WEB/usuaris/usuaris-gestio.cgi)"
 web_post usuaris/usuaris-gestio.cgi "accio=esborrar&usuari=prova" >/dev/null
 comprova "admin esborra l'usuari prova" test "$(web_codi main/main.cgi prova:Prova1234)" = 401
 
@@ -199,10 +225,10 @@ comprova "estat WAN: ACTIVAT" test "$(cli wan estat | head -1)" = ACTIVAT
 comprova "la web mostra la WAN activa" grep -q "badge-ok" <<< "$(web wan/wan.cgi?comand=estat)"
 comprova "IPv6 desactivat a wan0" test "$(cat /proc/sys/net/ipv6/conf/wan0/disable_ipv6)" = 1
 comprova "IPv6 actiu al loopback (web local per ::1)" test "$(cat /proc/sys/net/ipv6/conf/lo/disable_ipv6)" = 0
-comprova "la web respon per localhost amb la WAN activa" test "$(curl -s -o /dev/null -w '%{http_code}' -u $AUTH 'http://localhost/jsbach/main/main.cgi')" = 200
+comprova "la web respon per localhost amb la WAN activa" test "$(curl -s -o /dev/null -w '%{http_code}' -u $AUTH 'https://localhost/jsbach/main/main.cgi')" = 200
 # Si Apache escolta en IPv6 (arrencat abans de la WAN), ::1 ha de donar JSBach i no el lloc per defecte
-if ss -ltn | grep -qE '\[::(1)?\]:80 '; then
-	comprova "per [::1] respon JSBach (no el 404 del lloc per defecte)" test "$(curl -s -o /dev/null -w '%{http_code}' -u $AUTH 'http://[::1]/jsbach/main/main.cgi')" = 200
+if ss -ltn | grep -qE '\[::(1)?\]:443 '; then
+	comprova "per [::1] respon JSBach (no el 404 del lloc per defecte)" test "$(curl -s -o /dev/null -w '%{http_code}' -u $AUTH 'https://[::1]/jsbach/main/main.cgi')" = 200
 fi
 
 ######################################################################

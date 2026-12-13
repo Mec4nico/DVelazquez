@@ -112,25 +112,69 @@ fnc_instala_aplicacions() {
 	DEBIAN_FRONTEND=noninteractive apt-get install -y $falten || exit 1
 }
 
+# Certificat TLS autofirmat per a l'HTTPS de la web ("forca" el regenera)
+fnc_configura_tls() {
+	local host san adreca
+	if [ -s "$TLS_CERT" ] && [ -s "$TLS_CLAU" ] && [ "$1" != "forca" ]; then
+		echo "✅ Certificat TLS existent: $TLS_CERT"
+		return 0
+	fi
+	echo "🔒 Generant el certificat TLS autofirmat..."
+
+	host=$(hostname)
+	san="DNS:localhost,DNS:$host,IP:127.0.0.1,IP:::1,IP:10.0.1.1"
+	for adreca in $APACHE_IPS; do
+		adreca=${adreca#[}
+		adreca=${adreca%]}
+		[[ ",$san," == *",IP:$adreca,"* ]] || san+=",IP:$adreca"
+	done
+
+	mkdir -p "$TLS_DIR"
+	chmod 755 "$TLS_DIR"
+	if ! openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+		-days "$TLS_DIES" -subj "/CN=$host/O=JSBach" \
+		-addext "subjectAltName=$san" -addext "extendedKeyUsage=serverAuth" \
+		-keyout "$TLS_CLAU" -out "$TLS_CERT" 2>/dev/null; then
+		echo "❌ Error: no s'ha pogut generar el certificat TLS"
+		exit 1
+	fi
+	chown root:root "$TLS_CLAU" "$TLS_CERT"
+	chmod 600 "$TLS_CLAU"
+	chmod 644 "$TLS_CERT"
+	echo "   Vàlid per a: ${san//,/ }"
+	echo "   Empremta: $(openssl x509 -in "$TLS_CERT" -noout -fingerprint -sha256 | cut -d= -f2)"
+}
+
 fnc_configura_apache() {
-	### Lloc web d'Apache (CGI + autenticació bàsica)
+	### Lloc web d'Apache: HTTPS (CGI + autenticació bàsica) i HTTP que redirigeix
 	echo "🌐 Configurant Apache..."
 
-	local port
+	local adreca port ip_http="" ip_https="" sufix=""
 
+	fnc_configura_tls
 	a2enmod -q $MODULS
 
-	sed -e "s#APACHE_IP_PORT#$APACHE_IP_PORT#" \
+	for adreca in $APACHE_IPS; do
+		ip_http+="$adreca:$APACHE_PORT_HTTP "
+		ip_https+="$adreca:$APACHE_PORT_HTTPS "
+	done
+	[ "$APACHE_PORT_HTTPS" != "443" ] && sufix=":$APACHE_PORT_HTTPS"
+
+	sed -e "s#APACHE_IP_HTTPS#$ip_https#" \
+		-e "s#APACHE_IP_HTTP#$ip_http#" \
+		-e "s#APACHE_SUFIX_HTTPS#$sufix#g" \
 		-e "s#APACHE_RUTA_CGI_BIN#$DESTI_FINAL/cgi-bin#g" \
 		-e "s#APACHE_RUTA_HTPASSWD#$AUTH_FITXER#" \
+		-e "s#TLS_CERT#$TLS_CERT#" \
+		-e "s#TLS_CLAU#$TLS_CLAU#" \
 		"$APACHE_PLANTILLA" > "$APACHE_SITE"
 
-	# Si el port no és el 80 cal afegir un Listen per a cada adreça
-	local adreca
-	for adreca in $APACHE_IP_PORT; do
-		port="${adreca##*:}"
+	# Ports que no siguin els estàndard (80 i 443 de ports.conf): cal un Listen
+	for port in "$APACHE_PORT_HTTP" "$APACHE_PORT_HTTPS"; do
 		if ! grep -qsE "^\s*Listen\s+([0-9.]+:)?$port\s*$" /etc/apache2/ports.conf; then
-			sed -i "1i Listen $adreca" "$APACHE_SITE"
+			for adreca in $APACHE_IPS; do
+				sed -i "1i Listen $adreca:$port" "$APACHE_SITE"
+			done
 		fi
 	done
 
@@ -145,10 +189,18 @@ fnc_configura_apache() {
 	# amb IPv6 desactivat, un restart deixaria Apache només en IPv4)
 	if systemctl is-active --quiet apache2; then
 		systemctl reload apache2
-	else
-		systemctl restart apache2
+		sleep 1
 	fi
-	echo "✅ Apache escoltant a: $APACHE_IP_PORT"
+	# Un reload no obre ports nous (p. ex. el 443 en activar mod_ssl)
+	if ! ss -Hltn "sport = :$APACHE_PORT_HTTPS" | grep -q .; then
+		systemctl restart apache2
+		sleep 1
+	fi
+	if ! ss -Hltn "sport = :$APACHE_PORT_HTTPS" | grep -q .; then
+		echo "❌ Error: Apache no escolta al port $APACHE_PORT_HTTPS"
+		exit 1
+	fi
+	echo "✅ Apache: HTTPS a $ip_https(HTTP $APACHE_PORT_HTTP redirigeix a HTTPS)"
 }
 
 fnc_configura_auth() {
@@ -214,7 +266,8 @@ if [ $# -lt 1 ]; then
 	fnc_configura_apache
 	fnc_instala_servei
 	echo ""
-	echo "🎵 JSBach instal·lat: http://${APACHE_IP_PORT%% *}/jsbach/main/main.cgi  (usuari admin / admin)"
+	echo "🎵 JSBach instal·lat: https://localhost/jsbach/main/main.cgi  (usuari admin / admin)"
+	echo "   El certificat és autofirmat: el navegador avisarà la primera vegada."
 	exit 0
 fi
 
@@ -238,11 +291,16 @@ case "$OPCIO_1" in
 -u)
 	fnc_configura_auth
 	;;
+-t)
+	fnc_configura_tls forca
+	systemctl is-active --quiet apache2 && systemctl reload apache2
+	;;
 *)
 	echo "-f sols instal·la els fitxer"
 	echo "-a sols instal·la les aplicacion amb apt"
 	echo "-w sols configura el lloc web d'Apache"
 	echo "-s sols instal·la i arranca el servei jsbach_srv"
 	echo "-u sols configura l'autenticació web (usuari inicial admin/admin)"
+	echo "-t regenera el certificat TLS autofirmat de l'HTTPS"
 	;;
 esac
