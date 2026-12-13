@@ -13,6 +13,16 @@ Cada versión tiene su etiqueta git `v<versión>`. Las versiones publicadas ante
 
 ---
 
+## 0.5.1 — 2026-12-13 (beta)
+
+Desinstalar desde el instalador.
+
+- `sudo bash install/install_jsb -d` (o `--uninstall`, `-d -y` sin preguntar): usa el desinstalador del repositorio, así que con `git pull` + `install_jsb -d` se puede desinstalar también una versión antigua que no lo traía.
+- Instalaciones sin registro (anteriores a la 0.5.0): el registro se reconstruye del historial de apt (`/var/log/apt/history.log*`, también los comprimidos): solo las órdenes `apt-get install -y` del instalador de JSBach, con los paquetes pedidos y sus dependencias.
+- Quita también la regla de NAT antigua sin el comentario `jsbach-nat`.
+- Si JSBach no está instalado, lo dice y no hace nada.
+- Probado: desinstalar la 0.5.0 con `-d -y`, y la v0.4.0 (sin desinstalador ni registro) con `git pull` + `install_jsb -d`: en los dos casos los paquetes quedan idénticos a los de antes de JSBach.
+
 ## 0.5.0 — 2026-12-13 (beta)
 
 Desinstalador.

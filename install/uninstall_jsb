@@ -3,7 +3,8 @@
 # Desinstal·lador de JSBach: atura el router, esborra tot el programa i
 # torna el PC a la configuració per defecte d'Ubuntu.
 #
-# Ús: sudo bash uninstall_jsb            mostra què farà i demana la frase de confirmació
+# Ús: sudo bash install_jsb -d           (el mateix, des de l'instal·lador)
+#     sudo bash uninstall_jsb            mostra què farà i demana la frase de confirmació
 #     sudo bash uninstall_jsb -y         sense preguntar
 #     sudo bash uninstall_jsb --pla      només mostra què farà (tipus|valor)
 #     uninstall_jsb --web "<frase>"      des de la web (via jsbach_srv): comprova la frase
@@ -26,6 +27,7 @@ PAQUETS_NO_UBUNTU="${PAQUETS_NO_UBUNTU:-apache2 apache2-utils socat sqlite3}"
 DEPENDENCIES_NO_UBUNTU="${DEPENDENCIES_NO_UBUNTU:-apache2-bin apache2-data libapr1t64 libaprutil1t64 libaprutil1-dbd-sqlite3 libaprutil1-ldap liblua5.4-0 ssl-cert}"
 MODULS_NO_UBUNTU="${MODULS_NO_UBUNTU:-cgi cgid auth_form session session_cookie session_crypto request ssl rewrite headers}"
 FRASE_DESINSTALAR="${FRASE_DESINSTALAR:-Si estoy seguro de que deseo borrarlo}"
+APPS="${APPS:-socat sqlite3 apache2 apache2-utils netcat-openbsd iproute2 iptables dhcpcd-base openssl}"
 LOG_DESINSTALAR="${LOG_DESINSTALAR:-/var/log/jsbach-desinstalacio.log}"
 DIR_ETC="/etc/jsbach"
 DIR_LOG="/var/log/jsbach"
@@ -36,17 +38,67 @@ UNITAT="jsbach-desinstalacio"
 ###  Què s'ha de desfer
 ######################################################################
 
+# Instal·lacions sense registre (anteriors a la 0.5.0): es reconstrueix de
+# l'historial d'apt. L'instal·lador sempre ha fet "apt-get install -y <paquets>"
+# amb paquets de la llista APPS; la línia "Install:" d'aquella ordre diu
+# exactament què es va instal·lar (els paquets demanats i les dependències)
+fnc_registre_historial() {
+	local fitxers
+	fitxers=$(ls -tr /var/log/apt/history.log* 2>/dev/null) || return 0
+	[ -n "$fitxers" ] || return 0
+	# shellcheck disable=SC2086
+	zcat -f $fitxers 2>/dev/null | awk -v apps=" $APPS " '
+		/^Commandline:/ {
+			ordre = ""
+			n = split($0, w, " ")
+			if (n < 4 || w[2] !~ /(^|\/)apt-get$/ || w[3] != "install" || w[4] != "-y") next
+			for (i = 5; i <= n; i++) {
+				if (index(apps, " " w[i] " ") == 0) { ordre = ""; next }
+				ordre = ordre " " w[i]
+			}
+			ordre = ordre " "
+			# Cal algun paquet propi de JSBach (no només eines de Ubuntu)
+			if (ordre !~ / (socat|sqlite3|apache2|apache2-utils) /) ordre = ""
+			next
+		}
+		/^Install:/ && ordre != "" {
+			sub(/^Install: /, "")
+			n = split($0, e, /\), /)
+			for (i = 1; i <= n; i++) {
+				split(e[i], p, /[: ]/)
+				print (index(ordre, " " p[1] " ") ? "paquet " : "dep ") p[1]
+			}
+			ordre = ""
+		}
+		/^End-Date:/ { ordre = "" }' | sort -u
+}
+
 # El registre es llegeix un sol cop a memòria: el fitxer s'esborra a mig procés
+# HI_HA_REGISTRE: 1 = fitxer, 2 = reconstruït de l'historial d'apt, 0 = cap
 CONTINGUT_REGISTRE=""
 HI_HA_REGISTRE=0
 if [ -f "$REGISTRE" ]; then
 	CONTINGUT_REGISTRE=$(cat "$REGISTRE")
 	HI_HA_REGISTRE=1
+	# Registre d'una instal·lació anterior sense dades fiables: es prova l'historial
+	if grep -q "^# Instal·lació anterior sense registre" <<< "$CONTINGUT_REGISTRE"; then
+		historial=$(fnc_registre_historial)
+		if [ -n "$historial" ]; then
+			CONTINGUT_REGISTRE="$(grep -vE '^(paquet|dep) ' <<< "$CONTINGUT_REGISTRE")"$'\n'"$historial"
+			HI_HA_REGISTRE=2
+		fi
+	fi
+else
+	historial=$(fnc_registre_historial)
+	if [ -n "$historial" ]; then
+		CONTINGUT_REGISTRE="$historial"$'\n'"$(printf 'modul %s\n' $MODULS_NO_UBUNTU)"$'\n'"lloc 000-default"
+		HI_HA_REGISTRE=2
+	fi
 fi
 
 # Valors del registre d'un tipus (paquet, dep, modul, lloc). Sense registre: per defecte
 fnc_registre() {
-	if [ "$HI_HA_REGISTRE" = 1 ]; then
+	if [ "$HI_HA_REGISTRE" != 0 ]; then
 		awk -v t="$1" '$1==t {print $2}' <<< "$CONTINGUT_REGISTRE"
 	else
 		case "$1" in
@@ -83,7 +135,11 @@ fnc_paquets() {
 fnc_pla() {
 	local p m l paquets
 	paquets=$(fnc_paquets)
-	echo "registre|$([ "$HI_HA_REGISTRE" = 1 ] && echo "$REGISTRE" || echo "cap (valors per defecte)")"
+	case "$HI_HA_REGISTRE" in
+	1) echo "registre|$REGISTRE" ;;
+	2) echo "registre|reconstruït de l'historial d'apt (/var/log/apt/history.log)" ;;
+	*) echo "registre|cap (valors per defecte d'Ubuntu 24.04)" ;;
+	esac
 	grep '^es-mante ' <<< "$paquets" | while read -r _ p m; do echo "es-mante|$p (el necessita: $m)"; done
 	paquets=$(grep -v '^es-mante ' <<< "$paquets")
 	echo "router|Atura Enrutar, LAN i WAN: treu el NAT i el bridge br0, torna a activar l'IPv6 i el NetworkManager"
@@ -126,9 +182,13 @@ fnc_atura_router() {
 	ip link show br0 >/dev/null 2>&1 && ip link del br0
 	[ -f "$DESTI_FINAL/scripts/wan/wan.conf" ] && \
 		wan_int=$(sed -n 's/^WAN_INT=["]\{0,1\}\([^"]*\)["]\{0,1\}$/\1/p' "$DESTI_FINAL/scripts/wan/wan.conf" | head -1)
-	if [ -n "$wan_int" ] && command -v dhcpcd >/dev/null; then
-		dhcpcd -k "$wan_int" >/dev/null 2>&1
-		resolvectl revert "$wan_int" 2>/dev/null
+	if [ -n "$wan_int" ]; then
+		# Versions antigues: la regla de NAT no duia el comentari jsbach-nat
+		while iptables -t nat -D POSTROUTING -o "$wan_int" -j MASQUERADE 2>/dev/null; do :; done
+		if command -v dhcpcd >/dev/null; then
+			dhcpcd -k "$wan_int" >/dev/null 2>&1
+			resolvectl revert "$wan_int" 2>/dev/null
+		fi
 	fi
 
 	# Valors per defecte d'Ubuntu
@@ -228,6 +288,13 @@ if [[ "$EUID" -ne 0 ]]; then
 	exit 1
 fi
 
+# Res a fer si JSBach no hi és
+if [ "$1" != "--web" ] && [ ! -e "$DESTI_FINAL" ] && [ ! -e "$SERVICE_DEST" ] && \
+	[ ! -e "$APACHE_SITE" ] && [ ! -e "$DIR_ETC" ]; then
+	echo "ℹ️ JSBach no està instal·lat en aquest PC: no hi ha res a desinstal·lar."
+	exit 0
+fi
+
 case "$1" in
 --pla)
 	fnc_pla
@@ -273,7 +340,7 @@ case "$1" in
 	fnc_desinstala 2>&1 | tee -a "$LOG_DESINSTALAR"
 	;;
 *)
-	echo "Ús: sudo bash uninstall_jsb [-y|--pla]"
+	echo "Ús: sudo bash uninstall_jsb [-y|--pla]   (o sudo bash install_jsb -d [-y])"
 	exit 1
 	;;
 esac

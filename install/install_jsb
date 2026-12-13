@@ -2,7 +2,7 @@
 
 # Instal·lador de JSBach per a Ubuntu 24.04
 # Ús: sudo ./install_jsb [-f|-a|-w|-u|-s|-t]   (sense opcions: tot)
-# Per desinstal·lar-lo: sudo bash uninstall_jsb
+#     sudo ./install_jsb -d [-y]                desinstal·la JSBach (uninstall_jsb)
 
 # Treballem sempre des del directori de l'instal·lador
 cd "$(dirname "$(readlink -f "$0")")" || exit 1
@@ -365,6 +365,15 @@ if [[ "$EUID" -ne 0 ]]; then
 	exit 1
 fi
 
+# Desinstal·lar: amb el desinstal·lador d'aquest repositori (serveix també per
+# a instal·lacions de versions antigues). Abans de crear cap registre
+case "$1" in
+-d|--uninstall|--desinstalar)
+	shift
+	exec bash ./uninstall_jsb "$@"
+	;;
+esac
+
 fnc_registre_inicial
 
 # si no hi ha arguments ho fa tot
@@ -411,5 +420,6 @@ case "$OPCIO_1" in
 	echo "-s sols instal·la i arranca el servei jsbach_srv"
 	echo "-u sols configura l'autenticació web (usuari inicial admin/admin)"
 	echo "-t regenera el certificat TLS autofirmat de l'HTTPS"
+	echo "-d desinstal·la JSBach i torna a la configuració per defecte d'Ubuntu (-d -y: sense preguntar)"
 	;;
 esac

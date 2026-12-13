@@ -224,6 +224,7 @@ sudo bash install/install_jsb -w    # solo Apache
 sudo bash install/install_jsb -u    # solo usuario web inicial
 sudo bash install/install_jsb -s    # solo servicio jsbach_srv
 sudo bash install/install_jsb -t    # regenerar el certificado HTTPS (p. ej. tras cambiar el nombre del PC)
+sudo bash install/install_jsb -d    # DESINSTALAR JSBach (pide la frase de confirmación; -d -y no pregunta)
 ```
 
 ### Desinstalar JSBach
@@ -232,7 +233,16 @@ Borra todo el programa y deja el PC con la configuración por defecto de Ubuntu.
 
 - **Desde la web** (solo el usuario `admin`): menú **☰ → Desinstal·lar JSBach**. La página muestra todo lo que se va a borrar. Pulsa **Desinstal·lar JSBach...**, escribe exactamente
   `Si estoy seguro de que deseo borrarlo` y pulsa el botón rojo **OK** (no se activa hasta que la frase coincide). La web pasa a una pantalla de "Desinstal·lant..." y deja de responder en unos segundos.
-- **Desde la terminal**: `sudo bash install/uninstall_jsb` (muestra qué hará y pide la misma frase), o `sudo bash /usr/local/JSBach/install/uninstall_jsb`. Con `-y` no pregunta.
+- **Desde la terminal**, con el instalador:
+
+  ```bash
+  cd JSBach
+  git pull                              # el desinstalador más reciente
+  sudo bash install/install_jsb -d      # o --uninstall
+  ```
+
+  Muestra qué hará y pide la misma frase. Con `-d -y` no pregunta. También `sudo bash install/uninstall_jsb`.
+  **Sirve para versiones antiguas**: si instalaste una versión vieja (sin desinstalador), haz `git pull` y `install_jsb -d`; el desinstalador nuevo desinstala la versión instalada.
 
 Qué hace:
 
@@ -242,7 +252,7 @@ Qué hace:
 4. Borra `/usr/local/JSBach`, `/etc/jsbach` y `/var/log/jsbach`.
 5. Desinstala **solo los paquetes que instaló JSBach** (normalmente `apache2`, `apache2-utils`, `socat`, `sqlite3`) y las dependencias que instaló con ellos y que ya no usa nada. Nunca hace un `apt autoremove` general ni quita paquetes que no instaló JSBach: antes de cada borrado lo simula, y si se llevaría otro programa, ese paquete se queda. Si Apache ya estaba antes en el PC, no lo desinstala: desactiva los módulos que activó JSBach y vuelve a activar la página por defecto.
 
-El instalador apunta lo que cambia en `/etc/jsbach/instalacio.conf`; si JSBach se instaló con una versión anterior a la 0.5.0, se usan los valores por defecto de Ubuntu 24.04. El resultado queda en `/var/log/jsbach-desinstalacio.log`. La carpeta del `git clone` no se borra.
+El instalador apunta lo que cambia en `/etc/jsbach/instalacio.conf`. Si JSBach se instaló con una versión anterior a la 0.5.0 (sin ese registro), el desinstalador lo reconstruye del **historial de apt** (`/var/log/apt/history.log`): el instalador siempre ha usado `apt-get install -y <paquetes>`, y ahí consta exactamente qué paquetes y dependencias se instalaron. Si el historial ya no lo tiene, usa los valores por defecto de Ubuntu 24.04. El resultado queda en `/var/log/jsbach-desinstalacio.log`. La carpeta del `git clone` no se borra.
 
 ---
 
