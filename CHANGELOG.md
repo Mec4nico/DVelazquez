@@ -13,6 +13,29 @@ Cada versión tiene su etiqueta git `v<versión>`. Las versiones publicadas ante
 
 ---
 
+## 0.11.0 — 2026-12-14 (beta)
+
+Gestión interna con TFTP para bajar y subir la configuración, y modo oscuro.
+
+- **Pestaña GESTIÓN** (entre LAN y DEBUG-LOG): servicios internos del router que solo se usan desde la VLAN Admin. Su menú tiene TFTP (estado, cómo acceder, archivos, configuración y registro).
+- **Servidor TFTP** (`tftpd-hpa`, unidad `jsbach-tftp`), solo en la VLAN Admin:
+  - escucha en la IP del router en `br0.1` o en otra IP propia de esa red, y en el puerto que se elija;
+  - el cortafuegos (cadena `JSBACH_TFTP`) solo deja pasar lo que llega por `br0.1` desde la red permitida;
+  - arranca y se para con la LAN, y su configuración (`tftp.conf`) se guarda con Guardar Config.
+- **Descargar** la configuración en uso (`jsbach-config.tgz`). Se publica al activar el servidor, con cada Guardar Config y con un botón.
+- **Subir** una configuración (`jsbach-subida.tgz`, solo ese nombre). Se puede comprobar, aplicar ahora o cargar como configuración guardada, o aplicar sola al recibirla (opción desactivada por defecto). Queda un historial de los archivos importados.
+- Se pueden cambiar todos los parámetros de `tftpd-hpa`: carpeta (chroot), permitir subir, umask, tamaño de bloque, reintento, rango de puertos de datos, detalle del registro, opciones rechazadas y modo permisivo.
+- La página da las órdenes para Linux y Windows (tftp y curl), con botón para copiarlas.
+- **Importar con seguridad**: el paquete se comprueba entero antes de cargarlo:
+  - solo los archivos conocidos, sin carpetas, enlaces ni rutas `../`;
+  - base de datos íntegra, sin disparadores, vistas ni tablas extra, y con cada valor validado (interfaces, VLANs, redes, DHCP, reservas);
+  - `.conf` con solo claves conocidas y valores válidos.
+- CLI nueva: `gestio tftp ...`, `config exportar` y `config importar`.
+- **Modo oscuro**: interruptor sol / luna a la izquierda de Guardar Config. Se guarda en el navegador, cambia los tres marcos sin recargar y se aplica antes de pintar cada página. Los colores de la hoja de estilos pasan a variables.
+- El instalador añade `tftpd-hpa` y desactiva el servicio del paquete, que escucha en todas las interfaces. El desinstalador para el TFTP, quita su cortafuegos y vuelve a activar ese servicio si lo había desactivado.
+- Las configuraciones guardadas con versiones anteriores, que no tienen `tftp.conf`, usan el de fábrica y no cuentan como cambios sin guardar.
+- Pruebas: sección 8d (pestaña, modo oscuro, validaciones, paquetes maliciosos y, con `tftpd-hpa`, descarga desde la VLAN Admin, bloqueo desde la DMZ, subida, importación manual y automática, e IP y puerto propios).
+
 ## 0.10.0 — 2026-12-14 (beta)
 
 Varios bridges e interfaces bridge independientes, y el Switch dentro del menú LAN.

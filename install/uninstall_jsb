@@ -28,7 +28,7 @@ PAQUETS_NO_UBUNTU="${PAQUETS_NO_UBUNTU:-apache2 apache2-utils socat sqlite3}"
 DEPENDENCIES_NO_UBUNTU="${DEPENDENCIES_NO_UBUNTU:-apache2-bin apache2-data libapr1t64 libaprutil1t64 libaprutil1-dbd-sqlite3 libaprutil1-ldap liblua5.4-0 ssl-cert}"
 MODULS_NO_UBUNTU="${MODULS_NO_UBUNTU:-cgi cgid auth_form session session_cookie session_crypto request ssl rewrite headers}"
 FRASE_DESINSTALAR="${FRASE_DESINSTALAR:-Si estoy seguro de que deseo borrarlo}"
-APPS="${APPS:-socat sqlite3 apache2 apache2-utils netcat-openbsd iproute2 iptables dhcpcd-base openssl dnsmasq-base}"
+APPS="${APPS:-socat sqlite3 apache2 apache2-utils netcat-openbsd iproute2 iptables dhcpcd-base openssl dnsmasq-base tftpd-hpa}"
 LOG_DESINSTALAR="${LOG_DESINSTALAR:-/var/log/jsbach-desinstalacio.log}"
 DIR_ETC="/etc/jsbach"
 DIR_LOG="/var/log/jsbach"
@@ -177,9 +177,15 @@ fnc_atura_router() {
 	fnc_cli enrutar aturar
 	fnc_cli lan aturar
 	fnc_cli wan aturar
-	# Servidor DHCP de la LAN (por si la LAN no se ha podido detener)
-	systemctl stop jsbach-dhcp 2>/dev/null
-	systemctl reset-failed jsbach-dhcp 2>/dev/null
+	# Servidores DHCP y TFTP de la LAN (por si la LAN no se ha podido detener)
+	fnc_cli gestio tftp aturar
+	systemctl stop jsbach-dhcp jsbach-tftp jsbach-tftp-auto.path 2>/dev/null
+	systemctl reset-failed jsbach-dhcp jsbach-tftp jsbach-tftp-auto.path jsbach-tftp-auto.service 2>/dev/null
+	while read -r -a regla; do
+		regla[0]="-D"
+		iptables "${regla[@]}" 2>/dev/null
+	done < <(iptables -S INPUT 2>/dev/null | grep -- "-j JSBACH_TFTP")
+	iptables -F JSBACH_TFTP 2>/dev/null && iptables -X JSBACH_TFTP 2>/dev/null
 
 	# Por si algo ha quedado a medias
 	while read -r -a regla; do
@@ -238,6 +244,10 @@ fnc_esborra_web() {
 	done
 	for l in $(fnc_registre lloc); do
 		[ -e "/etc/apache2/sites-available/$l.conf" ] && a2ensite -q "$l" 2>/dev/null
+	done
+	# Servicios del sistema que JSBach había desactivado (tftpd-hpa), si el paquete sigue
+	for l in $(fnc_registre servei); do
+		systemctl list-unit-files "$l.service" &>/dev/null && systemctl enable -q "$l" 2>/dev/null
 	done
 	if systemctl is-active --quiet apache2; then
 		systemctl restart apache2

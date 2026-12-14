@@ -39,6 +39,10 @@ echo "function lan(){"
 echo "window.top.frames['menu'].location.href='/jsbach/lan/lan-menu.cgi';"
 echo "window.top.frames['body'].location.href='/jsbach/lan/lan.cgi?comand=estat&';"
 echo "}"
+echo "function gestio(){"
+echo "window.top.frames['menu'].location.href='/jsbach/gestio/gestio-menu.cgi';"
+echo "window.top.frames['body'].location.href='/jsbach/gestio/gestio_tftp.cgi';"
+echo "}"
 echo "function debuglog(){"
 echo "window.top.frames['menu'].location.href='/jsbach/debug/debug-menu.cgi';"
 echo "window.top.frames['body'].location.href='/jsbach/debug/debug.cgi';"
@@ -57,11 +61,19 @@ echo "  <button onclick='inici()' class='actiu'>INICIO</button>"
 echo "  <button onclick='wan()'>WAN</button>"
 echo "  <button onclick='enrutar()'>ENRUTAR</button>"
 echo "  <button onclick='lan()'>LAN</button>"
+echo "  <button onclick='gestio()' title='Gestión interna del router (solo desde la VLAN Admin): TFTP para bajar y subir la configuración'>GESTIÓN</button>"
 echo "  <button onclick='debuglog()'>DEBUG-LOG</button>"
 #nou boto
 
 /bin/cat <<EOM
   </nav>
+  <button type="button" class="tema-switch" id="tema-switch" role="switch" aria-checked="false" aria-label="Modo oscuro" onclick="canviaTema()">
+    <span class="tema-nuvol"></span><span class="tema-estels">&#10022;&#10022;</span>
+    <span class="tema-bola">
+      <svg class="tema-sol" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4.2" fill="currentColor"/><path d="M12 1.8v2.4M12 19.8v2.4M4.8 4.8l1.7 1.7M17.5 17.5l1.7 1.7M1.8 12h2.4M19.8 12h2.4M4.8 19.2l1.7-1.7M17.5 6.5l1.7-1.7"/></svg>
+      <svg class="tema-lluna" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M20.6 14.2A8.6 8.6 0 0 1 9.8 3.4a8.6 8.6 0 1 0 10.8 10.8z"/></svg>
+    </span>
+  </button>
   <button type="button" class="desa-config$CLASSE_CONFIG" id="desa-config" onclick="desaConfig()" title="Guarda la configuración actual para que se cargue al reiniciar el router">
     <span class="punt"></span><span class="txt">Guardar Config</span>
   </button>
@@ -74,6 +86,25 @@ EOM
 
 /bin/cat <<'EOM'
 <script>
+// Modo claro / oscuro: se guarda en el navegador y se aplica a la ventana y a
+// los tres marcos (barra, menú y página) sin recargar
+function aplicaTema(fosc){
+  var docs = [document];
+  try { docs.push(window.top.document); for (var i = 0; i < window.top.frames.length; i++) docs.push(window.top.frames[i].document); } catch (e) {}
+  docs.forEach(function(d){
+    try { if (fosc) d.documentElement.setAttribute('data-tema', 'fosc'); else d.documentElement.removeAttribute('data-tema'); } catch (e) {}
+  });
+  var b = document.getElementById('tema-switch');
+  b.setAttribute('aria-checked', fosc ? 'true' : 'false');
+  b.title = fosc ? 'Modo oscuro (clic: modo claro)' : 'Modo claro (clic: modo oscuro)';
+}
+function canviaTema(){
+  var fosc = document.documentElement.getAttribute('data-tema') !== 'fosc';
+  try { localStorage.setItem('jsbach-tema', fosc ? 'fosc' : 'clar'); } catch (e) {}
+  aplicaTema(fosc);
+}
+aplicaTema(document.documentElement.getAttribute('data-tema') === 'fosc');
+
 // Guardar Config: la configuración en uso pasa a ser la que se carga al encender el PC
 function pintaConfig(t){
   var b = document.getElementById('desa-config');

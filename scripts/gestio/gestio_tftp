@@ -1,0 +1,602 @@
+#!/bin/bash
+
+######################################################################
+###  Gestión interna: servidor TFTP (tftpd-hpa) en la VLAN Admin
+######################################################################
+#
+# Sirve para sacar y meter la configuración del router desde otro equipo,
+# como el "copy running-config tftp:" de un router Cisco:
+#   - descarga: la configuración en uso se deja en la carpeta del TFTP
+#     (archivo de descarga) para que un equipo de la VLAN Admin la baje
+#   - subida:   un equipo de la VLAN Admin sube un archivo de configuración
+#     (archivo de subida) y JSBach lo comprueba y lo carga (a mano desde la
+#     web, o solo si se activa la aplicación automática)
+#
+# Solo se puede usar desde la VLAN Admin (br0.1): el servidor se enlaza a una
+# IP de esa red y el cortafuegos (cadena JSBACH_TFTP) descarta las peticiones
+# que lleguen por otra interfaz o de equipos que no estén en la red permitida.
+# TFTP no tiene usuarios ni contraseñas: cualquiera de la red permitida puede
+# bajar la configuración, y si la subida está activada, subir una.
+#
+# La configuración está en tftp.conf (se lee sin ejecutarlo) y se guarda con
+# "Guardar Config". El servidor va con la LAN: arranca al iniciarla (si está
+# activado) y se para al detenerla.
+#
+# Órdenes (gestio tftp ...):
+#   mostrar                        clave|valor de la configuración
+#   guardar <clave=valor>...       cambia parámetros (se aplican al momento)
+#   activar | desactivar           enciende / apaga el servidor (se guarda en tftp.conf)
+#   aplicar                        vuelve a arrancar el servidor con la configuración
+#   aturar                         para el servidor sin cambiar la configuración (lan aturar)
+#   estat                          clave|valor del estado
+#   fitxers                        nom|bytes|fecha(epoch) de los archivos de la carpeta
+#   exportar [auto]                deja la configuración en uso en el archivo de descarga
+#                                  (auto: solo si el servidor y la publicación están activados)
+#   importar <comprovar|ara|guardada>   comprueba / carga el archivo subido
+#   importar auto                  carga el archivo recibido (aplicación automática)
+#   rebut                          lo lanza el servidor al acabar una subida (aplicación automática)
+#   esborrar                       borra el archivo subido
+#   registre                       últimas líneas del registro del servidor
+
+TFTP_CONF="$DIR_SCRIPTS/gestio/tftp.conf"
+TFTP_UNITAT="jsbach-tftp"
+TFTP_UNITAT_AUTO="jsbach-tftp-auto"
+TFTP_UNITAT_IMPORTACIO="jsbach-tftp-importacio"
+TFTP_DIMONI="/usr/sbin/in.tftpd"
+TFTP_USUARI="tftp"
+TFTP_CADENA="JSBACH_TFTP"
+TFTP_IFACE_ADMIN="br0.1"
+TFTP_DIR_RUN="/run/jsbach"
+TFTP_MAPA="$TFTP_DIR_RUN/tftp.map"
+TFTP_IP_AFEGIDA="$TFTP_DIR_RUN/tftp_ip"
+TFTP_DIR_DADES="/var/lib/jsbach/tftp"
+TFTP_REBUT="$TFTP_DIR_DADES/rebut.tgz"
+TFTP_HISTORIAL="$TFTP_DIR_DADES/importats"
+TFTP_DARRERA="$TFTP_DIR_DADES/darrera_importacio"
+# Opciones de TFTP (RFC 2347-2349) que se pueden rechazar
+TFTP_OPCIONS="blksize blksize2 tsize timeout utimeout rollover"
+# Dónde puede estar la carpeta del TFTP: dentro de /srv (la carpeta de los datos
+# que sirve el equipo) o en /tftpboot. Nunca /, /etc, /home...: si se permite la
+# subida, la carpeta pasa a ser del usuario tftp
+TFTP_CARPETES_OK="/srv/ /tftpboot /var/lib/tftpboot"
+
+# Claves (en el CLI, en minúsculas y sin TFTP_) y valores por defecto
+TFTP_CLAUS="ACTIU IP PORT CLIENTS CARPETA PUJADA PUBLICA FITXER_BAIXADA FITXER_PUJADA AUTOAPLICA UMASK BLOC REINTENT PORTS_DADES DETALL REBUTJA PERMISSIU"
+declare -A TFTP_DEFECTE=(
+	[ACTIU]=0 [IP]=auto [PORT]=69 [CLIENTS]=auto [CARPETA]=/srv/tftp/jsbach
+	[PUJADA]=0 [PUBLICA]=1 [FITXER_BAIXADA]=jsbach-config.tgz [FITXER_PUJADA]=jsbach-subida.tgz
+	[AUTOAPLICA]=0 [UMASK]=077 [BLOC]=0 [REINTENT]=1000 [PORTS_DADES]="" [DETALL]=1
+	[REBUTJA]="" [PERMISSIU]=0
+)
+
+######################################################################
+###  Validaciones (cada una devuelve 0 si el valor es válido)
+######################################################################
+
+fnc_tftp_valida() {
+	local clau="$1" v="$2" o a b
+	case "$clau" in
+	ACTIU | PUJADA | PUBLICA | AUTOAPLICA | PERMISSIU) [[ "$v" =~ ^[01]$ ]] ;;
+	IP) [ "$v" = auto ] || fnc_valida_ip "$v" ;;
+	CLIENTS) [ "$v" = auto ] || fnc_valida_ip_cidr "$v" ;;
+	PORT)
+		# 67/68 son del DHCP (servidor de la LAN y cliente de la WAN)
+		[[ "$v" =~ ^[1-9][0-9]{0,4}$ ]] && [ "$v" -le 65535 ] && [ "$v" != 67 ] && [ "$v" != 68 ] ;;
+	CARPETA)
+		[[ "$v" =~ ^/[A-Za-z0-9._/-]{1,200}$ ]] || return 1
+		[[ "$v" == *..* || "$v" == *//* || "$v" == */ ]] && return 1
+		for o in $TFTP_CARPETES_OK; do
+			if [[ "$o" == */ ]]; then
+				# Una subcarpeta (/srv/tftp), no /srv misma
+				[[ "$v" == "$o"?* ]] && return 0
+			else
+				[[ "$v" == "$o" || "$v" == "$o"/* ]] && return 0
+			fi
+		done
+		return 1 ;;
+	FITXER_BAIXADA | FITXER_PUJADA) [[ "$v" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]] ;;
+	UMASK) [[ "$v" =~ ^[0-7]{3}$ ]] ;;
+	BLOC) [ "$v" = 0 ] || { [[ "$v" =~ ^[1-9][0-9]{2,4}$ ]] && [ "$v" -ge 512 ] && [ "$v" -le 65464 ]; } ;;
+	REINTENT) [[ "$v" =~ ^[1-9][0-9]{2,4}$ ]] && [ "$v" -ge 100 ] && [ "$v" -le 60000 ] ;;
+	PORTS_DADES)
+		[ -z "$v" ] && return 0
+		[[ "$v" =~ ^([1-9][0-9]{3,4}):([1-9][0-9]{3,4})$ ]] || return 1
+		a=${BASH_REMATCH[1]}; b=${BASH_REMATCH[2]}
+		[ "$a" -ge 1024 ] && [ "$b" -le 65535 ] && [ "$a" -le "$b" ] ;;
+	DETALL) [[ "$v" =~ ^[0-4]$ ]] ;;
+	REBUTJA)
+		[ -z "$v" ] && return 0
+		[[ "$v" =~ ^[a-z0-9]+(,[a-z0-9]+)*$ ]] || return 1
+		for o in ${v//,/ }; do
+			[[ " $TFTP_OPCIONS " == *" $o "* ]] || return 1
+		done ;;
+	*) return 1 ;;
+	esac
+}
+
+# Texto del error de cada clave
+fnc_tftp_text_error() {
+	case "$1" in
+	ACTIU | PUJADA | PUBLICA | AUTOAPLICA | PERMISSIU) echo "debe ser 0 o 1" ;;
+	IP) echo "IP no válida (auto o una IPv4, p. ej. 10.0.1.1)" ;;
+	CLIENTS) echo "red no válida (auto o una red CIDR, p. ej. 10.0.1.0/24)" ;;
+	PORT) echo "puerto no válido (1-65535; el 67 y el 68 son del DHCP)" ;;
+	CARPETA) echo "carpeta no válida: ruta absoluta (letras, cifras, . _ - /) dentro de ${TFTP_CARPETES_OK// /, }" ;;
+	FITXER_BAIXADA | FITXER_PUJADA) echo "nombre de archivo no válido (letras, cifras, . _ -; sin carpetas)" ;;
+	UMASK) echo "umask no válida (tres cifras octales, p. ej. 022)" ;;
+	BLOC) echo "tamaño de bloque no válido (0 = sin límite, o 512-65464)" ;;
+	REINTENT) echo "tiempo de reintento no válido (100-60000 ms)" ;;
+	PORTS_DADES) echo "rango de puertos no válido (vacío, o inicio:fin entre 1024 y 65535)" ;;
+	DETALL) echo "nivel de detalle no válido (0-4)" ;;
+	REBUTJA) echo "opciones no válidas (separadas por comas: ${TFTP_OPCIONS// /, })" ;;
+	*) echo "clave desconocida" ;;
+	esac
+}
+
+######################################################################
+###  Configuración (tftp.conf)
+######################################################################
+
+# Lee tftp.conf sin ejecutarlo: TFTP[clave]. Los valores no válidos se
+# cambian por el de por defecto. $1: otro archivo (para comprobar un paquete)
+fnc_tftp_llegir_conf() {
+	local fitxer="${1:-$TFTP_CONF}" clau linia v
+	declare -gA TFTP=()
+	for clau in $TFTP_CLAUS; do TFTP[$clau]="${TFTP_DEFECTE[$clau]}"; done
+	[ -f "$fitxer" ] || return 0
+	while IFS= read -r linia; do
+		[[ "$linia" =~ ^TFTP_([A-Z_]+)=(.*)$ ]] || continue
+		clau=${BASH_REMATCH[1]}; v=${BASH_REMATCH[2]%"${BASH_REMATCH[2]##*[![:space:]]}"}
+		[[ " $TFTP_CLAUS " == *" $clau "* ]] || continue
+		fnc_tftp_valida "$clau" "$v" && TFTP[$clau]="$v"
+	done < "$fitxer"
+	return 0
+}
+
+# Comprueba un tftp.conf de fuera (paquete importado): todas las líneas deben ser
+# comentarios o claves conocidas con valores válidos
+fnc_tftp_conf_valida() {
+	local linia clau v
+	while IFS= read -r linia || [ -n "$linia" ]; do
+		[[ "$linia" =~ ^[[:space:]]*(#.*)?$ ]] && continue
+		[[ "$linia" =~ ^TFTP_([A-Z_]+)=([A-Za-z0-9.,:/_-]*)$ ]] || { echo "línea no válida: ${linia:0:60}"; return 1; }
+		clau=${BASH_REMATCH[1]}; v=${BASH_REMATCH[2]}
+		[[ " $TFTP_CLAUS " == *" $clau "* ]] || { echo "clave desconocida: TFTP_$clau"; return 1; }
+		fnc_tftp_valida "$clau" "$v" || { echo "TFTP_$clau: $(fnc_tftp_text_error "$clau")"; return 1; }
+	done < "$1"
+}
+
+fnc_tftp_escriure_conf() {
+	local clau tmp
+	tmp=$(mktemp "$TFTP_CONF.XXXXXX")
+	{
+		echo "# Gestión interna → TFTP (se guarda desde la web; se lee sin ejecutarlo)"
+		echo "# ACTIU: servidor encendido · IP/CLIENTS: auto = IP del router / red de la VLAN Admin"
+		echo "# PUJADA: permitir subir el archivo de configuración · PUBLICA: dejar la configuración para descargar"
+		echo "# AUTOAPLICA: cargar al momento el archivo subido · BLOC: 0 = sin límite · REINTENT en ms"
+		for clau in $TFTP_CLAUS; do
+			echo "TFTP_$clau=${TFTP[$clau]}"
+		done
+	} > "$tmp"
+	chmod 644 "$tmp"
+	mv "$tmp" "$TFTP_CONF"
+}
+
+fnc_tftp_mostrar() {
+	local clau
+	fnc_tftp_llegir_conf
+	for clau in $TFTP_CLAUS; do
+		echo "${clau,,}|${TFTP[$clau]}"
+	done
+}
+
+######################################################################
+###  Red de la VLAN Admin
+######################################################################
+
+# Escribe "xarxa_cidr gateway_cidr" de la interfaz Admin (br0.1)
+fnc_tftp_admin() {
+	sqlite3 "$DIR_BD/$BD" "SELECT ip_xarxa, ip_gateway FROM lan WHERE if_lan = '$TFTP_IFACE_ADMIN';" | tr '|' ' '
+}
+
+# Calcula la IP y los clientes efectivos: TFTP_IP_EF, TFTP_CLIENTS_EF, TFTP_PREFIX.
+# Escribe el error y devuelve 1 si no caben en la red Admin
+fnc_tftp_resol() {
+	local xarxa gw x_n mascara n prefix c_n c_pref
+	read -r xarxa gw <<< "$(fnc_tftp_admin)"
+	if [ -z "$xarxa" ]; then
+		echo "Error: no existe la interfaz Admin ($TFTP_IFACE_ADMIN)"
+		return 1
+	fi
+	prefix=${xarxa#*/}
+	TFTP_PREFIX=$prefix
+	mascara=$(((0xFFFFFFFF << (32 - prefix)) & 0xFFFFFFFF))
+	x_n=$(fnc_ip2n "${xarxa%/*}")
+
+	if [ "${TFTP[IP]}" = auto ]; then
+		TFTP_IP_EF=${gw%/*}
+	else
+		TFTP_IP_EF=${TFTP[IP]}
+		n=$(fnc_ip2n "$TFTP_IP_EF")
+		if [ $((n & mascara)) -ne "$x_n" ] || [ "$n" -eq "$x_n" ] || [ "$n" -eq $((x_n | (~mascara & 0xFFFFFFFF))) ]; then
+			echo "Error: la IP $TFTP_IP_EF no es de la VLAN Admin ($xarxa): el TFTP solo se puede usar desde la VLAN de administración"
+			return 1
+		fi
+	fi
+
+	if [ "${TFTP[CLIENTS]}" = auto ]; then
+		TFTP_CLIENTS_EF=$xarxa
+	else
+		c_pref=${TFTP[CLIENTS]#*/}
+		c_n=$(fnc_ip2n "${TFTP[CLIENTS]%/*}")
+		# La red permitida debe estar dentro de la red Admin
+		if [ "$c_pref" -lt "$prefix" ] || [ $((c_n & mascara)) -ne "$x_n" ]; then
+			echo "Error: la red permitida ${TFTP[CLIENTS]} debe estar dentro de la VLAN Admin ($xarxa)"
+			return 1
+		fi
+		TFTP_CLIENTS_EF=$(fnc_xarxa_de "${TFTP[CLIENTS]}")
+	fi
+}
+
+######################################################################
+###  Guardar parámetros
+######################################################################
+
+# gestio tftp guardar clave=valor [clave=valor...]
+fnc_tftp_guardar() {
+	local parell clau v
+	if [ $# -eq 0 ]; then
+		echo "Error: falta clave=valor (claves: ${TFTP_CLAUS,,})"
+		return 1
+	fi
+	fnc_tftp_llegir_conf
+	for parell in "$@"; do
+		[[ "$parell" == *=* ]] || { echo "Error: '$parell' no es clave=valor"; return 1; }
+		clau=${parell%%=*}; clau=${clau^^}; v=${parell#*=}
+		[[ " $TFTP_CLAUS " == *" $clau "* ]] || { echo "Error: clave desconocida: ${clau,,}"; return 1; }
+		fnc_tftp_valida "$clau" "$v" || { echo "Error: ${clau,,}: $(fnc_tftp_text_error "$clau")"; return 1; }
+		TFTP[$clau]="$v"
+	done
+	if [ "${TFTP[FITXER_BAIXADA]}" = "${TFTP[FITXER_PUJADA]}" ]; then
+		echo "Error: el archivo de descarga y el de subida deben tener nombres distintos"
+		return 1
+	fi
+	# La IP y la red permitida deben ser de la VLAN Admin
+	fnc_tftp_resol >/dev/null || { fnc_tftp_resol; return 1; }
+
+	fnc_tftp_escriure_conf
+	echo "OK Configuración del TFTP guardada"
+	fnc_tftp_aplicar
+}
+
+fnc_tftp_activar() {
+	fnc_tftp_llegir_conf
+	fnc_tftp_resol >/dev/null || { fnc_tftp_resol; return 1; }
+	TFTP[ACTIU]=$1
+	fnc_tftp_escriure_conf
+	[ "$1" = 1 ] && echo "OK Servidor TFTP activado" || echo "OK Servidor TFTP desactivado"
+	fnc_tftp_aplicar
+}
+
+######################################################################
+###  Servidor
+######################################################################
+
+fnc_tftp_actiu() {
+	systemctl is-active --quiet "$TFTP_UNITAT"
+}
+
+# Quita las reglas del cortafuegos
+fnc_tftp_tallafocs_treu() {
+	local regla
+	command iptables -S INPUT 2>/dev/null | grep -- "-j $TFTP_CADENA" | while read -r -a regla; do
+		regla[0]="-D"
+		iptables "${regla[@]}"
+	done
+	if command iptables -S "$TFTP_CADENA" &>/dev/null; then
+		iptables -F "$TFTP_CADENA"
+		iptables -X "$TFTP_CADENA"
+	fi
+}
+
+# Solo la VLAN Admin: lo que llegue al puerto del TFTP por otra interfaz
+# (otras VLANs enrutadas, la WAN) o de fuera de la red permitida se descarta
+fnc_tftp_tallafocs_posa() {
+	fnc_tftp_tallafocs_treu
+	iptables -N "$TFTP_CADENA"
+	iptables -A "$TFTP_CADENA" -i "$TFTP_IFACE_ADMIN" -s "$TFTP_CLIENTS_EF" -d "$TFTP_IP_EF" -j ACCEPT
+	iptables -A "$TFTP_CADENA" -j DROP
+	iptables -I INPUT 1 -p udp --dport "${TFTP[PORT]}" -m comment --comment jsbach-tftp -j "$TFTP_CADENA"
+}
+
+# Para el servidor (y la aplicación automática) sin tocar la configuración
+fnc_tftp_aturar() {
+	local ip
+	systemctl stop "$TFTP_UNITAT_AUTO.path" 2>/dev/null
+	systemctl reset-failed "$TFTP_UNITAT_AUTO.path" "$TFTP_UNITAT_AUTO.service" 2>/dev/null
+	if fnc_tftp_actiu; then
+		systemctl stop "$TFTP_UNITAT"
+		echo "Servidor TFTP detenido"
+	fi
+	systemctl reset-failed "$TFTP_UNITAT" 2>/dev/null
+	fnc_tftp_tallafocs_treu
+	# IP propia del TFTP (si no era la del router)
+	if [ -f "$TFTP_IP_AFEGIDA" ]; then
+		ip=$(cat "$TFTP_IP_AFEGIDA")   # IP/prefijo
+		command ip -4 addr show dev "$TFTP_IFACE_ADMIN" 2>/dev/null | grep -q " ${ip%/*}/" && ip addr del "$ip" dev "$TFTP_IFACE_ADMIN"
+		rm -f "$TFTP_IP_AFEGIDA"
+	fi
+	return 0
+}
+
+# Archivo de reglas de nombres (--map-file): solo se puede subir el archivo de
+# subida (con o sin / delante); cualquier otra escritura se rechaza
+fnc_tftp_mapa() {
+	local nom="${TFTP[FITXER_PUJADA]//./\\.}"
+	{
+		echo "# Generado por JSBach (gestio tftp): no lo edites a mano"
+		echo "rPe ^/?($nom)\$ \\1"
+		echo "Pa .*"
+	} > "$TFTP_MAPA"
+}
+
+# Prepara la carpeta: si se puede subir, el usuario tftp debe poder crear archivos
+fnc_tftp_carpeta() {
+	local c="${TFTP[CARPETA]}"
+	mkdir -p "$c" || return 1
+	if [ "${TFTP[PUJADA]}" = 1 ]; then
+		chown "$TFTP_USUARI:" "$c"
+	else
+		chown root:root "$c"
+	fi
+	chmod 755 "$c"
+}
+
+# Arranca (o para) el servidor según la configuración
+fnc_tftp_aplicar() {
+	local args i o vius
+	fnc_tftp_llegir_conf
+	fnc_tftp_aturar >/dev/null
+
+	if [ "${TFTP[ACTIU]}" != 1 ]; then
+		echo "Servidor TFTP desactivado"
+		return 0
+	fi
+	# Va con la LAN: necesita la interfaz Admin
+	if ! command ip link show "$TFTP_IFACE_ADMIN" &>/dev/null; then
+		echo "Servidor TFTP: arrancará al iniciar la LAN (falta $TFTP_IFACE_ADMIN)"
+		return 0
+	fi
+	if [ ! -x "$TFTP_DIMONI" ] || ! id "$TFTP_USUARI" &>/dev/null; then
+		echo "Error: falta el servidor TFTP (paquete tftpd-hpa): sudo apt install tftpd-hpa"
+		return 1
+	fi
+	fnc_tftp_resol || return 1
+
+	# Puerto ocupado por otro programa (el servidor propio ya está parado; otro
+	# in.tftpd sería p. ej. el servicio tftpd-hpa del sistema)
+	vius=$(command ss -Hulpn "sport = :${TFTP[PORT]}" 2>/dev/null)
+	if [ -n "$vius" ]; then
+		echo "Error: el puerto UDP ${TFTP[PORT]} ya lo usa otro programa: $(grep -o 'users:(("[^"]*"' <<< "$vius" | head -n 1 | cut -d'"' -f2)"
+		return 1
+	fi
+
+	mkdir -p "$TFTP_DIR_RUN" "$TFTP_DIR_DADES"
+	# IP propia del TFTP dentro de la VLAN Admin
+	if ! command ip -4 addr show dev "$TFTP_IFACE_ADMIN" | grep -q " $TFTP_IP_EF/"; then
+		ip addr add "$TFTP_IP_EF/$TFTP_PREFIX" dev "$TFTP_IFACE_ADMIN" || return 1
+		echo "$TFTP_IP_EF/$TFTP_PREFIX" > "$TFTP_IP_AFEGIDA"
+	fi
+	fnc_tftp_carpeta || { echo "Error: no se ha podido crear la carpeta ${TFTP[CARPETA]}"; return 1; }
+	fnc_tftp_mapa
+	fnc_tftp_tallafocs_posa
+
+	# in.tftpd: -L primer plano, -l escucha él mismo, -a IP:puerto, -s chroot en la
+	# carpeta, -u usuario sin privilegios, -U umask de los archivos subidos,
+	# -c crear archivos (subida), -m reglas de nombres, -T reintento (µs)
+	args=(-L -l -4 -a "$TFTP_IP_EF:${TFTP[PORT]}" -s -u "$TFTP_USUARI" -U "${TFTP[UMASK]}"
+		-m "$TFTP_MAPA" -T "$((TFTP[REINTENT] * 1000))")
+	# Subida: -c crea el archivo. tftpd-hpa exige además que un archivo subido se
+	# pueda escribir por todos (o -p): con -p basta con los permisos del sistema
+	# (usuario tftp) y las reglas de nombres; la umask decide quién puede leerlo
+	if [ "${TFTP[PUJADA]}" = 1 ]; then
+		args+=(-c -p)
+	elif [ "${TFTP[PERMISSIU]}" = 1 ]; then
+		args+=(-p)
+	fi
+	[ "${TFTP[BLOC]}" != 0 ] && args+=(-B "${TFTP[BLOC]}")
+	[ -n "${TFTP[PORTS_DADES]}" ] && args+=(-R "${TFTP[PORTS_DADES]}")
+	for ((i = 0; i < TFTP[DETALL]; i++)); do args+=(-v); done
+	for o in ${TFTP[REBUTJA]//,/ }; do args+=(-r "$o"); done
+
+	systemd-run --quiet --collect --unit="$TFTP_UNITAT" \
+		--description="JSBach: servidor TFTP de la VLAN Admin" \
+		"$TFTP_DIMONI" "${args[@]}" "${TFTP[CARPETA]}"
+	sleep 0.5
+	if ! fnc_tftp_actiu; then
+		echo "Error: el servidor TFTP no ha arrancado: $(journalctl -u "$TFTP_UNITAT" -n 3 -o cat --no-pager 2>/dev/null | tr '\n' ' ')"
+		fnc_tftp_aturar >/dev/null
+		return 1
+	fi
+
+	# Aplicación automática: al acabar una subida, systemd lanza "gestio tftp rebut"
+	if [ "${TFTP[PUJADA]}" = 1 ] && [ "${TFTP[AUTOAPLICA]}" = 1 ]; then
+		systemd-run --quiet --unit="$TFTP_UNITAT_AUTO" \
+			--description="JSBach: aplica la configuración subida por TFTP" \
+			--path-property=PathChanged="${TFTP[CARPETA]}/${TFTP[FITXER_PUJADA]}" \
+			/bin/bash "$DIR_SCRIPTS/gestio/gestio" tftp rebut
+	fi
+
+	[ "${TFTP[PUBLICA]}" = 1 ] && fnc_tftp_exportar >/dev/null
+	echo "Servidor TFTP activo en $TFTP_IP_EF:${TFTP[PORT]} (VLAN Admin, clientes $TFTP_CLIENTS_EF)"
+}
+
+######################################################################
+###  Estado
+######################################################################
+
+fnc_tftp_estat() {
+	local f
+	fnc_tftp_llegir_conf
+	fnc_tftp_actiu && echo "actiu|1" || echo "actiu|0"
+	echo "configurat|${TFTP[ACTIU]}"
+	if fnc_tftp_resol &>/dev/null; then
+		echo "ip|$TFTP_IP_EF"
+		echo "clients|$TFTP_CLIENTS_EF"
+	else
+		echo "ip|"
+		echo "clients|"
+	fi
+	echo "port|${TFTP[PORT]}"
+	echo "carpeta|${TFTP[CARPETA]}"
+	[ -x "$TFTP_DIMONI" ] && id "$TFTP_USUARI" &>/dev/null && echo "instalat|1" || echo "instalat|0"
+	command ip link show "$TFTP_IFACE_ADMIN" &>/dev/null && echo "admin|1" || echo "admin|0"
+	systemctl is-active --quiet "$TFTP_UNITAT_AUTO.path" && echo "auto|1" || echo "auto|0"
+	f="${TFTP[CARPETA]}/${TFTP[FITXER_BAIXADA]}"
+	[ -f "$f" ] && echo "baixada|$(stat -c '%s|%Y' "$f")" || echo "baixada|"
+	f="${TFTP[CARPETA]}/${TFTP[FITXER_PUJADA]}"
+	[ -f "$f" ] && echo "pujada|$(stat -c '%s|%Y' "$f")" || echo "pujada|"
+	[ -f "$TFTP_DARRERA" ] && echo "darrera|$(cat "$TFTP_DARRERA")" || echo "darrera|"
+}
+
+# nom|bytes|fecha de los archivos de la carpeta (sin subcarpetas)
+fnc_tftp_fitxers() {
+	fnc_tftp_llegir_conf
+	[ -d "${TFTP[CARPETA]}" ] || return 0
+	find "${TFTP[CARPETA]}" -maxdepth 1 -type f -printf '%f|%s|%T@\n' 2>/dev/null | sed 's/\.[0-9]*$//' | sort | head -n 50
+}
+
+fnc_tftp_registre() {
+	journalctl -u "$TFTP_UNITAT" -u "$TFTP_UNITAT_AUTO" -u "$TFTP_UNITAT_IMPORTACIO" -n "${1:-30}" -o short-iso --no-pager 2>/dev/null |
+		grep -v '^-- ' | sed 's/^\([0-9T:-]*\)[^ ]* [^ ]* /\1 /'
+}
+
+######################################################################
+###  Descarga: la configuración en uso
+######################################################################
+
+# exportar [auto]: auto = solo si el servidor y la publicación están activados
+fnc_tftp_exportar() {
+	local f
+	fnc_tftp_llegir_conf
+	if [ "$1" = auto ] && { [ "${TFTP[ACTIU]}" != 1 ] || [ "${TFTP[PUBLICA]}" != 1 ] || ! fnc_tftp_actiu; }; then
+		return 0
+	fi
+	mkdir -p "${TFTP[CARPETA]}" || return 1
+	f="${TFTP[CARPETA]}/${TFTP[FITXER_BAIXADA]}"
+	"$DIR_SCRIPTS/config/config" exportar "$f" || return 1
+	chown root:root "$f"; chmod 644 "$f"
+	echo "OK Configuración en uso publicada en $f"
+}
+
+######################################################################
+###  Subida: comprobar y cargar el archivo subido
+######################################################################
+
+# Apunta el resultado de la última importación: fecha(epoch)|modo|ok/error|mensaje
+fnc_tftp_apunta() {
+	mkdir -p "$TFTP_DIR_DADES"
+	echo "$(date +%s)|$1|$2|$(tr '\n|' '  ' <<< "$3" | cut -c1-300)" > "$TFTP_DARRERA"
+}
+
+# Guarda el archivo importado en el historial (los 10 últimos)
+fnc_tftp_arxiva() {
+	mkdir -p "$TFTP_HISTORIAL"
+	mv -f "$1" "$TFTP_HISTORIAL/$(date +%Y%m%d-%H%M%S)-$2.tgz"
+	ls -1t "$TFTP_HISTORIAL"/*.tgz 2>/dev/null | tail -n +11 | xargs -r rm -f
+}
+
+# importar comprovar|ara|guardada: el archivo de subida de la carpeta
+# importar auto: el archivo recibido (aplicación automática)
+fnc_tftp_importar() {
+	local mode="$1" origen tmp resposta
+	fnc_tftp_llegir_conf
+	case "$mode" in
+	comprovar | ara | guardada) origen="${TFTP[CARPETA]}/${TFTP[FITXER_PUJADA]}" ;;
+	auto) origen="$TFTP_REBUT" ;;
+	*) echo "Error: falta [ comprovar | ara | guardada ]"; return 1 ;;
+	esac
+	if [ ! -f "$origen" ]; then
+		echo "Error: no se ha recibido ningún archivo (${TFTP[FITXER_PUJADA]})"
+		return 1
+	fi
+
+	# Se trabaja con una copia: el original lo puede cambiar el TFTP mientras tanto
+	tmp=$(mktemp "$TFTP_DIR_RUN/tftp-import.XXXXXX")
+	cp "$origen" "$tmp"
+
+	case "$mode" in
+	comprovar)
+		resposta=$("$DIR_SCRIPTS/config/config" importar comprovar "$tmp")
+		rm -f "$tmp"
+		echo "$resposta"
+		[[ "$resposta" == OK* ]]
+		return
+		;;
+	auto) resposta=$("$DIR_SCRIPTS/config/config" importar ara "$tmp") ;;
+	*) resposta=$("$DIR_SCRIPTS/config/config" importar "$mode" "$tmp") ;;
+	esac
+
+	if grep -q '^OK' <<< "$resposta"; then
+		fnc_tftp_apunta "$mode" ok "$(grep '^OK' <<< "$resposta" | tail -n 1)"
+		fnc_tftp_arxiva "$tmp" "$mode"
+		rm -f "$origen"
+	else
+		fnc_tftp_apunta "$mode" error "$resposta"
+		rm -f "$tmp"
+		# Un archivo recibido que no vale no se vuelve a intentar
+		[ "$mode" = auto ] && rm -f "$origen"
+	fi
+	echo "$resposta"
+	grep -q '^OK' <<< "$resposta"
+}
+
+# Al acabar una subida (aplicación automática). Lo lanza systemd fuera del
+# servicio jsbach_srv: se aparta el archivo y la carga se hace en otra unidad,
+# a través de jsbach_srv (queda en el DEBUG-LOG). La carga reinicia la LAN, y
+# con ella el propio TFTP: por eso no se hace desde esta unidad
+fnc_tftp_rebut() {
+	local f
+	fnc_tftp_llegir_conf
+	f="${TFTP[CARPETA]}/${TFTP[FITXER_PUJADA]}"
+	[ -s "$f" ] || return 0
+	mkdir -p "$TFTP_DIR_DADES"
+	mv -f "$f" "$TFTP_REBUT" || return 1
+	chown root:root "$TFTP_REBUT"; chmod 600 "$TFTP_REBUT"
+	systemctl reset-failed "$TFTP_UNITAT_IMPORTACIO" 2>/dev/null
+	systemd-run --quiet --no-block --collect --unit="$TFTP_UNITAT_IMPORTACIO" \
+		--description="JSBach: carga la configuración subida por TFTP" \
+		/bin/sh -c 'sleep 1; echo "gestio tftp importar auto" | nc 127.0.0.1 1234 >/dev/null'
+}
+
+fnc_tftp_esborrar() {
+	fnc_tftp_llegir_conf
+	if rm -f "${TFTP[CARPETA]}/${TFTP[FITXER_PUJADA]}"; then
+		echo "OK Archivo subido borrado"
+	fi
+}
+
+######################################################################
+###  Órdenes
+######################################################################
+
+fnc_gestio_tftp() {
+	local ordre="$1"
+	shift
+	case "$ordre" in
+	mostrar) fnc_tftp_mostrar ;;
+	guardar) fnc_tftp_guardar "$@" ;;
+	activar) fnc_tftp_activar 1 ;;
+	desactivar) fnc_tftp_activar 0 ;;
+	aplicar) fnc_tftp_aplicar ;;
+	aturar) fnc_tftp_aturar ;;
+	estat) fnc_tftp_estat ;;
+	fitxers) fnc_tftp_fitxers ;;
+	exportar) fnc_tftp_exportar "$@" ;;
+	importar) fnc_tftp_importar "$@" ;;
+	rebut) fnc_tftp_rebut ;;
+	esborrar) fnc_tftp_esborrar ;;
+	registre) fnc_tftp_registre "$@" ;;
+	*) echo "Error: opción desconocida, falta [ mostrar | guardar | activar | desactivar | aplicar | aturar | estat | fitxers | exportar | importar | esborrar | registre ]" ;;
+	esac
+}

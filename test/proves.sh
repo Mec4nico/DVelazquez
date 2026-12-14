@@ -655,6 +655,147 @@ rm -rf "$CONFIG_GUARDADA"
 rm -rf "$COPIA_CONFIG"
 
 ######################################################################
+seccio "8d. Gestión interna → TFTP y modo oscuro"
+######################################################################
+barra=$(web main/index-admin.cgi)
+comprova "barra superior: pestaña GESTIÓN entre LAN y DEBUG-LOG" bash -c "tr -d '\n' <<< \"\$1\" | grep -qE \">LAN</button>.*>GESTIÓN</button>.*>DEBUG-LOG</button>\"" _ "$barra"
+comprova "barra superior: GESTIÓN abre el menú y la página del TFTP" bash -c "grep -q 'gestio/gestio-menu.cgi' <<< \"\$1\" && grep -q 'gestio/gestio_tftp.cgi' <<< \"\$1\"" _ "$barra"
+comprova "barra superior: interruptor sol / luna a la izquierda de Guardar Config" bash -c "grep -q 'tema-sol' <<< \"\$1\" && grep -q 'tema-lluna' <<< \"\$1\" && [ \$(grep -n 'id=\"tema-switch\"' <<< \"\$1\" | cut -d: -f1) -lt \$(grep -n 'id=\"desa-config\"' <<< \"\$1\" | cut -d: -f1) ]" _ "$barra"
+comprova "modo oscuro: paleta en todas las páginas" grep -q 'html\[data-tema="fosc"\]' <<< "$(web lan/lan_bridge.cgi)"
+comprova "modo oscuro: se aplica antes de pintar (localStorage)" grep -q "localStorage.getItem('jsbach-tema')" <<< "$(web main/estat.cgi)"
+comprova "modo oscuro: también en el login" grep -q "jsbach-tema" <<< "$(curl -s "$WEB/login/login.cgi")"
+comprova "menú Gestión: TFTP" grep -q 'gestio_tftp.cgi' <<< "$(web gestio/gestio-menu.cgi)"
+pg=$(web gestio/gestio_tftp.cgi)
+comprova "página TFTP: estado, acceso, archivos, configuración y registro" bash -c "for i in acces fitxers configuracio registre; do grep -q \"id=\\\"\$i\\\"\" <<< \"\$1\" || exit 1; done; grep -q 'Gestión interna · TFTP' <<< \"\$1\"" _ "$pg"
+comprova "página TFTP: solo VLAN Admin (br0.1)" grep -q "br0.1" <<< "$pg"
+
+# Parámetros (no se guarda nada si no son válidos)
+TFTP_CONF="$JSBACH/scripts/gestio/tftp.conf"
+cp -a "$TFTP_CONF" /tmp/proves-tftp.conf
+comprova "TFTP: puerto 67 (DHCP) rechazado" grep -q "^Error: port" <<< "$(cli gestio tftp guardar port=67)"
+comprova "TFTP: carpeta /etc rechazada" grep -q "^Error: carpeta" <<< "$(cli gestio tftp guardar carpeta=/etc)"
+comprova "TFTP: carpeta con .. rechazada" grep -q "^Error: carpeta" <<< "$(cli gestio tftp guardar carpeta=/srv/../etc)"
+comprova "TFTP: IP de otra VLAN rechazada" grep -q "no es de la VLAN Admin" <<< "$(cli gestio tftp guardar ip=10.0.2.5)"
+comprova "TFTP: clientes fuera de la VLAN Admin rechazados" grep -q "dentro de la VLAN Admin" <<< "$(cli gestio tftp guardar clients=10.0.0.0/16)"
+comprova "TFTP: nombre de archivo con carpeta rechazado" grep -q "^Error: fitxer_pujada" <<< "$(cli gestio tftp guardar fitxer_pujada=../x)"
+comprova "TFTP: opción desconocida rechazada" grep -q "^Error: rebutja" <<< "$(cli gestio tftp guardar rebutja=foo)"
+comprova "TFTP: los errores no cambian tftp.conf" cmp -s "$TFTP_CONF" /tmp/proves-tftp.conf
+r=$(web_post gestio/gestio_tftp.cgi "accio=desar&ip_mode=auto&clients_mode=auto&port=67&carpeta=/srv/tftp/jsbach&pujada=0&publica=1&fitxer_baixada=a.tgz&fitxer_pujada=b.tgz&autoaplica=0&umask=022&bloc=0&reintent=1000&ports_dades=&detall=1&permissiu=0")
+comprova "web: error al guardar → vuelve a la página con el error (303)" grep -qE "^303 .*gestio_tftp.cgi\?m=.*&e=%.*#configuracio" <<< "$r"
+r=$(curl -s -o /dev/null -w '%{http_code}' -b "$(sessio "$AUTH")" --data accio=activar "$WEB/gestio/gestio_tftp.cgi")
+comprova "web: activar sin origen rechazado (CSRF)" bash -c "test '$r' = 200 && grep -qx 'actiu|0' <<< \"\$(echo 'gestio tftp mostrar' | nc 127.0.0.1 1234)\""
+
+# Exportar e importar: un paquete subido por TFTP no es de fiar
+P=$(mktemp -d)
+comprova "config exportar: paquete .tgz" grep -q "^OK" <<< "$(cli config exportar $P/ok.tgz)"
+comprova "el paquete tiene la base de datos y los .conf (sin la huella)" test "$(tar -tzf $P/ok.tgz | sort | tr '\n' ' ')" = "bridge.conf data jsbach.db moduls tftp.conf versio wan.conf "
+comprova "config importar comprovar: paquete válido" grep -q "^OK Paquete válido" <<< "$(cli config importar comprovar $P/ok.tgz)"
+# Paquete para modificar: $1 (por defecto el exportado al principio)
+mal() { rm -rf $P/x; mkdir $P/x; tar -xzf "${1:-$P/ok.tgz}" -C $P/x; }
+empaqueta() { tar -czf $P/mal.tgz -C $P/x . 2>/dev/null; cli config importar comprovar $P/mal.tgz; }
+mal; sed -i 's/^WAN_INT=.*/WAN_INT=wan0;touch \/tmp\/proves-pwn/' $P/x/wan.conf
+comprova "importar: wan.conf con órdenes rechazado" grep -q "^Error: wan.conf" <<< "$(empaqueta)"
+mal; rm $P/x/data; ln -s /etc/shadow $P/x/data
+comprova "importar: enlace simbólico rechazado" grep -q "^Error: el paquete contiene" <<< "$(empaqueta)"
+mal; echo id > $P/x/evil.sh
+comprova "importar: archivo extra rechazado" grep -q "^Error: el paquete contiene" <<< "$(empaqueta)"
+mal; sqlite3 $P/x/jsbach.db "CREATE TRIGGER t AFTER INSERT ON vlan BEGIN SELECT 1; END;"
+comprova "importar: base de datos con disparador rechazada" grep -q "^Error: la base de datos del paquete tiene objetos" <<< "$(empaqueta)"
+mal; sqlite3 $P/x/jsbach.db "UPDATE vlan SET nom='a;b' WHERE vid=2;"
+comprova "importar: valor con ; en la base de datos rechazado" grep -q "^Error: base de datos no válida" <<< "$(empaqueta)"
+mal; sed -i 's#^TFTP_CARPETA=.*#TFTP_CARPETA=/etc#' $P/x/tftp.conf
+comprova "importar: tftp.conf con carpeta /etc rechazado" grep -q "^Error: tftp.conf" <<< "$(empaqueta)"
+echo hola > $P/mal.tgz
+comprova "importar: archivo que no es .tgz rechazado" grep -q "^Error: no es un paquete" <<< "$(cli config importar comprovar $P/mal.tgz)"
+comprova "importar: no se ha ejecutado nada" test ! -e /tmp/proves-pwn
+
+if [ -x /usr/sbin/in.tftpd ] && id tftp >/dev/null 2>&1; then
+	espera_wan() { local i; for i in $(seq 1 15); do [ "$(cli wan estat | head -1)" = ACTIVAT ] && return 0; sleep 2; done; return 1; }
+	CARPETA=/srv/tftp/jsbach-proves
+	rm -rf "$CARPETA"
+	# pc5 está en la VLAN 2 (DMZ): llega al router por br0.2
+	pc pc5 ip -4 addr flush dev eth0; pc pc5 ip addr add 10.0.2.60/24 dev eth0; pc pc5 ip route replace default via 10.0.2.1
+	tftp_get() { pc "$1" curl -s --max-time 6 -o "$3" "tftp://$2"; }
+	tftp_put() { pc "$1" curl -s --max-time 6 -T "$2" "tftp://$3"; }
+
+	r=$(web_post gestio/gestio_tftp.cgi "accio=desar&ip_mode=auto&clients_mode=auto&port=69&carpeta=$CARPETA&pujada=1&publica=1&fitxer_baixada=jsbach-config.tgz&fitxer_pujada=jsbach-subida.tgz&autoaplica=0&umask=077&bloc=0&reintent=1000&ports_dades=&detall=1&permissiu=0")
+	comprova "web: guardar la configuración del TFTP (303)" grep -q "^303" <<< "$r"
+	comprova "web: activar el TFTP (303)" grep -q "^303" <<< "$(web_post gestio/gestio_tftp.cgi accio=activar)"
+	comprova "TFTP: servidor en marcha (jsbach-tftp)" systemctl is-active --quiet jsbach-tftp
+	comprova "TFTP: escucha solo en la IP Admin (10.0.1.1:69)" bash -c "ss -Hulpn 'sport = :69' | grep -q '10.0.1.1:69' && ! ss -Hulpn 'sport = :69' | grep -qE '(0.0.0.0|\*):69'"
+	comprova "TFTP: cortafuegos (cadena JSBACH_TFTP solo para br0.1)" bash -c "iptables -S JSBACH_TFTP | grep -q -- '-s 10.0.1.0/24 -d 10.0.1.1/32 -i br0.1 -j ACCEPT' && iptables -S JSBACH_TFTP | grep -q -- '-A JSBACH_TFTP -j DROP' && iptables -S INPUT | grep -q -- '--dport 69 .*-j JSBACH_TFTP'"
+	comprova "TFTP: configuración publicada en la carpeta" test -s "$CARPETA/jsbach-config.tgz"
+	rm -f /tmp/proves-baixada.tgz
+	tftp_get pc1 10.0.1.1/jsbach-config.tgz /tmp/proves-baixada.tgz
+	comprova "TFTP: pc1 (VLAN Admin) descarga la configuración" grep -q jsbach.db <<< "$(tar -tzf /tmp/proves-baixada.tgz 2>/dev/null)"
+	comprova "TFTP: lo descargado es un paquete válido" grep -q "^OK" <<< "$(cli config importar comprovar /tmp/proves-baixada.tgz)"
+	comprova "TFTP: pc5 (DMZ) llega al router (10.0.2.1)" ping_pc pc5 10.0.2.1
+	comprova_no "TFTP: pc5 (DMZ) NO puede descargar (enrutado a 10.0.1.1)" tftp_get pc5 10.0.1.1/jsbach-config.tgz /tmp/proves-dmz.tgz
+	comprova_no "TFTP: pc5 tampoco por la IP de su VLAN (10.0.2.1)" tftp_get pc5 10.0.2.1/jsbach-config.tgz /tmp/proves-dmz.tgz
+	comprova "TFTP: el cortafuegos ha descartado lo de pc5" test "$(iptables -L JSBACH_TFTP -v -n -x | awk '$3=="DROP" {print $1}')" -gt 0
+
+	# Subida: solo el nombre configurado
+	comprova_no "TFTP: subir con otro nombre se rechaza" tftp_put pc1 $P/ok.tgz 10.0.1.1/otro.tgz
+	comprova "TFTP: no se ha creado otro.tgz" test ! -e "$CARPETA/otro.tgz"
+	# Paquete con una VLAN nueva (77), exportado con el TFTP en marcha (si no, el
+	# tftp.conf del paquete lo apagaría)
+	cli config exportar $P/actiu.tgz >/dev/null
+	mal $P/actiu.tgz; sqlite3 $P/x/jsbach.db "INSERT INTO lan (ip_xarxa, ip_gateway, if_lan) VALUES ('10.0.77.0/24','10.0.77.1/24','br0.77'); INSERT INTO vlan (vid, nom, lan_id, bridge) VALUES (77, 'Tftp77', last_insert_rowid(), 'br0');"
+	tar -czf $P/v77.tgz -C $P/x .
+	comprova "TFTP: pc1 sube jsbach-subida.tgz" tftp_put pc1 $P/v77.tgz 10.0.1.1/jsbach-subida.tgz
+	comprova "TFTP: el archivo subido está en la carpeta" cmp -s $P/v77.tgz "$CARPETA/jsbach-subida.tgz"
+	comprova "TFTP: el archivo subido no lo pueden leer otros clientes (umask 077)" test "$(stat -c '%a %U' "$CARPETA/jsbach-subida.tgz")" = "600 tftp"
+	comprova "página TFTP: muestra el archivo recibido con Aplicar ahora" grep -q 'value="ara"' <<< "$(web gestio/gestio_tftp.cgi)"
+	comprova "web: comprobar el archivo subido" grep -qE "^303 .*m=" <<< "$(web_post gestio/gestio_tftp.cgi accio=comprovar)"
+	r=$(web_post gestio/gestio_tftp.cgi accio=ara)
+	espera_wan
+	comprova "web: aplicar ahora (303)" grep -q "^303" <<< "$r"
+	comprova "importado: la VLAN 77 existe y br0.77 está creada" bash -c "echo 'lan configurar vlan mostrar' | nc 127.0.0.1 1234 | grep -q '^Tftp77|77|' && ip link show br0.77"
+	comprova "importado: queda como cambio sin guardar" grep -qx 'canvis|1' <<< "$(cli config estat)"
+	comprova "importado: el TFTP vuelve a estar en marcha (va con la LAN)" systemctl is-active --quiet jsbach-tftp
+	comprova "importado: se apunta el resultado y el archivo pasa al historial" bash -c "echo 'gestio tftp estat' | nc 127.0.0.1 1234 | grep -q '^darrera|[0-9]*|ara|ok|' && test ! -e $CARPETA/jsbach-subida.tgz && ls /var/lib/jsbach/tftp/importats/*-ara.tgz"
+	comprova "importado: pc1 sigue llegando a Internet" ping_pc pc1 203.0.113.1
+
+	# Aplicación automática: al acabar la subida se carga sola
+	cli gestio tftp guardar autoaplica=1 >/dev/null
+	comprova "aplicación automática: vigila el archivo de subida (jsbach-tftp-auto.path)" systemctl is-active --quiet jsbach-tftp-auto.path
+	cli config exportar $P/auto.tgz >/dev/null
+	mal $P/auto.tgz; sqlite3 $P/x/jsbach.db "INSERT INTO lan (ip_xarxa, ip_gateway, if_lan) VALUES ('10.0.78.0/24','10.0.78.1/24','br0.78'); INSERT INTO vlan (vid, nom, lan_id, bridge) VALUES (78, 'Tftp78', last_insert_rowid(), 'br0');"
+	tar -czf $P/v78.tgz -C $P/x .
+	tftp_put pc1 $P/v78.tgz 10.0.1.1/jsbach-subida.tgz
+	for i in $(seq 1 20); do cli lan configurar vlan mostrar | grep -q '^Tftp78|' && break; sleep 1; done
+	espera_wan
+	comprova "aplicación automática: la VLAN 78 se carga sola" grep -q '^Tftp78|78|' <<< "$(cli lan configurar vlan mostrar)"
+	comprova "aplicación automática: queda en el DEBUG-LOG" grep -q "|REQ|.*|gestio tftp importar auto" /var/log/jsbach/debug.log
+	for i in $(seq 1 10); do systemctl is-active --quiet jsbach-tftp-auto.path && break; sleep 1; done
+	comprova "aplicación automática: sigue vigilando después" systemctl is-active --quiet jsbach-tftp-auto.path
+	mal; sed -i 's/^WAN_INT=.*/WAN_INT=wan0;touch \/tmp\/proves-pwn/' $P/x/wan.conf; tar -czf $P/mal.tgz -C $P/x .
+	tftp_put pc1 $P/mal.tgz 10.0.1.1/jsbach-subida.tgz
+	for i in $(seq 1 15); do cli gestio tftp estat | grep -q '^darrera|[0-9]*|auto|error|' && break; sleep 1; done
+	comprova "aplicación automática: un paquete malicioso no se carga" bash -c "echo 'gestio tftp estat' | nc 127.0.0.1 1234 | grep -q '^darrera|[0-9]*|auto|error|.*wan.conf' && test ! -e /tmp/proves-pwn"
+	comprova "aplicación automática: el paquete rechazado se borra" test ! -e /var/lib/jsbach/tftp/rebut.tgz
+
+	# IP y puerto propios
+	r=$(cli gestio tftp guardar ip=10.0.1.250 port=6969 autoaplica=0)
+	comprova "TFTP: IP propia 10.0.1.250 y puerto 6969" bash -c "ip -4 addr show dev br0.1 | grep -q '10.0.1.250/24' && ss -Hulpn 'sport = :6969' | grep -q '10.0.1.250:6969'" 
+	rm -f /tmp/proves-baixada.tgz
+	tftp_get pc1 10.0.1.250:6969/jsbach-config.tgz /tmp/proves-baixada.tgz
+	comprova "TFTP: pc1 descarga por 10.0.1.250:6969" grep -q jsbach.db <<< "$(tar -tzf /tmp/proves-baixada.tgz 2>/dev/null)"
+	comprova "web: desactivar (303)" grep -q "^303" <<< "$(web_post gestio/gestio_tftp.cgi accio=desactivar)"
+	comprova "desactivado: servidor parado, sin cortafuegos ni IP propia" bash -c "! systemctl is-active --quiet jsbach-tftp && ! iptables -S JSBACH_TFTP 2>/dev/null && ! ip -4 addr show dev br0.1 | grep -q 10.0.1.250"
+
+	# Limpieza
+	cli lan configurar vlan esborrar 78 >/dev/null; cli lan configurar vlan esborrar 77 >/dev/null
+	rm -rf "$CARPETA" /tmp/proves-baixada.tgz /tmp/proves-dmz.tgz /var/lib/jsbach/tftp/darrera_importacio /var/lib/jsbach/tftp/importats
+	pc pc5 ip -4 addr flush dev eth0
+else
+	printf '  \e[33m(omitido: falta tftpd-hpa; las transferencias TFTP no se prueban)\e[0m\n'
+fi
+cp -a /tmp/proves-tftp.conf "$TFTP_CONF"; rm -f /tmp/proves-tftp.conf
+cli gestio tftp aplicar >/dev/null
+rm -rf "$P" /tmp/proves-pwn
+
+######################################################################
 seccio "9. Reiniciar y detener"
 ######################################################################
 cli lan bridge configurar 0 120 >/dev/null

@@ -348,6 +348,15 @@ fnc_instala_servei() {
 	# ahora (cargaría la configuración guardada encima de la que está en uso)
 	install -m 644 -o root -g root "$ARRANQUE_SOURCE" "$ARRANQUE_DEST"
 	systemctl daemon-reload
+	# El paquete tftpd-hpa trae su propio servicio, que escucha en todas las
+	# interfaces: JSBach arranca el suyo solo en la VLAN Admin (Gestión → TFTP)
+	# (es un script SysV: "disable --now" no lo para, se para aparte)
+	if systemctl is-enabled --quiet tftpd-hpa 2>/dev/null || systemctl is-active --quiet tftpd-hpa 2>/dev/null; then
+		systemctl stop tftpd-hpa 2>/dev/null
+		systemctl disable -q tftpd-hpa 2>/dev/null
+		fnc_registra servei tftpd-hpa
+		echo "   desactivado el servicio tftpd-hpa del sistema (JSBach usa el suyo, solo en la VLAN Admin)"
+	fi
 	systemctl enable -q jsbach_srv jsbach-arranque
 	systemctl restart jsbach_srv
 

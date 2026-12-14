@@ -1,0 +1,29 @@
+#!/bin/bash
+
+######################################################################
+###  Gestión interna del router (solo desde la VLAN Admin)
+###
+###    gestio tftp ...   servidor TFTP para bajar y subir la configuración
+###    gestio estat      resumen (clave|valor)
+######################################################################
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/../utils/variables.conf"
+source "$SCRIPT_DIR/../utils/utils"
+
+MSG="Error: opción desconocida, falta [ tftp | estat ]"
+
+case "$1" in
+tftp)
+	shift
+	source "$DIR_GESTIO/gestio_tftp"
+	fnc_gestio_tftp "$@"
+	;;
+estat)
+	source "$DIR_GESTIO/gestio_tftp"
+	fnc_tftp_estat | sed 's/^/tftp_/'
+	;;
+*)
+	echo "$MSG"
+	;;
+esac

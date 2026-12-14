@@ -7,7 +7,9 @@ JSBach convierte un PC con Ubuntu 24.04 y varias tarjetas de red en un router:
 - **Switch** (dentro del menú LAN): los **puertos físicos** (a qué bridge pertenecen y qué VLANs llevan, untagged / tagged) y el servidor DHCP.
 - **Enrutar**: reenvío IPv4 y NAT de las VLANs hacia la WAN.
 - **Web** de administración por **HTTPS** con página de login y usuarios.
+- **Gestión**: servicios internos del router que solo se usan desde la VLAN Admin, como el **TFTP** para bajar y subir la configuración.
 - **DEBUG-LOG**: terminal en la web con todos los comandos que ejecuta el router.
+- **Modo oscuro**: interruptor sol / luna en la barra superior.
 
 ```
 Navegador ─HTTPS─► Apache (CGI /jsbach) ─► servicio jsbach_srv (puerto 1234, root) ─► scripts wan / lan / enrutar
@@ -60,7 +62,7 @@ sudo bash install/install_jsb
 
 El instalador, en este orden:
 
-1. Instala los paquetes: `socat sqlite3 apache2 apache2-utils netcat-openbsd iproute2 iptables dhcpcd-base openssl dnsmasq-base`.
+1. Instala los paquetes: `socat sqlite3 apache2 apache2-utils netcat-openbsd iproute2 iptables dhcpcd-base openssl dnsmasq-base tftpd-hpa` (el servicio `tftpd-hpa` del sistema se desactiva: JSBach arranca el suyo, solo en la VLAN Admin).
 2. Copia el proyecto a `/usr/local/JSBach` (sin `.git`) y pone permisos.
 3. Crea una base de datos nueva con las VLANs por defecto **Admin (1)** `10.0.1.0/24` y **DMZ (2)** `10.0.2.0/24`.
 4. Crea el usuario web `admin` / `admin`.
@@ -255,6 +257,41 @@ La configuración guardada está en `/etc/jsbach/config` (solo root). Por consol
 - `config guardar`: guarda la configuración en uso.
 - `config estat`: dice si está guardada y si hay cambios pendientes.
 - `config arrencar`: hace a mano lo mismo que al encender el PC.
+
+### Paso 8c — Gestión → TFTP (opcional): bajar y subir la configuración
+
+Pestaña **GESTIÓN** (entre LAN y DEBUG-LOG). Es un servidor TFTP, como el `copy running-config tftp:` de un router Cisco, que **solo responde a la VLAN Admin** (`br0.1`):
+
+- Escucha en una IP de la red Admin: la del router (`10.0.1.1`) u otra libre de esa red, que se añade a `br0.1` solo para el TFTP.
+- Un cortafuegos (cadena `JSBACH_TFTP`) descarta lo que llegue al puerto del TFTP por otra interfaz (otras VLANs, la WAN) o desde fuera de la red permitida.
+- Arranca y se para con la LAN. Su configuración (`scripts/gestio/tftp.conf`) se guarda con **Guardar Config**.
+
+En la página:
+
+1. **Activar TFTP** y, en **Configuración**, elegir la IP, el puerto (69), los equipos permitidos (toda la VLAN Admin o una parte, p. ej. `10.0.1.10/32`) y la carpeta (dentro de `/srv` o en `/tftpboot`). También están las opciones de `tftpd-hpa`: umask, tamaño de bloque, reintento, puertos de datos, detalle del registro, opciones rechazadas y modo permisivo.
+2. **Descargar**: con *Publicar la configuración*, JSBach deja la configuración en uso en `jsbach-config.tgz`. El archivo se pone al día al activar el servidor, al pulsar **Guardar Config** y con **Publicar ahora**.
+3. **Subir**: con *Permitir subir*, solo se acepta el archivo `jsbach-subida.tgz` (cualquier otro nombre se rechaza). Al recibirlo:
+   - **Esperar** (por defecto): aparece en **Archivos** con **Comprobar**, **Aplicar ahora** (para y arranca el router con esa configuración) y **Cargar al reiniciar** (pasa a ser la configuración guardada).
+   - **Aplicarlo solo**: en cuanto acaba la subida, JSBach lo comprueba y, si es válido, lo aplica.
+
+La página da las órdenes exactas, con botón para copiarlas, por ejemplo:
+
+```bash
+tftp -m binary 10.0.1.1 -c get jsbach-config.tgz                     # Linux (tftp-hpa)
+curl -o jsbach-config.tgz tftp://10.0.1.1/jsbach-config.tgz          # Linux / Windows
+tftp -i 10.0.1.1 GET jsbach-config.tgz                               # Windows
+curl -T jsbach-config.tgz tftp://10.0.1.1/jsbach-subida.tgz          # subir
+```
+
+El archivo es un `.tgz` con la base de datos y los `.conf`. TFTP no tiene contraseña, así que JSBach **comprueba todo el paquete antes de cargarlo**:
+
+- solo los archivos conocidos, sin carpetas ni enlaces;
+- base de datos íntegra, solo con las tablas de JSBach y sin disparadores ni vistas, y cada valor validado;
+- `.conf` con solo las claves conocidas y valores válidos (`wan.conf` se lee con `source`: una línea con órdenes se rechaza).
+
+El resultado de la última importación sale en la página y en el DEBUG-LOG.
+
+Por consola: `gestio tftp mostrar | guardar clave=valor... | activar | desactivar | estat | exportar | importar comprovar|ara|guardada`, y `config exportar <archivo.tgz>` / `config importar <comprovar|ara|guardada> <archivo.tgz>`.
 
 ### Paso 9 — Conectar equipos
 

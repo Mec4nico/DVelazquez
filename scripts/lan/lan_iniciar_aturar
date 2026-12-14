@@ -91,6 +91,12 @@ fnc_lan_iniciar() {
 	# Servidor DHCP en las VLANs que lo tienen activado (LAN → Switch → DHCP)
 	source "$DIR_LAN/lan_dhcp"
 	fnc_dhcp_aplicar
+	local rc=$?
+
+	# Servidor TFTP de la VLAN Admin, si está activado (Gestión → TFTP)
+	source "$DIR_GESTIO/gestio_tftp"
+	fnc_tftp_aplicar | grep -v "^Servidor TFTP desactivado$"
+	return $rc
 }
 
 ######################################################################
@@ -107,6 +113,9 @@ fnc_lan_aturar() {
 	# Primero el DHCP (sirve a las interfaces <bridge>.<vid>)
 	source "$DIR_LAN/lan_dhcp"
 	fnc_dhcp_aturar
+	# El TFTP escucha en la VLAN Admin (br0.1)
+	source "$DIR_GESTIO/gestio_tftp"
+	fnc_tftp_aturar
 
 	# Al borrar cada bridge se borran también sus subinterfaces y los puertos
 	# quedan liberados

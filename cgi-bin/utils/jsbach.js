@@ -335,8 +335,63 @@
     programa();
   }
 
+  /* ---------- Modo oscuro: si se cambia en otra pestaña, se aplica también aquí ---------- */
+  window.addEventListener("storage", function (e) {
+    if (e.key !== "jsbach-tema") return;
+    if (e.newValue === "fosc") document.documentElement.setAttribute("data-tema", "fosc");
+    else document.documentElement.removeAttribute("data-tema");
+    var b = document.getElementById("tema-switch");
+    if (b) b.setAttribute("aria-checked", e.newValue === "fosc" ? "true" : "false");
+  });
+
+  /* ---------- Botones "Copiar" (data-copia = id del texto a copiar) ---------- */
+  function initCopia() {
+    $all("button[data-copia]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        var el = document.getElementById(b.getAttribute("data-copia"));
+        if (!el) return;
+        var text = el.textContent, fet = function () {
+          var abans = b.textContent; b.textContent = "Copiado \u2713";
+          setTimeout(function () { b.textContent = abans; }, 1500);
+        };
+        if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(text).then(fet, function () {});
+        else {
+          var r = document.createRange(); r.selectNodeContents(el);
+          var sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(r);
+          try { document.execCommand("copy"); fet(); } catch (err) {}
+          sel.removeAllRanges();
+        }
+      });
+    });
+  }
+
+  /* ---------- TFTP: campos que dependen de otros ---------- */
+  function initTftp() {
+    var f = document.getElementById("form-tftp");
+    if (!f) return;
+    // Muestra unos campos solo si la opción "nom" vale "valor" ("^id" = el control
+    // segmentado que contiene el elemento id)
+    function depen(nom, valor, ids) {
+      var actual = (f.querySelector("input[name='" + nom + "']:checked") || {}).value;
+      ids.forEach(function (id) {
+        var el = id.charAt(0) === "^" ? (document.getElementById(id.slice(1)) || {}).parentNode : document.getElementById(id);
+        if (el) el.hidden = actual !== valor;
+      });
+    }
+    function refresca() {
+      depen("ip_mode", "manual", ["fila-ip", "ip", "fila-ip-hint"]);
+      depen("clients_mode", "manual", ["fila-clients", "clients", "fila-clients-hint"]);
+      depen("pujada", "1", ["fila-fpujada", "fitxer_pujada", "fila-auto", "^autoaplica-a", "fila-auto-hint"]);
+      depen("publica", "1", ["fila-fbaixada", "fitxer_baixada"]);
+    }
+    f.addEventListener("change", refresca);
+    refresca();
+  }
+
   document.addEventListener("DOMContentLoaded", function () {
     initNavegacio();
+    initCopia();
+    initTftp();
     initConfirmacions();
     initEditorVlan();
     initFormsIface();
