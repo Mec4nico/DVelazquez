@@ -54,5 +54,6 @@ for iface in "${PORT_IFACES[@]}"; do
 done
 [ ${#PORT_IFACES[@]} -eq 0 ] && echo "<tr><td colspan=\"6\" class=\"muted\">No se ha detectado ningún puerto físico.</td></tr>"
 echo "</table>"
+echo "<p class=\"muted\">Al iniciar la LAN se leen todos los puertos físicos (menos la WAN) y entran en el bridge <b>br0</b>. Los que no se han configurado nunca van a la VLAN 1 (Admin) sin etiquetar. Cada VLAN es una subinterfaz <span class=\"mono\">br0.&lt;VID&gt;</span> con su red (LAN → VLANs). Para sacar un puerto del bridge, déjalo sin ninguna VLAN.</p>"
 
 fnc_web_peu

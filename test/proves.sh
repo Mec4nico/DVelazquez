@@ -262,7 +262,7 @@ n_vlans=$(cli lan configurar vlan mostrar | grep -c '|')
 comprova "editor de puerto: control U/T/— para cada VLAN ($n_vlans)" test "$(grep -c 'name="v_' <<< "$html")" -eq $((n_vlans * 3))
 for pg in main/main.cgi main/index-admin.cgi main/estat.cgi main/blanc.cgi wan/wan.cgi wan/wan-menu.cgi wan/wan-configurar.cgi \
 	enrutar/enrutar.cgi enrutar/enrutar-menu.cgi lan/lan.cgi lan/lan-menu.cgi lan/lan_configurar_vlan.cgi lan/lan_nova_vlan.cgi \
-	lan/lan_configurar_bridge.cgi lan/lan_bridge.cgi lan/lan_dhcp.cgi usuaris/usuaris-desinstalar.cgi config/config.cgi debug/debug.cgi debug/debug-menu.cgi usuaris/usuaris-menu.cgi usuaris/usuaris-contrasenya.cgi usuaris/usuaris-gestio.cgi; do
+	lan/lan_configurar_bridge.cgi lan/lan_bridge.cgi lan/lan_dhcp.cgi usuaris/usuaris-desinstalar.cgi config/config.cgi switch/switch-menu.cgi debug/debug.cgi debug/debug-menu.cgi usuaris/usuaris-menu.cgi usuaris/usuaris-contrasenya.cgi usuaris/usuaris-gestio.cgi; do
 	codi=$(web_codi "$pg")
 	[ "$codi" = 200 ] && ok "página $pg (200)" || ko "página $pg ($codi)"
 done
@@ -359,6 +359,36 @@ comprova "web: vaciar tabla MAC (303)" grep -q "^303 .*ok=buidat" <<< "$r"
 comprova "tabla MAC vaciada: pc1 ya no está" bash -c "! grep -q '$mac_pc1' <<< \"$(cli lan bridge fdb)\""
 
 ######################################################################
+seccio "7c. Bridge automático y menús LAN / SWITCH"
+######################################################################
+barra=$(web main/index-admin.cgi)
+comprova "barra superior: pestaña SWITCH entre LAN y DEBUG-LOG" bash -c "grep -q \">LAN</button>.*\" <<< \"\$1\" && [ \$(grep -n '>LAN<' <<< \"\$1\" | cut -d: -f1) -lt \$(grep -n '>SWITCH<' <<< \"\$1\" | cut -d: -f1) ] && [ \$(grep -n '>SWITCH<' <<< \"\$1\" | cut -d: -f1) -lt \$(grep -n '>DEBUG-LOG<' <<< \"\$1\" | cut -d: -f1) ]" _ "$barra"
+menu_lan=$(web lan/lan-menu.cgi)
+comprova "menú LAN: VLANs y Bridge" bash -c "grep -q 'lan_configurar_vlan.cgi' <<< \"\$1\" && grep -q 'lan_bridge.cgi' <<< \"\$1\"" _ "$menu_lan"
+comprova_no "menú LAN: ya no tiene Puertos ni DHCP" bash -c "grep -qE 'lan_configurar_bridge.cgi|lan_dhcp.cgi' <<< \"\$1\"" _ "$menu_lan"
+menu_sw=$(web switch/switch-menu.cgi)
+comprova "menú SWITCH: Puertos y DHCP" bash -c "grep -q 'lan_configurar_bridge.cgi' <<< \"\$1\" && grep -q 'lan_dhcp.cgi' <<< \"\$1\"" _ "$menu_sw"
+comprova "la pestaña SWITCH abre Puertos" grep -q "switchMenu.*{" <<< "$(tr -d '\n' <<< "$barra" | grep -o "function switchMenu(){[^}]*}" | grep lan_configurar_bridge.cgi)"
+
+# Un puerto que no se ha configurado nunca entra en el bridge en la VLAN 1
+fila4=$(sqlite3 "$JSBACH/scripts/bd/jsbach.db" "SELECT vlan_untag, vlans_tag FROM bridge_ports WHERE interface='port4'")
+sqlite3 "$JSBACH/scripts/bd/jsbach.db" "DELETE FROM bridge_ports WHERE interface='port4'"
+comprova "puerto sin configurar: VLAN 1 untagged por defecto" grep -q "^port4|lan|.*|1|0$" <<< "$(cli lan configurar bridge mostrar ports)"
+cli lan reiniciar >/dev/null 2>&1
+comprova "al iniciar la LAN el puerto sin configurar entra en br0" bash -c "ip link show port4 | grep -q 'master br0'"
+comprova "... sin etiquetar en la VLAN 1 (PVID)" bash -c "bridge vlan show dev port4 | grep -qE '\s1 PVID Egress Untagged'"
+comprova "la VLAN 1 es la subinterfaz br0.1 con su puerta de enlace" bash -c "ip -4 addr show dev br0.1 | grep -q '10.0.1.1/24'"
+# Sacado del bridge a propósito (sin ninguna VLAN): se queda fuera
+cli lan configurar bridge establir port4 0 0 >/dev/null
+comprova "puerto sin VLANs: se guarda como 0|0" grep -q "^port4|lan|.*|0|0$" <<< "$(cli lan configurar bridge mostrar ports)"
+cli lan reiniciar >/dev/null 2>&1
+comprova "puerto sin VLANs: fuera del bridge" bash -c "! ip link show port4 | grep -q 'master br0'"
+IFS='|' read -r u4 t4 <<< "$fila4"
+cli lan configurar bridge establir port4 "${u4:-0}" "${t4:-0}" >/dev/null
+cli lan reiniciar >/dev/null 2>&1
+comprova "port4 vuelve a su configuración (pc4 llega a 10.0.10.1)" ping_pc pc4 10.0.10.1
+
+######################################################################
 seccio "8. Enrutamiento y NAT"
 ######################################################################
 comprova_no "sin enrutar: pc1 NO llega a Internet (203.0.113.1)" ping_pc pc1 203.0.113.1
@@ -386,7 +416,7 @@ cli lan dhcp aplicar >/dev/null
 pg=$(web lan/lan_dhcp.cgi)
 comprova "página DHCP: una tarjeta por VLAN (1, 2, 10)" bash -c "grep -q 'id=\"vlan-1\"' <<< \"\$1\" && grep -q 'id=\"vlan-2\"' <<< \"\$1\" && grep -q 'id=\"vlan-10\"' <<< \"\$1\"" _ "$pg"
 comprova "página DHCP: dice qué puertos reciben IP (VLAN 2: puertos 3 y 6 del frontal)" grep -q 'Reciben IP los puertos <b>3, 6</b> (untagged)' <<< "$pg"
-comprova "menú LAN con la entrada DHCP" grep -q 'lan_dhcp.cgi' <<< "$(web lan/lan-menu.cgi)"
+comprova "menú SWITCH con la entrada DHCP" grep -q 'lan_dhcp.cgi' <<< "$(web switch/switch-menu.cgi)"
 comprova "rango por defecto .100 - .200" grep -qx '2|0|10.0.2.100|10.0.2.200|12|1.1.1.1,8.8.8.8' <<< "$(cli lan dhcp mostrar)"
 comprova "sin ninguna VLAN activada no hay servidor" bash -c "! systemctl is-active --quiet jsbach-dhcp"
 comprova "rango fuera de la red rechazado" grep -q "dentro de la red" <<< "$(cli lan dhcp guardar 2 1 10.0.3.100 10.0.3.150 12 1.1.1.1)"
@@ -503,6 +533,17 @@ comprova "por defecto: wan.conf de fábrica" cmp -s /usr/local/JSBach/scripts/co
 comprova "por defecto: LAN parada" test "$(cli lan estat | head -1)" = DESACTIVAT
 comprova "por defecto: ENRUTAR parado" test "$(cli enrutar estat | head -1)" = DESACTIVAT
 comprova "por defecto: WAN parada (IPv6 activo)" test "$(cat /proc/sys/net/ipv6/conf/all/disable_ipv6)" = 0
+# Por defecto la WAN (enp3s0) no existe en el laboratorio: no se mete ningún puerto
+r=$(cli lan iniciar)
+comprova "por defecto, WAN desconocida: aviso y ningún puerto en el bridge" bash -c "grep -q 'Configura la WAN primero' <<< \"\$1\" && ! ip link show wan0 | grep -q 'master br0' && ! ip link show port1 | grep -q 'master br0'" _ "$r"
+cli lan aturar >/dev/null 2>&1
+# Con la WAN configurada: todos los demás puertos al bridge en la VLAN 1
+cli wan configurar guardar dhcp wan0 >/dev/null
+cli lan iniciar >/dev/null 2>&1
+comprova "por defecto: los 5 puertos LAN en br0, VLAN 1 untagged" test "$(for p in port1 port2 port3 port4 port5; do bridge vlan show dev $p | grep -qE '\s1 PVID Egress Untagged' && ip link show $p | grep -q 'master br0' && echo $p; done | wc -l)" = 5
+comprova "por defecto: la WAN no entra en el bridge" bash -c "! ip link show wan0 | grep -q 'master br0'"
+comprova "por defecto: br0.1 (10.0.1.1/24) y br0.2 (10.0.2.1/24)" bash -c "ip -4 addr show dev br0.1 | grep -q 10.0.1.1/24 && ip -4 addr show dev br0.2 | grep -q 10.0.2.1/24"
+comprova "por defecto: pc1 (port1) llega a la puerta de enlace 10.0.1.1" ping_pc pc1 10.0.1.1
 
 # Se vuelve a la configuración de las pruebas y después a la del router
 cp -a "$COPIA_CONFIG/proves" "$CONFIG_GUARDADA"

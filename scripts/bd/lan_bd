@@ -29,7 +29,7 @@ fnc_lan_inici_bd() {
 		vlan_untag INTEGER DEFAULT '0', 
 		vlans_tag TEXT DEFAULT '0');
 
-	-- Servidor DHCP: un rango por VLAN (LAN → DHCP)
+	-- Servidor DHCP: un rango por VLAN (Switch → DHCP)
 	CREATE TABLE IF NOT EXISTS dhcp (
 		vid INTEGER PRIMARY KEY,
 		actiu INTEGER NOT NULL DEFAULT 0,

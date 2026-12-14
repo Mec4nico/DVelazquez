@@ -39,14 +39,31 @@ fnc_lan_iniciar() {
 	###  Tag Untag
 	###########################
 
-	sqlite3 "$DIR_BD/$BD" "
-	SELECT interface,vlan_untag,vlans_tag FROM bridge_ports;
-	"| while IFS='|' read -r interface vlan_untag vlans_tag; do
-		# Nunca se añade al bridge la WAN ni una interfaz que no sea un puerto físico
-		if ! fnc_es_port_lan "$interface"; then
-			echo "Aviso: $interface no es un puerto LAN, se omite"
-			continue
-		fi
+	# Se leen todos los puertos físicos (menos la WAN) y todos entran en el
+	# bridge. Los que no se han configurado nunca, sin etiquetar en la VLAN 1
+	# (Admin); los que se han dejado sin ninguna VLAN (0|0), fuera.
+	source "$DIR_LAN/lan_config_bridge"
+	local ports_lan interface vlan_untag vlans_tag wan wan_ok=1
+	ports_lan=$(fnc_ports_lan)
+
+	# Si la WAN no está configurada (o su interfaz no existe), no se sabe cuál
+	# es el puerto de Internet: los puertos sin configurar no se añaden, para
+	# no meter la conexión a Internet dentro de la LAN
+	wan=$(fnc_interface_wan)
+	if ! fnc_interfaces_fisiques | grep -qxF -- "${wan:-__cap__}"; then
+		wan_ok=0
+		echo "Aviso: la WAN (${wan:-sin configurar}) no es ningún puerto físico: los puertos sin configurar no se añaden al bridge. Configura la WAN primero."
+	fi
+
+	# Puertos guardados que ya no son puertos LAN (la WAN, una tarjeta quitada...)
+	for interface in $(sqlite3 "$DIR_BD/$BD" "SELECT interface FROM bridge_ports;"); do
+		grep -qxF -- "$interface" <<< "$ports_lan" || echo "Aviso: $interface no es un puerto LAN, se omite"
+	done
+
+	for interface in $ports_lan; do
+		[ "$wan_ok" = 1 ] || fnc_lan_port_configurat "$interface" || continue
+		IFS='|' read -r vlan_untag vlans_tag <<< "$(fnc_lan_port_config "$interface")"
+		[ "$vlan_untag" = "0" ] && [ "$vlans_tag" = "0" ] && continue
 		ip l s "$interface" master br0
 		ip l s dev "$interface" up
 		bridge vlan del dev "$interface" vid 1 pvid untagged
@@ -64,7 +81,7 @@ fnc_lan_iniciar() {
 	###  DHCP
 	###########################
 
-	# Servidor DHCP en las VLANs que lo tienen activado (LAN → DHCP)
+	# Servidor DHCP en las VLANs que lo tienen activado (Switch → DHCP)
 	source "$DIR_LAN/lan_dhcp"
 	fnc_dhcp_aplicar
 }

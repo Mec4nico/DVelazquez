@@ -13,6 +13,17 @@ Cada versión tiene su etiqueta git `v<versión>`. Las versiones publicadas ante
 
 ---
 
+## 0.9.0 — 2026-12-14 (beta)
+
+Pestaña SWITCH y bridge automático.
+
+- **Pestaña SWITCH** nueva entre LAN y DEBUG-LOG, con **Puertos** (qué VLANs lleva cada puerto) y **DHCP**. El menú **LAN** se queda con Estado, **VLANs**, **Bridge** y las acciones.
+- **Bridge automático**: al iniciar la LAN se leen todos los puertos físicos (menos la WAN) y entran en `br0`. Cada VLAN es su subinterfaz `br0.<VID>` con su puerta de enlace (`br0.1` → `10.0.1.1/24`, `br0.2` → `10.0.2.1/24`...).
+  - Los puertos que no se han configurado nunca van **untagged a la VLAN 1 (Admin)**. Antes se quedaban fuera del bridge, y en una instalación nueva la LAN arrancaba sin ningún puerto.
+  - Un puerto sin ninguna VLAN se guarda como tal (`0|0`) y se queda fuera del bridge. Antes se borraba su fila, y ahora eso significaría volver a la VLAN 1.
+  - Si la WAN no está configurada o su interfaz no existe, los puertos sin configurar no se añaden y se avisa, para no meter la conexión a Internet en la LAN.
+- Pruebas: 319 (sección 7c: menús y pestaña, puerto sin configurar a la VLAN 1, puerto fuera del bridge, configuración de fábrica con y sin WAN configurada).
+
 ## 0.8.0 — 2026-12-14 (beta)
 
 Guardar Config: configuración guardada y configuración en uso, como en un router.

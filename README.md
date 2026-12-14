@@ -3,7 +3,8 @@
 JSBach convierte un PC con Ubuntu 24.04 y varias tarjetas de red en un router:
 
 - **WAN**: salida a Internet por DHCP o con IP fija.
-- **LAN**: bridge `br0` con VLANs (untagged / tagged) en los puertos físicos.
+- **LAN**: bridge `br0` con todos los puertos físicos y una subinterfaz por VLAN (`br0.1`, `br0.2`...), cada una con su red.
+- **Switch**: qué VLANs lleva cada puerto (untagged / tagged) y el servidor DHCP.
 - **Enrutar**: reenvío IPv4 y NAT de las VLANs hacia la WAN.
 - **Web** de administración por **HTTPS** con página de login y usuarios.
 - **DEBUG-LOG**: terminal en la web con todos los comandos que ejecuta el router.
@@ -116,12 +117,17 @@ Pestaña **LAN → VLANs**. Ya existen **Admin (1)** y **DMZ (2)** (están prote
   `—` (no pertenece) → **Untagged** (azul) → **Tagged** (azul claro) → `—`
 - **Modificar** en una VLAN existente abre la misma pantalla.
 
-### Paso 7 — Puertos
+### Paso 7 — Puertos (pestaña SWITCH)
 
-Pestaña **LAN → Puertos**: frontal con todos los puertos. Haz clic en un puerto (o en **Modificar**) para ver todas las VLANs de ese puerto y elegir para cada una **Untagged / Tagged / —**.
+Al pulsar **LAN → Iniciar**, JSBach lee **todos los puertos físicos** (menos el de la WAN) y los mete en el bridge `br0`. Cada VLAN es una subinterfaz `br0.<VID>` con su puerta de enlace: `br0.1` → `10.0.1.1/24`, `br0.2` → `10.0.2.1/24`... Por defecto, los puertos que no has configurado nunca van **untagged a la VLAN 1 (Admin)**, como en un switch recién sacado de la caja. El router funciona sin tocar nada más.
+
+> Si la WAN no está configurada (paso 5), los puertos sin configurar **no** se añaden: así la tarjeta de Internet nunca acaba dentro de la LAN.
+
+Para cambiar lo que lleva cada puerto, ve a la pestaña **SWITCH → Puertos**: frontal con todos los puertos. Haz clic en un puerto (o en **Modificar**) para ver todas las VLANs de ese puerto y elegir para cada una **Untagged / Tagged / —**.
 
 - **Untagged (VLAN nativa)**: para un PC, impresora, etc. Solo puede haber **una** por puerto.
 - **Tagged**: para un switch gestionable, un punto de acceso o un servidor con VLANs (trunk).
+- **Sin ninguna VLAN**: el puerto se queda fuera del bridge.
 
 Ejemplo de la PoC (6 tarjetas):
 
@@ -152,11 +158,11 @@ Estos cambios se aplican al momento si la LAN está activa y se guardan en `scri
 
 ### Paso 7c — DHCP (opcional): repartir IPs
 
-Pestaña **LAN → DHCP**. Como en un router con switch gestionado, el DHCP es **por VLAN** (por red), no por cable:
+Pestaña **SWITCH → DHCP**. Como en un router con switch gestionado, el DHCP es **por VLAN** (por red), no por cable:
 
 - Cada puerto recibe las IPs de la VLAN que tiene **untagged** (PCs, impresoras...).
 - En un puerto **trunk**, cada VLAN **tagged** recibe las suyas (switch gestionable, punto de acceso con varias SSID).
-- Para que un puerto concreto reparta IPs de un rango: pon ese puerto *untagged* en una VLAN (LAN → Puertos) y activa el DHCP de esa VLAN. La tarjeta de cada VLAN dice qué puertos recibirán IP.
+- Para que un puerto concreto reparta IPs de un rango: pon ese puerto *untagged* en una VLAN (SWITCH → Puertos) y activa el DHCP de esa VLAN. La tarjeta de cada VLAN dice qué puertos recibirán IP.
 
 En cada VLAN:
 
@@ -196,7 +202,7 @@ Pestaña **DEBUG-LOG** (a la derecha de LAN): una terminal con todo lo que hace 
 
 1. **WAN → Iniciar**
    ⚠️ Para NetworkManager y desactiva IPv6: el PC pierde la red "normal" de Ubuntu y pasa a gestionarla JSBach.
-2. **LAN → Iniciar** — crea `br0`, las VLANs y añade los puertos.
+2. **LAN → Iniciar** — crea `br0` y sus subinterfaces `br0.<VID>`, y añade todos los puertos (los no configurados, a la VLAN 1).
 3. **ENRUTAR → Iniciar** — activa el reenvío IPv4 y el NAT (MASQUERADE) por la interfaz WAN.
    En **ENRUTAR → Estado** se ve el detalle: reenvío, NAT, interfaz de salida y conexiones traducidas.
 

@@ -115,7 +115,7 @@ elif [ "$n_vlans" -gt 0 ] && [ "${ESTAT[actiu]}" != "1" ]; then
 	echo "<div class=\"msg-avis\">Hay VLANs con DHCP activado pero el servidor no está en marcha (¿se creó la VLAN con la LAN activa?)."
 	echo " <a class=\"btn btn-sm\" href=\"/jsbach/lan/lan.cgi?comand=reiniciar\">Reiniciar la LAN</a></div>"
 fi
-echo "<p class=\"muted\">Como en un router con switch gestionado, el DHCP es <b>por VLAN</b>: cada puerto recibe las direcciones de la VLAN que tiene como <b>untagged</b> (PCs, impresoras...), y en un puerto <b>trunk</b> cada VLAN tagged recibe las suyas (switch, punto de acceso). Para dar DHCP a un puerto, asígnale la VLAN en <a href=\"lan_configurar_bridge.cgi\">LAN → Puertos</a>.</p>"
+echo "<p class=\"muted\">Como en un router con switch gestionado, el DHCP es <b>por VLAN</b>: cada puerto recibe las direcciones de la VLAN que tiene como <b>untagged</b> (PCs, impresoras...), y en un puerto <b>trunk</b> cada VLAN tagged recibe las suyas (switch, punto de acceso). Para dar DHCP a un puerto, asígnale la VLAN en <a href=\"lan_configurar_bridge.cgi\">Switch → Puertos</a>.</p>"
 echo "</div>"
 
 ######################################################################
@@ -133,7 +133,7 @@ for vid in "${VLAN_VIDS[@]}"; do
 
 	echo "<div class=\"dhcp-ports\">$(fnc_lan_ports_mini "$vid")<span>"
 	if [ -z "$ports_u$ports_t" ]; then
-		echo "<span class=\"muted\">Ningún puerto tiene esta VLAN: asígnala en <a href=\"lan_configurar_bridge.cgi\">LAN → Puertos</a>.</span>"
+		echo "<span class=\"muted\">Ningún puerto tiene esta VLAN: asígnala en <a href=\"lan_configurar_bridge.cgi\">Switch → Puertos</a>.</span>"
 	else
 		[ -n "$ports_u" ] && echo "Reciben IP los puertos <b>$ports_u</b> (untagged)"
 		[ -n "$ports_u" ] && [ -n "$ports_t" ] && echo " · "

@@ -130,7 +130,7 @@ cat <<'EOM'
   <span><i class="is-O"></i>Fuera del bridge (sin VLANs)</span>
   <span><i class="is-W"></i>WAN</span>
 </div>
-<p class="muted">Un puerto entra en el bridge cuando tiene alguna VLAN asignada (LAN → Puertos). Haz clic en un puerto o en una VLAN para editarlos.</p>
+<p class="muted">Un puerto entra en el bridge cuando tiene alguna VLAN asignada (Switch → Puertos; los puertos que no se han configurado nunca están en la VLAN 1). Haz clic en un puerto o en una VLAN para editarlos.</p>
 </div>
 EOM
 
