@@ -1,0 +1,1220 @@
+#!/bin/bash
+
+######################################################################
+###  Gestión interna: VPN WireGuard (acceso remoto a la red)
+######################################################################
+#
+# Servidor WireGuard en el propio router: los clientes (portátiles, móviles,
+# otra sede) se conectan desde Internet al puerto UDP de la VPN y entran a
+# las VLANs que se les permitan, al propio router y/o a Internet a través de él.
+#
+#   - vpn.conf (se lee sin ejecutarlo; entra en Guardar Config y en el paquete
+#     del TFTP): opciones del servidor y una línea VPN_CLIENT=... por cliente
+#     nom|ip|clave_pública|psk|keepalive|túnel|acceso|redes_remotas|activo|origen
+#   - claves privadas y precompartidas: en $VPN_DIR_CLAUS (solo root, 600). No
+#     salen en el paquete de configuración (como el certificado de la web) ni
+#     en el DEBUG-LOG
+#   - cortafuegos: tabla nftables propia "inet dvelazquez_vpn". Lo que entra
+#     por la VPN solo llega a lo que permite cada cliente (VLANs, router,
+#     Internet); el resto se descarta
+#
+# El servidor va con la LAN: arranca al iniciarla (si está activado) y se para
+# al detenerla. Los cambios de clientes se aplican sin cortar a los demás.
+#
+# Órdenes (gestio vpn ...):
+#   mostrar                         clave|valor de la configuración del servidor
+#   guardar <clave=valor>...        cambia opciones del servidor (se aplican al momento)
+#   activar | desactivar            enciende / apaga la VPN (se guarda en vpn.conf)
+#   aplicar | aturar                arranca de nuevo / para (sin cambiar la configuración)
+#   estat                           clave|valor del estado
+#   clients                         un cliente por línea (con su estado en vivo)
+#   client afegir nom=... [ip= clau= psk= keepalive= tunel= acces= remotes= actiu=]
+#   client modificar nom=... [ip= psk= keepalive= tunel= acces= remotes= actiu=]
+#   client esborrar|activar|desactivar|claus|oblida <nom>
+#   client clau <nom> <clave_pública>   el cliente ha creado sus claves
+#   client config|qr <nom>          archivo .conf / código QR (SVG) del cliente
+#   claus                           nueva clave del servidor (todos los clientes cambian)
+#   requisits                       qué hace falta dentro y fuera de DVelázquez
+#   ippublica                       IP pública con la que sale el router a Internet
+
+VPN_CONF="$DIR_SCRIPTS/gestio/vpn.conf"
+VPN_DIR_CLAUS="${VPN_DIR_CLAUS:-/etc/dvelazquez/wireguard}"
+VPN_CLAU_SERVIDOR="$VPN_DIR_CLAUS/servidor.key"
+VPN_DIR_CLIENTS="$VPN_DIR_CLAUS/clients"
+VPN_DIR_RUN="/run/dvelazquez"
+VPN_IF_RUN="$VPN_DIR_RUN/vpn_if"
+VPN_TAULA="dvelazquez_vpn"
+# Servicio que devuelve la IP pública en texto (solo al pulsar "Detectar")
+VPN_URL_IP="${VPN_URL_IP:-https://api.ipify.org}"
+VPN_MAX_CLIENTS=250
+# Puerto del servicio dvelazquez_srv: cerrado siempre desde la VPN
+VPN_PORT_SRV=1234
+# Un cliente se considera conectado si ha hecho el saludo en los últimos 3 minutos
+VPN_CONNECTAT=180
+
+# Clave de WireGuard: 32 bytes en base64 (44 caracteres, acaba en =)
+VPN_REGEX_CLAU='^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$'
+VPN_REGEX_NOM='^[A-Za-z0-9][A-Za-z0-9_.-]{0,31}$'
+
+# Opciones del servidor (en el CLI, en minúsculas y sin VPN_) y valores por defecto
+VPN_CLAUS="ACTIU INTERFICIE PORT XARXA ENDPOINT DNS MTU KEEPALIVE ENTRE_CLIENTS LAN_INICIA MSS IPV6"
+declare -A VPN_DEFECTE=(
+	[ACTIU]=0 [INTERFICIE]=wg0 [PORT]=51820 [XARXA]=10.8.0.0/24 [ENDPOINT]="" [DNS]="1.1.1.1,8.8.8.8"
+	[MTU]=0 [KEEPALIVE]=25 [ENTRE_CLIENTS]=0 [LAN_INICIA]=0 [MSS]=1 [IPV6]=1
+)
+# Campos de un cliente (línea VPN_CLIENT=..., separados por |)
+VPN_CAMPS="nom ip clau psk keepalive tunel acces remotes actiu origen"
+VPN_ACCES_DEFECTE="router,br0.1,inet"
+
+######################################################################
+###  Validaciones
+######################################################################
+
+fnc_vpn_valida() {
+	local clau="$1" v="$2" o p
+	case "$clau" in
+	ACTIU | ENTRE_CLIENTS | LAN_INICIA | MSS | IPV6) [[ "$v" =~ ^[01]$ ]] ;;
+	INTERFICIE) [[ "$v" =~ ^wg[0-9]{1,2}$ ]] ;;
+	# 67/68 son del DHCP
+	PORT) [[ "$v" =~ ^[1-9][0-9]{0,4}$ ]] && [ "$v" -le 65535 ] && [ "$v" != 67 ] && [ "$v" != 68 ] ;;
+	XARXA)
+		fnc_valida_ip_cidr "$v" || return 1
+		p=${v#*/}
+		[ "$p" -ge 16 ] && [ "$p" -le 29 ] && [ "$(fnc_xarxa_de "$v")" = "$v" ] ;;
+	ENDPOINT)
+		[ -z "$v" ] && return 0
+		[ ${#v} -le 253 ] || return 1
+		# Solo cifras y puntos: tiene que ser una IPv4 de verdad
+		if [[ "$v" =~ ^[0-9.]+$ ]]; then
+			fnc_valida_ip "$v"
+		else
+			[[ "$v" =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,62}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,62}[A-Za-z0-9])?)*$ ]]
+		fi ;;
+	DNS)
+		[ -z "$v" ] && return 0
+		[[ "$v" =~ ^[0-9.]+(,[0-9.]+){0,3}$ ]] || return 1
+		for o in ${v//,/ }; do fnc_valida_ip "$o" || return 1; done ;;
+	MTU) [ "$v" = 0 ] || { [[ "$v" =~ ^1[0-9]{3}$ ]] && [ "$v" -ge 1280 ] && [ "$v" -le 1500 ]; } ;;
+	KEEPALIVE) [[ "$v" =~ ^(0|[1-9][0-9]{0,4})$ ]] && [ "$v" -le 65535 ] ;;
+	*) return 1 ;;
+	esac
+}
+
+fnc_vpn_text_error() {
+	case "$1" in
+	ACTIU | ENTRE_CLIENTS | LAN_INICIA | MSS | IPV6) echo "debe ser 0 o 1" ;;
+	INTERFICIE) echo "nombre de interfaz no válido (wg0 ... wg99)" ;;
+	PORT) echo "puerto no válido (1-65535; el 67 y el 68 son del DHCP)" ;;
+	XARXA) echo "red no válida (dirección de red en CIDR, de /16 a /29, p. ej. 10.8.0.0/24)" ;;
+	ENDPOINT) echo "dirección pública no válida (una IPv4 o un nombre, p. ej. casa.duckdns.org)" ;;
+	DNS) echo "DNS no válido (vacío o hasta 4 IPv4 separadas por comas)" ;;
+	MTU) echo "MTU no válida (0 = automática, o 1280-1500)" ;;
+	KEEPALIVE) echo "keepalive no válido (0 = no, o 1-65535 segundos)" ;;
+	*) echo "clave desconocida" ;;
+	esac
+}
+
+# Campo de un cliente
+fnc_vpn_valida_camp() {
+	local o
+	case "$1" in
+	nom) [[ "$2" =~ $VPN_REGEX_NOM ]] ;;
+	ip) fnc_valida_ip "$2" ;;
+	clau) [[ "$2" =~ $VPN_REGEX_CLAU ]] ;;
+	psk | actiu) [[ "$2" =~ ^[01]$ ]] ;;
+	keepalive) fnc_vpn_valida KEEPALIVE "$2" ;;
+	tunel) [[ "$2" =~ ^(complet|dividit)$ ]] ;;
+	acces)
+		[ -z "$2" ] && return 0
+		[[ "$2" =~ ^[A-Za-z0-9._-]+(,[A-Za-z0-9._-]+){0,63}$ ]] || return 1
+		for o in ${2//,/ }; do
+			[ "$o" = router ] || [ "$o" = inet ] || fnc_valida_iface_bridge "$o" || return 1
+		done ;;
+	remotes)
+		[ -z "$2" ] && return 0
+		[[ "$2" =~ ^[0-9./]+(,[0-9./]+){0,15}$ ]] || return 1
+		for o in ${2//,/ }; do
+			fnc_valida_ip_cidr "$o" && [ "$(fnc_xarxa_de "$o")" = "$o" ] || return 1
+		done ;;
+	origen) [[ "$2" =~ ^(router|client)$ ]] ;;
+	*) return 1 ;;
+	esac
+}
+
+fnc_vpn_text_error_camp() {
+	case "$1" in
+	nom) echo "nombre no válido (letras, cifras, . _ -; empieza por letra o cifra; máximo 32)" ;;
+	ip) echo "IP no válida" ;;
+	clau) echo "clave pública no válida (44 caracteres en base64 acabados en =, como la que da «wg pubkey»)" ;;
+	psk | actiu) echo "debe ser 0 o 1" ;;
+	keepalive) fnc_vpn_text_error KEEPALIVE ;;
+	tunel) echo "túnel no válido (complet o dividit)" ;;
+	acces) echo "acceso no válido (router, inet y/o interfaces bridge como br0.1, separados por comas)" ;;
+	remotes) echo "redes no válidas (hasta 16 redes CIDR separadas por comas, p. ej. 192.168.50.0/24)" ;;
+	origen) echo "origen no válido" ;;
+	*) echo "campo desconocido" ;;
+	esac
+}
+
+# Línea de cliente completa. Escribe el error y devuelve 1
+fnc_vpn_client_valid() {
+	local -a c
+	local tubs="${1//[^|]/}" i=0 k
+	if [ ${#tubs} -ne 9 ]; then
+		echo "cliente con un número de campos incorrecto"
+		return 1
+	fi
+	IFS='|' read -r -a c <<< "$1"
+	for k in $VPN_CAMPS; do
+		fnc_vpn_valida_camp "$k" "${c[$i]}" || { echo "cliente ${c[0]:0:32}: $k: $(fnc_vpn_text_error_camp "$k")"; return 1; }
+		i=$((i + 1))
+	done
+}
+
+# Línea de cliente → array asociativo (nameref). $1 línea, $2 nombre del array
+fnc_vpn_parse() {
+	local -a _v
+	local -n _d="$2"
+	local _i=0 _k
+	IFS='|' read -r -a _v <<< "$1"
+	_d=()
+	for _k in $VPN_CAMPS; do _d[$_k]="${_v[$_i]}"; _i=$((_i + 1)); done
+}
+
+# Array asociativo (nameref) → línea de cliente
+fnc_vpn_linia() {
+	local -n _d="$1"
+	local _k _l=""
+	for _k in $VPN_CAMPS; do _l+="${_d[$_k]}|"; done
+	echo "${_l%|}"
+}
+
+######################################################################
+###  Configuración (vpn.conf)
+######################################################################
+
+# Lee vpn.conf sin ejecutarlo: VPN[clave] y VPN_CL (líneas de clientes). Los
+# valores no válidos se cambian por el de por defecto; los clientes no válidos
+# se descartan. $1: otro archivo
+fnc_vpn_llegir_conf() {
+	local fitxer="${1:-$VPN_CONF}" clau linia v
+	declare -gA VPN=()
+	VPN_CL=()
+	for clau in $VPN_CLAUS; do VPN[$clau]="${VPN_DEFECTE[$clau]}"; done
+	[ -f "$fitxer" ] || return 0
+	while IFS= read -r linia || [ -n "$linia" ]; do
+		if [[ "$linia" =~ ^VPN_CLIENT=(.*)$ ]]; then
+			# (la validación usa =~ y cambia BASH_REMATCH)
+			v=${BASH_REMATCH[1]}
+			fnc_vpn_client_valid "$v" >/dev/null && VPN_CL+=("$v")
+			continue
+		fi
+		[[ "$linia" =~ ^VPN_([A-Z0-9_]+)=(.*)$ ]] || continue
+		clau=${BASH_REMATCH[1]}; v=${BASH_REMATCH[2]%"${BASH_REMATCH[2]##*[![:space:]]}"}
+		[[ " $VPN_CLAUS " == *" $clau "* ]] || continue
+		fnc_vpn_valida "$clau" "$v" && VPN[$clau]="$v"
+	done < "$fitxer"
+	return 0
+}
+
+# Comprueba un vpn.conf de fuera (paquete importado): solo comentarios, claves
+# conocidas con valores válidos y clientes válidos
+fnc_vpn_conf_valida() {
+	local linia clau v err n=0
+	while IFS= read -r linia || [ -n "$linia" ]; do
+		[[ "$linia" =~ ^[[:space:]]*(#.*)?$ ]] && continue
+		if [[ "$linia" =~ ^VPN_CLIENT=([A-Za-z0-9.,:/_|+=-]*)$ ]]; then
+			err=$(fnc_vpn_client_valid "${BASH_REMATCH[1]}") || { echo "$err"; return 1; }
+			n=$((n + 1))
+			[ "$n" -le "$VPN_MAX_CLIENTS" ] || { echo "demasiados clientes"; return 1; }
+			continue
+		fi
+		[[ "$linia" =~ ^VPN_([A-Z0-9_]+)=([A-Za-z0-9.,:/_-]*)$ ]] || { echo "línea no válida: ${linia:0:60}"; return 1; }
+		clau=${BASH_REMATCH[1]}; v=${BASH_REMATCH[2]}
+		[[ " $VPN_CLAUS " == *" $clau "* ]] || { echo "clave desconocida: VPN_$clau"; return 1; }
+		fnc_vpn_valida "$clau" "$v" || { echo "VPN_$clau: $(fnc_vpn_text_error "$clau")"; return 1; }
+	done < "$1"
+}
+
+fnc_vpn_escriure_conf() {
+	local clau tmp l
+	tmp=$(mktemp "$VPN_CONF.XXXXXX")
+	{
+		echo "# Gestión interna → VPN WireGuard (se guarda desde la web; se lee sin ejecutarlo)"
+		echo "# Las claves privadas no están aquí: están en $VPN_DIR_CLAUS (solo root)"
+		echo "# VPN_CLIENT=nom|ip|clave_pública|psk|keepalive|túnel(complet/dividit)|acceso|redes_remotas|activo|origen_clave"
+		for clau in $VPN_CLAUS; do
+			echo "VPN_$clau=${VPN[$clau]}"
+		done
+		for l in "${VPN_CL[@]}"; do
+			echo "VPN_CLIENT=$l"
+		done
+	} > "$tmp"
+	chmod 644 "$tmp"
+	mv "$tmp" "$VPN_CONF"
+}
+
+fnc_vpn_mostrar() {
+	local clau
+	fnc_vpn_llegir_conf
+	for clau in $VPN_CLAUS; do
+		echo "${clau,,}|${VPN[$clau]}"
+	done
+	echo "clau_publica|$(fnc_vpn_publica_servidor)"
+}
+
+######################################################################
+###  Redes
+######################################################################
+
+# Red de la VPN: VPN_XN (red), VPN_BN (difusión), VPN_PREF, VPN_IP_ROUTER (.1)
+fnc_vpn_xarxa() {
+	VPN_PREF=${VPN[XARXA]#*/}
+	VPN_XN=$(fnc_ip2n "${VPN[XARXA]%/*}")
+	VPN_BN=$((VPN_XN | (0xFFFFFFFF >> VPN_PREF)))
+	VPN_IP_ROUTER=$(fnc_n2ip $((VPN_XN + 1)))
+}
+
+# IP válida para un cliente: dentro de la red, sin ser la red, la del router ni la de difusión
+fnc_vpn_dins() {
+	local n
+	n=$(fnc_ip2n "$1")
+	[ "$n" -gt $((VPN_XN + 1)) ] && [ "$n" -lt "$VPN_BN" ]
+}
+
+fnc_vpn_solapen() {
+	local a="$1" b="$2" na nb p
+	p=${a#*/}; [ "${b#*/}" -lt "$p" ] && p=${b#*/}
+	na=$(fnc_ip2n "${a%/*}"); nb=$(fnc_ip2n "${b%/*}")
+	[ $(((na ^ nb) >> (32 - p))) -eq 0 ]
+}
+
+# Primera IP libre para un cliente
+fnc_vpn_ip_lliure() {
+	local n l usades=" "
+	local -A c=()
+	for l in "${VPN_CL[@]}"; do
+		fnc_vpn_parse "$l" c
+		usades+="$(fnc_ip2n "${c[ip]}") "
+	done
+	for ((n = VPN_XN + 2; n < VPN_BN; n++)); do
+		[[ "$usades" == *" $n "* ]] || { fnc_n2ip "$n"; return 0; }
+	done
+	return 1
+}
+
+# VLANs de la LAN: interfaz|red|nombre
+fnc_vpn_vlans() {
+	sqlite3 "$DIR_BD/$BD" "SELECT l.if_lan || '|' || l.ip_xarxa || '|' || v.nom FROM lan l JOIN vlan v ON v.lan_id = l.id ORDER BY v.bridge, v.vid;" 2>/dev/null
+}
+
+fnc_vpn_wan_conf() {
+	sed -n "s/^WAN_$1=//p" "$DIR_WAN/wan.conf" 2>/dev/null | tail -n 1
+}
+
+# Direcciones (CIDR) de la interfaz WAN
+fnc_vpn_wan_adreces() {
+	local w
+	w=$(fnc_vpn_wan_conf INT)
+	[ -n "$w" ] && command ip -4 -o addr show dev "$w" 2>/dev/null | awk '{print $4}'
+}
+
+# Tipo de una IPv4: privada (RFC 1918), cgnat (100.64.0.0/10), publica u otra
+# (loopback, enlace local, multidifusión...)
+fnc_vpn_tipus_ip() {
+	local n
+	n=$(fnc_ip2n "$1")
+	if (((n >> 24) == 10 || (n >> 20) == 2753 || (n >> 16) == 49320)); then
+		echo privada
+	elif (((n >> 22) == 401)); then
+		echo cgnat
+	elif (((n >> 24) == 0 || (n >> 24) == 127 || (n >> 16) == 43518 || (n >> 28) >= 14)); then
+		echo altra
+	else
+		echo publica
+	fi
+}
+
+# Comprueba que todo encaje (red de la VPN, IPs y redes de los clientes).
+# Escribe una línea "Error: ..." por problema
+fnc_vpn_comprova() {
+	local l x i a nom adreca noms=" " ips=" " claus=" "
+	local -a rem=() vlans=()
+	local -A c=()
+	fnc_vpn_xarxa
+	mapfile -t vlans < <(fnc_vpn_vlans)
+	for a in "${vlans[@]}"; do
+		IFS='|' read -r i x nom <<< "$a"
+		fnc_vpn_solapen "${VPN[XARXA]}" "$x" && echo "Error: la red de la VPN (${VPN[XARXA]}) se solapa con la VLAN $nom ($x): cámbiala en Configuración"
+	done
+	for adreca in $(fnc_vpn_wan_adreces); do
+		x=$(fnc_xarxa_de "$adreca")
+		fnc_vpn_solapen "${VPN[XARXA]}" "$x" && echo "Error: la red de la VPN (${VPN[XARXA]}) se solapa con la red de la WAN ($x): cámbiala en Configuración"
+	done
+	for l in "${VPN_CL[@]}"; do
+		fnc_vpn_parse "$l" c
+		fnc_vpn_dins "${c[ip]}" || echo "Error: la IP ${c[ip]} del cliente ${c[nom]} no vale en la red de la VPN (${VPN[XARXA]}; la $VPN_IP_ROUTER es del router)"
+		[[ "$noms" == *" ${c[nom]} "* ]] && echo "Error: hay dos clientes que se llaman ${c[nom]}"
+		[[ "$ips" == *" ${c[ip]} "* ]] && echo "Error: la IP ${c[ip]} está repetida (cliente ${c[nom]})"
+		[[ "$claus" == *" ${c[clau]} "* ]] && echo "Error: el cliente ${c[nom]} tiene la misma clave pública que otro"
+		noms+="${c[nom]} "; ips+="${c[ip]} "; claus+="${c[clau]} "
+		for x in ${c[remotes]//,/ }; do
+			fnc_vpn_solapen "$x" "${VPN[XARXA]}" && echo "Error: la red $x (detrás de ${c[nom]}) se solapa con la de la VPN"
+			for a in "${vlans[@]}"; do
+				IFS='|' read -r i adreca nom <<< "$a"
+				fnc_vpn_solapen "$x" "$adreca" && echo "Error: la red $x (detrás de ${c[nom]}) se solapa con la VLAN $nom ($adreca)"
+			done
+			for a in "${rem[@]}"; do
+				fnc_vpn_solapen "$x" "${a%%|*}" && echo "Error: la red $x (detrás de ${c[nom]}) se solapa con ${a%%|*} (detrás de ${a#*|})"
+			done
+			rem+=("$x|${c[nom]}")
+		done
+	done
+	return 0
+}
+
+######################################################################
+###  Claves
+######################################################################
+
+fnc_vpn_wg() {
+	command -v wg >/dev/null 2>&1
+}
+
+fnc_vpn_dir_claus() {
+	mkdir -p "$VPN_DIR_CLIENTS" && chmod 700 "$VPN_DIR_CLAUS" "$VPN_DIR_CLIENTS"
+}
+
+# Crea la clave privada del servidor si no existe
+fnc_vpn_clau_servidor() {
+	[ -s "$VPN_CLAU_SERVIDOR" ] && return 0
+	fnc_vpn_wg && fnc_vpn_dir_claus || return 1
+	(umask 077 && wg genkey > "$VPN_CLAU_SERVIDOR.tmp") && mv -f "$VPN_CLAU_SERVIDOR.tmp" "$VPN_CLAU_SERVIDOR"
+}
+
+fnc_vpn_publica_servidor() {
+	[ -s "$VPN_CLAU_SERVIDOR" ] && fnc_vpn_wg && wg pubkey < "$VPN_CLAU_SERVIDOR" 2>/dev/null
+}
+
+# Nueva clave privada en $1 (archivo); escribe la pública
+fnc_vpn_genera_clau() {
+	(umask 077 && wg genkey > "$1") && wg pubkey < "$1"
+}
+
+fnc_vpn_genera_psk() {
+	(umask 077 && wg genpsk > "$1")
+}
+
+fnc_vpn_fitxer_clau() { echo "$VPN_DIR_CLIENTS/$1.key"; }
+fnc_vpn_fitxer_psk() { echo "$VPN_DIR_CLIENTS/$1.psk"; }
+
+######################################################################
+###  Servidor
+######################################################################
+
+# Interfaz en marcha (la que se creó al arrancar)
+fnc_vpn_if_actiu() {
+	local ifc
+	ifc=$(cat "$VPN_IF_RUN" 2>/dev/null)
+	[ -n "$ifc" ] && command ip link show "$ifc" &>/dev/null && echo "$ifc"
+}
+
+fnc_vpn_actiu() {
+	[ -n "$(fnc_vpn_if_actiu)" ]
+}
+
+# Un cliente en la interfaz $1 (nameref $2): clave, IPs permitidas y clave precompartida
+fnc_vpn_peer_set() {
+	local ifc="$1" allowed r psk=/dev/null f
+	local -n _p="$2"
+	allowed="${_p[ip]}/32"
+	for r in ${_p[remotes]//,/ }; do allowed+=",$r"; done
+	f=$(fnc_vpn_fitxer_psk "${_p[nom]}")
+	[ "${_p[psk]}" = 1 ] && [ -s "$f" ] && psk="$f"
+	wg set "$ifc" peer "${_p[clau]}" preshared-key "$psk" allowed-ips "$allowed"
+}
+
+# Rutas a las redes que hay detrás de los clientes (sede a sede)
+fnc_vpn_rutes() {
+	local ifc="$1" r l
+	local -A c=()
+	for r in $(command ip -4 route show dev "$ifc" 2>/dev/null | grep -v 'proto kernel' | awk '{print $1}'); do
+		ip route del "$r" dev "$ifc"
+	done
+	for l in "${VPN_CL[@]}"; do
+		fnc_vpn_parse "$l" c
+		[ "${c[actiu]}" = 1 ] || continue
+		for r in ${c[remotes]//,/ }; do
+			ip route replace "$r" dev "$ifc"
+		done
+	done
+}
+
+# Reglas nftables de la VPN (tabla propia, se cambia de golpe)
+fnc_vpn_regles() {
+	local ifc="${VPN[INTERFICIE]}" wan l a x origen desti
+	local -A c=() xarxa_de=()
+	fnc_vpn_xarxa
+	while IFS='|' read -r a x _; do
+		[ -n "$a" ] && xarxa_de[$a]=$x
+	done < <(fnc_vpn_vlans)
+	wan=$(fnc_vpn_wan_conf INT)
+
+	echo "table inet $VPN_TAULA"
+	echo "delete table inet $VPN_TAULA"
+	echo "table inet $VPN_TAULA {"
+	echo "	chain input {"
+	echo "		type filter hook input priority filter; policy accept;"
+	echo "		iifname \"$ifc\" ct state established,related accept"
+	echo "		iifname \"$ifc\" ct state invalid drop"
+	# El servicio de órdenes (sin autenticación, solo para la web local) nunca desde la VPN
+	echo "		iifname \"$ifc\" tcp dport $VPN_PORT_SRV drop comment \"servicio dvelazquez_srv\""
+	for l in "${VPN_CL[@]}"; do
+		fnc_vpn_parse "$l" c
+		[ "${c[actiu]}" = 1 ] || continue
+		[[ ",${c[acces]}," == *",router,"* ]] || continue
+		origen="${c[ip]}${c[remotes]:+,${c[remotes]}}"
+		echo "		iifname \"$ifc\" ip saddr { $origen } accept comment \"${c[nom]}: router\""
+	done
+	# Ping solo a la IP del router en la VPN (para comprobar el túnel), no a sus IPs de las VLANs
+	echo "		iifname \"$ifc\" ip daddr $VPN_IP_ROUTER icmp type echo-request accept"
+	echo "		iifname \"$ifc\" drop"
+	echo "	}"
+	echo "	chain forward {"
+	echo "		type filter hook forward priority filter; policy accept;"
+	if [ "${VPN[MSS]}" = 1 ]; then
+		echo "		iifname \"$ifc\" tcp flags & (syn | rst) == syn tcp option maxseg size set rt mtu"
+		echo "		oifname \"$ifc\" tcp flags & (syn | rst) == syn tcp option maxseg size set rt mtu"
+	fi
+	echo "		iifname \"$ifc\" ct state established,related accept"
+	echo "		oifname \"$ifc\" ct state established,related accept"
+	echo "		iifname \"$ifc\" ct state invalid drop"
+	for l in "${VPN_CL[@]}"; do
+		fnc_vpn_parse "$l" c
+		[ "${c[actiu]}" = 1 ] || continue
+		origen="${c[ip]}${c[remotes]:+,${c[remotes]}}"
+		desti=""
+		for a in ${c[acces]//,/ }; do
+			[ -n "${xarxa_de[$a]}" ] && desti+="${desti:+, }${xarxa_de[$a]}"
+		done
+		[ -n "$desti" ] && echo "		iifname \"$ifc\" ip saddr { $origen } ip daddr { $desti } accept comment \"${c[nom]}: VLANs\""
+		if [[ ",${c[acces]}," == *",inet,"* ]] && [ -n "$wan" ]; then
+			echo "		iifname \"$ifc\" ip saddr { $origen } oifname \"$wan\" accept comment \"${c[nom]}: Internet\""
+		fi
+	done
+	[ "${VPN[ENTRE_CLIENTS]}" = 1 ] && echo "		iifname \"$ifc\" oifname \"$ifc\" accept comment \"clientes entre ellos\""
+	echo "		iifname \"$ifc\" drop"
+	[ "${VPN[LAN_INICIA]}" = 1 ] || echo "		oifname \"$ifc\" drop comment \"la LAN no abre conexiones hacia la VPN\""
+	echo "	}"
+	echo "}"
+}
+
+fnc_vpn_nft() {
+	local f err
+	f=$(mktemp)
+	fnc_vpn_regles > "$f"
+	if ! err=$(command nft -c -f "$f" 2>&1); then
+		echo "Error: las reglas del cortafuegos de la VPN no son válidas: $(head -n 3 <<< "$err" | tr '\n' ' ')"
+		rm -f "$f"
+		return 1
+	fi
+	command nft -f "$f"
+	local rc=$?
+	rm -f "$f"
+	return $rc
+}
+
+# Para la VPN sin tocar la configuración
+fnc_vpn_aturar() {
+	local ifc
+	fnc_vpn_llegir_conf
+	ifc=$(cat "$VPN_IF_RUN" 2>/dev/null)
+	# Sin el archivo (p. ej. /run borrado): la interfaz configurada, si es WireGuard
+	[ -z "$ifc" ] && command ip -d link show "${VPN[INTERFICIE]}" 2>/dev/null | grep -qw wireguard && ifc=${VPN[INTERFICIE]}
+	if [ -n "$ifc" ] && command ip link show "$ifc" &>/dev/null; then
+		ip link del "$ifc"
+		echo "VPN detenida"
+	fi
+	rm -f "$VPN_IF_RUN"
+	command nft list table inet "$VPN_TAULA" &>/dev/null && command nft delete table inet "$VPN_TAULA"
+	return 0
+}
+
+# Arranca (o para) la VPN según la configuración
+fnc_vpn_aplicar() {
+	local err l ifc vius n=0
+	local -A c=()
+	fnc_vpn_aturar >/dev/null
+	fnc_vpn_llegir_conf
+	fnc_vpn_xarxa
+
+	if [ "${VPN[ACTIU]}" != 1 ]; then
+		echo "VPN desactivada"
+		return 0
+	fi
+	# Va con la LAN
+	if ! command ip link show br0 &>/dev/null; then
+		echo "VPN: arrancará al iniciar la LAN"
+		return 0
+	fi
+	if ! fnc_vpn_wg; then
+		echo "Error: falta WireGuard (paquete wireguard-tools): sudo apt install wireguard-tools"
+		return 1
+	fi
+	err=$(fnc_vpn_comprova)
+	if [ -n "$err" ]; then
+		head -n 5 <<< "$err"
+		return 1
+	fi
+	ifc=${VPN[INTERFICIE]}
+	if command ip link show "$ifc" &>/dev/null; then
+		echo "Error: ya hay una interfaz $ifc que no es de DVelázquez: pon otro nombre a la interfaz de la VPN"
+		return 1
+	fi
+	vius=$(command ss -Hulpn "sport = :${VPN[PORT]}" 2>/dev/null)
+	if [ -n "$vius" ]; then
+		echo "Error: el puerto UDP ${VPN[PORT]} ya lo usa otro programa$(grep -o 'users:(("[^"]*"' <<< "$vius" | head -n 1 | cut -d'"' -f2 | sed 's/^/: /')"
+		return 1
+	fi
+	if ! fnc_vpn_clau_servidor; then
+		echo "Error: no se ha podido crear la clave del servidor en $VPN_DIR_CLAUS"
+		return 1
+	fi
+
+	mkdir -p "$VPN_DIR_RUN"
+	if ! ip link add "$ifc" type wireguard; then
+		echo "Error: no se puede crear la interfaz WireGuard: el núcleo no tiene el módulo wireguard"
+		return 1
+	fi
+	echo "$ifc" > "$VPN_IF_RUN"
+	if ! wg set "$ifc" listen-port "${VPN[PORT]}" private-key "$VPN_CLAU_SERVIDOR"; then
+		fnc_vpn_aturar >/dev/null
+		echo "Error: no se ha podido configurar $ifc (puerto ${VPN[PORT]})"
+		return 1
+	fi
+	ip addr add "$VPN_IP_ROUTER/$VPN_PREF" dev "$ifc"
+	[ "${VPN[MTU]}" != 0 ] && ip link set "$ifc" mtu "${VPN[MTU]}"
+	for l in "${VPN_CL[@]}"; do
+		fnc_vpn_parse "$l" c
+		[ "${c[actiu]}" = 1 ] || continue
+		fnc_vpn_peer_set "$ifc" c && n=$((n + 1))
+	done
+	ip link set "$ifc" up
+	fnc_vpn_rutes "$ifc"
+	if ! fnc_vpn_nft; then
+		fnc_vpn_aturar >/dev/null
+		return 1
+	fi
+	echo "VPN WireGuard activa: $ifc, UDP ${VPN[PORT]}, red ${VPN[XARXA]} ($n cliente(s) activo(s))"
+}
+
+# Aplica los cambios de clientes a la VPN en marcha sin cortar a los demás
+fnc_vpn_sincronitza() {
+	local ifc l pub volguts=" "
+	local -A c=()
+	ifc=$(fnc_vpn_if_actiu) || return 0
+	if [ "$ifc" != "${VPN[INTERFICIE]}" ]; then
+		fnc_vpn_aplicar
+		return
+	fi
+	for l in "${VPN_CL[@]}"; do
+		fnc_vpn_parse "$l" c
+		[ "${c[actiu]}" = 1 ] || continue
+		fnc_vpn_peer_set "$ifc" c
+		volguts+="${c[clau]} "
+	done
+	for pub in $(wg show "$ifc" peers 2>/dev/null); do
+		[[ "$volguts" == *" $pub "* ]] || wg set "$ifc" peer "$pub" remove
+	done
+	fnc_vpn_rutes "$ifc"
+	fnc_vpn_nft || return 1
+	echo "Cambios aplicados a la VPN en marcha"
+}
+
+######################################################################
+###  Opciones del servidor
+######################################################################
+
+# gestio vpn guardar clave=valor [clave=valor...]
+fnc_vpn_guardar() {
+	local parell clau v err antiga l n_ip i reiniciar=0
+	local -A c=()
+	if [ $# -eq 0 ]; then
+		echo "Error: falta clave=valor (claves: ${VPN_CLAUS,,})"
+		return 1
+	fi
+	fnc_vpn_llegir_conf
+	antiga=${VPN[XARXA]}
+	for parell in "$@"; do
+		[[ "$parell" == *=* ]] || { echo "Error: '$parell' no es clave=valor"; return 1; }
+		clau=${parell%%=*}; clau=${clau^^}; v=${parell#*=}
+		[[ " $VPN_CLAUS " == *" $clau "* ]] || { echo "Error: clave desconocida: ${clau,,}"; return 1; }
+		[ "$clau" = ACTIU ] && { echo "Error: para encender o apagar la VPN usa activar / desactivar"; return 1; }
+		fnc_vpn_valida "$clau" "$v" || { echo "Error: ${clau,,}: $(fnc_vpn_text_error "$clau")"; return 1; }
+		VPN[$clau]="$v"
+	done
+
+	# Otra red: los clientes conservan su número dentro de la red (10.8.0.5 → 10.9.0.5)
+	if [ "${VPN[XARXA]}" != "$antiga" ] && [ ${#VPN_CL[@]} -gt 0 ]; then
+		fnc_vpn_xarxa
+		local xn_antiga
+		xn_antiga=$(fnc_ip2n "${antiga%/*}")
+		for i in "${!VPN_CL[@]}"; do
+			fnc_vpn_parse "${VPN_CL[$i]}" c
+			n_ip=$(fnc_n2ip $((VPN_XN + $(fnc_ip2n "${c[ip]}") - xn_antiga)))
+			if ! fnc_vpn_dins "$n_ip"; then
+				echo "Error: el cliente ${c[nom]} (${c[ip]}) no cabe en la red ${VPN[XARXA]}: usa una red más grande o cambia antes su IP"
+				return 1
+			fi
+			c[ip]=$n_ip
+			VPN_CL[$i]=$(fnc_vpn_linia c)
+		done
+		echo "Las IPs de los clientes pasan a la red ${VPN[XARXA]}"
+	fi
+	err=$(fnc_vpn_comprova)
+	if [ -n "$err" ]; then
+		head -n 5 <<< "$err"
+		return 1
+	fi
+	fnc_vpn_escriure_conf
+	echo "OK Configuración de la VPN guardada. Si has cambiado el puerto, la dirección pública, la red, el DNS o la MTU, vuelve a pasar la configuración a los clientes"
+	[ "${VPN[ACTIU]}" = 1 ] && fnc_vpn_aplicar
+	return 0
+}
+
+fnc_vpn_activar() {
+	local err
+	fnc_vpn_llegir_conf
+	if [ "$1" = 1 ]; then
+		fnc_vpn_wg || { echo "Error: falta WireGuard (paquete wireguard-tools): sudo apt install wireguard-tools"; return 1; }
+		err=$(fnc_vpn_comprova)
+		[ -n "$err" ] && { head -n 5 <<< "$err"; return 1; }
+	fi
+	VPN[ACTIU]=$1
+	fnc_vpn_escriure_conf
+	[ "$1" = 1 ] && echo "OK VPN activada" || echo "OK VPN desactivada"
+	fnc_vpn_aplicar
+}
+
+# Nueva clave del servidor
+fnc_vpn_claus_servidor() {
+	local ifc
+	fnc_vpn_llegir_conf
+	fnc_vpn_wg || { echo "Error: falta WireGuard (paquete wireguard-tools)"; return 1; }
+	fnc_vpn_dir_claus
+	rm -f "$VPN_CLAU_SERVIDOR"
+	fnc_vpn_clau_servidor || { echo "Error: no se ha podido crear la clave"; return 1; }
+	echo "OK Nueva clave del servidor: todos los clientes necesitan su configuración nueva"
+	ifc=$(fnc_vpn_if_actiu) && wg set "$ifc" private-key "$VPN_CLAU_SERVIDOR"
+	return 0
+}
+
+######################################################################
+###  Clientes
+######################################################################
+
+# Índice del cliente $1 en VPN_CL (o 1 si no existe)
+fnc_vpn_index() {
+	local i
+	local -A c=()
+	for i in "${!VPN_CL[@]}"; do
+		fnc_vpn_parse "${VPN_CL[$i]}" c
+		[ "${c[nom]}" = "$1" ] && { echo "$i"; return 0; }
+	done
+	return 1
+}
+
+# Lee los clave=valor de un cliente sobre el array (nameref) $1. Campos permitidos en $2
+fnc_vpn_args_client() {
+	local -n _c="$1"
+	local permesos="$2" parell k v
+	shift 2
+	for parell in "$@"; do
+		[[ "$parell" == *=* ]] || { echo "Error: '$parell' no es campo=valor"; return 1; }
+		k=${parell%%=*}; k=${k,,}; v=${parell#*=}
+		[[ " $permesos " == *" $k "* ]] || { echo "Error: campo desconocido: $k"; return 1; }
+		_c[$k]="$v"
+	done
+}
+
+fnc_vpn_valida_client_nou() {
+	local -n _c="$1"
+	local k
+	for k in nom psk keepalive tunel acces remotes actiu; do
+		fnc_vpn_valida_camp "$k" "${_c[$k]}" || { echo "Error: $k: $(fnc_vpn_text_error_camp "$k")"; return 1; }
+	done
+	if [ "${_c[ip]}" != auto ]; then
+		fnc_valida_ip "${_c[ip]}" && fnc_vpn_dins "${_c[ip]}" ||
+			{ echo "Error: ip: IP no válida para un cliente de la red ${VPN[XARXA]} (la $VPN_IP_ROUTER es del router)"; return 1; }
+	fi
+}
+
+# client afegir nom=... [ip=auto|IP] [clau=router|<pública>] [psk=1] ...
+fnc_vpn_client_afegir() {
+	local err pub tmp_clau="" tmp_psk=""
+	local -A c=([nom]="" [ip]=auto [clau]=router [psk]=1 [tunel]=complet [acces]="$VPN_ACCES_DEFECTE" [remotes]="" [actiu]=1 [origen]=router)
+	fnc_vpn_llegir_conf
+	fnc_vpn_xarxa
+	c[keepalive]=${VPN[KEEPALIVE]}
+	fnc_vpn_args_client c "nom ip clau psk keepalive tunel acces remotes actiu" "$@" || return 1
+	[ -n "${c[nom]}" ] || { echo "Error: falta el nombre del cliente (nom=...)"; return 1; }
+	fnc_vpn_valida_client_nou c || return 1
+	fnc_vpn_index "${c[nom]}" >/dev/null && { echo "Error: ya hay un cliente que se llama ${c[nom]}"; return 1; }
+	[ ${#VPN_CL[@]} -lt "$VPN_MAX_CLIENTS" ] || { echo "Error: como máximo $VPN_MAX_CLIENTS clientes"; return 1; }
+	if [ "${c[ip]}" = auto ]; then
+		c[ip]=$(fnc_vpn_ip_lliure) || { echo "Error: no quedan IPs libres en la red de la VPN (${VPN[XARXA]})"; return 1; }
+	fi
+	if [ "${c[clau]}" != router ]; then
+		fnc_vpn_valida_camp clau "${c[clau]}" || { echo "Error: clau: $(fnc_vpn_text_error_camp clau)"; return 1; }
+		c[origen]=client
+	fi
+	if [ "${c[clau]}" = router ] || [ "${c[psk]}" = 1 ]; then
+		fnc_vpn_wg || { echo "Error: falta WireGuard (paquete wireguard-tools) para crear las claves"; return 1; }
+		fnc_vpn_dir_claus || { echo "Error: no se puede crear $VPN_DIR_CLIENTS"; return 1; }
+	fi
+	if [ "${c[clau]}" = router ]; then
+		tmp_clau=$(mktemp "$VPN_DIR_CLIENTS/.clau.XXXXXX")
+		pub=$(fnc_vpn_genera_clau "$tmp_clau") || { rm -f "$tmp_clau"; echo "Error: no se han podido crear las claves"; return 1; }
+		c[clau]=$pub
+	fi
+	if [ "${c[psk]}" = 1 ]; then
+		tmp_psk=$(mktemp "$VPN_DIR_CLIENTS/.psk.XXXXXX")
+		fnc_vpn_genera_psk "$tmp_psk"
+	fi
+
+	VPN_CL+=("$(fnc_vpn_linia c)")
+	err=$(fnc_vpn_comprova)
+	if [ -n "$err" ]; then
+		rm -f "$tmp_clau" "$tmp_psk"
+		head -n 5 <<< "$err"
+		return 1
+	fi
+	rm -f "$(fnc_vpn_fitxer_clau "${c[nom]}")" "$(fnc_vpn_fitxer_psk "${c[nom]}")"
+	[ -n "$tmp_clau" ] && mv -f "$tmp_clau" "$(fnc_vpn_fitxer_clau "${c[nom]}")"
+	[ -n "$tmp_psk" ] && mv -f "$tmp_psk" "$(fnc_vpn_fitxer_psk "${c[nom]}")"
+	fnc_vpn_escriure_conf
+	echo "OK Cliente ${c[nom]} añadido (IP ${c[ip]})$([ "${c[origen]}" = router ] && echo ": descarga su configuración o escanea el QR")"
+	fnc_vpn_sincronitza
+	return 0
+}
+
+# client modificar nom=... campo=valor...
+fnc_vpn_client_modificar() {
+	local i err nom="" parell psk_antic
+	local -A c=()
+	fnc_vpn_llegir_conf
+	fnc_vpn_xarxa
+	for parell in "$@"; do [[ "$parell" == nom=* ]] && nom=${parell#nom=}; done
+	i=$(fnc_vpn_index "$nom") || { echo "Error: no existe el cliente ${nom:-(falta nom=...)}"; return 1; }
+	fnc_vpn_parse "${VPN_CL[$i]}" c
+	psk_antic=${c[psk]}
+	fnc_vpn_args_client c "nom ip psk keepalive tunel acces remotes actiu" "$@" || return 1
+	[ "${c[ip]}" = auto ] && { echo "Error: ip: indica la IP"; return 1; }
+	fnc_vpn_valida_client_nou c || return 1
+	if [ "${c[psk]}" = 1 ] && [ "$psk_antic" != 1 ]; then
+		fnc_vpn_wg && fnc_vpn_dir_claus || { echo "Error: falta WireGuard (paquete wireguard-tools)"; return 1; }
+	fi
+	VPN_CL[$i]=$(fnc_vpn_linia c)
+	err=$(fnc_vpn_comprova)
+	[ -n "$err" ] && { head -n 5 <<< "$err"; return 1; }
+	if [ "${c[psk]}" = 1 ] && [ "$psk_antic" != 1 ]; then
+		fnc_vpn_genera_psk "$(fnc_vpn_fitxer_psk "$nom")"
+	elif [ "${c[psk]}" != 1 ]; then
+		rm -f "$(fnc_vpn_fitxer_psk "$nom")"
+	fi
+	fnc_vpn_escriure_conf
+	echo "OK Cliente $nom guardado$([ "${c[psk]}" != "$psk_antic" ] && echo ": su configuración ha cambiado, vuelve a pasársela")"
+	fnc_vpn_sincronitza
+	return 0
+}
+
+fnc_vpn_client_esborrar() {
+	local i
+	fnc_vpn_llegir_conf
+	i=$(fnc_vpn_index "$1") || { echo "Error: no existe el cliente $1"; return 1; }
+	unset 'VPN_CL[$i]'
+	VPN_CL=("${VPN_CL[@]}")
+	fnc_vpn_escriure_conf
+	rm -f "$(fnc_vpn_fitxer_clau "$1")" "$(fnc_vpn_fitxer_psk "$1")"
+	echo "OK Cliente $1 borrado"
+	fnc_vpn_sincronitza
+	return 0
+}
+
+fnc_vpn_client_actiu() {
+	local i
+	local -A c=()
+	fnc_vpn_llegir_conf
+	i=$(fnc_vpn_index "$1") || { echo "Error: no existe el cliente $1"; return 1; }
+	fnc_vpn_parse "${VPN_CL[$i]}" c
+	c[actiu]=$2
+	VPN_CL[$i]=$(fnc_vpn_linia c)
+	fnc_vpn_escriure_conf
+	[ "$2" = 1 ] && echo "OK Cliente $1 activado" || echo "OK Cliente $1 desactivado: ya no puede conectarse"
+	fnc_vpn_sincronitza
+	return 0
+}
+
+# client claus <nom>: claves nuevas creadas por el router (y clave precompartida nueva)
+fnc_vpn_client_claus() {
+	local i pub tmp
+	local -A c=()
+	fnc_vpn_llegir_conf
+	i=$(fnc_vpn_index "$1") || { echo "Error: no existe el cliente $1"; return 1; }
+	fnc_vpn_wg && fnc_vpn_dir_claus || { echo "Error: falta WireGuard (paquete wireguard-tools)"; return 1; }
+	fnc_vpn_parse "${VPN_CL[$i]}" c
+	tmp=$(mktemp "$VPN_DIR_CLIENTS/.clau.XXXXXX")
+	pub=$(fnc_vpn_genera_clau "$tmp") || { rm -f "$tmp"; echo "Error: no se han podido crear las claves"; return 1; }
+	mv -f "$tmp" "$(fnc_vpn_fitxer_clau "$1")"
+	[ "${c[psk]}" = 1 ] && fnc_vpn_genera_psk "$(fnc_vpn_fitxer_psk "$1")"
+	c[clau]=$pub
+	c[origen]=router
+	VPN_CL[$i]=$(fnc_vpn_linia c)
+	fnc_vpn_escriure_conf
+	echo "OK Claves nuevas para $1: la configuración anterior ya no sirve, pásale la nueva"
+	fnc_vpn_sincronitza
+	return 0
+}
+
+# client clau <nom> <pública>: el cliente ha creado sus claves (el router no guarda la privada)
+fnc_vpn_client_clau() {
+	local i err
+	local -A c=()
+	fnc_vpn_llegir_conf
+	i=$(fnc_vpn_index "$1") || { echo "Error: no existe el cliente $1"; return 1; }
+	fnc_vpn_valida_camp clau "$2" || { echo "Error: $(fnc_vpn_text_error_camp clau)"; return 1; }
+	fnc_vpn_parse "${VPN_CL[$i]}" c
+	c[clau]=$2
+	c[origen]=client
+	VPN_CL[$i]=$(fnc_vpn_linia c)
+	err=$(fnc_vpn_comprova)
+	[ -n "$err" ] && { head -n 5 <<< "$err"; return 1; }
+	rm -f "$(fnc_vpn_fitxer_clau "$1")"
+	fnc_vpn_escriure_conf
+	echo "OK Clave pública de $1 cambiada: el router ya no guarda su clave privada"
+	fnc_vpn_sincronitza
+	return 0
+}
+
+# client oblida <nom>: borra la clave privada guardada (ya se ha pasado al cliente)
+fnc_vpn_client_oblida() {
+	fnc_vpn_llegir_conf
+	fnc_vpn_index "$1" >/dev/null || { echo "Error: no existe el cliente $1"; return 1; }
+	rm -f "$(fnc_vpn_fitxer_clau "$1")"
+	echo "OK El router ya no guarda la clave privada de $1: su configuración solo la tiene el cliente"
+}
+
+# Redes que el cliente manda por el túnel (AllowedIPs de su lado)
+fnc_vpn_allowed_client() {
+	local -n _c="$1"
+	local a x llista="${VPN[XARXA]}"
+	local -A xarxa_de=()
+	if [ "${_c[tunel]}" = complet ]; then
+		llista="0.0.0.0/0"
+		[ "${VPN[IPV6]}" = 1 ] && llista+=", ::/0"
+		echo "$llista"
+		return
+	fi
+	while IFS='|' read -r a x _; do
+		[ -n "$a" ] && xarxa_de[$a]=$x
+	done < <(fnc_vpn_vlans)
+	for a in ${_c[acces]//,/ }; do
+		[ -n "${xarxa_de[$a]}" ] && llista+=", ${xarxa_de[$a]}"
+	done
+	echo "$llista"
+}
+
+# client config <nom>: archivo de configuración del cliente (wg-quick / apps de WireGuard)
+fnc_vpn_client_config() {
+	local i f_clau f_psk pub_srv
+	local -A c=()
+	fnc_vpn_llegir_conf
+	fnc_vpn_xarxa
+	i=$(fnc_vpn_index "$1") || { echo "Error: no existe el cliente $1"; return 1; }
+	fnc_vpn_parse "${VPN_CL[$i]}" c
+	pub_srv=$(fnc_vpn_publica_servidor)
+	if [ -z "$pub_srv" ]; then
+		fnc_vpn_clau_servidor && pub_srv=$(fnc_vpn_publica_servidor)
+		[ -n "$pub_srv" ] || { echo "Error: falta la clave del servidor (¿está instalado wireguard-tools?)"; return 1; }
+	fi
+	f_clau=$(fnc_vpn_fitxer_clau "${c[nom]}")
+	f_psk=$(fnc_vpn_fitxer_psk "${c[nom]}")
+	echo "# DVelázquez · VPN WireGuard · cliente ${c[nom]}"
+	echo "# Creado el $(date '+%d/%m/%Y %H:%M'): contiene la clave privada del cliente, no lo compartas"
+	echo "[Interface]"
+	if [ -s "$f_clau" ]; then
+		echo "PrivateKey = $(cat "$f_clau")"
+	else
+		echo "PrivateKey = <pega aquí la clave privada de este cliente>"
+	fi
+	echo "Address = ${c[ip]}/32"
+	[ -n "${VPN[DNS]}" ] && echo "DNS = ${VPN[DNS]//,/, }"
+	[ "${VPN[MTU]}" != 0 ] && echo "MTU = ${VPN[MTU]}"
+	echo ""
+	echo "[Peer]"
+	echo "# Router DVelázquez"
+	echo "PublicKey = $pub_srv"
+	if [ "${c[psk]}" = 1 ]; then
+		if [ -s "$f_psk" ]; then
+			echo "PresharedKey = $(cat "$f_psk")"
+		else
+			echo "# Falta la clave precompartida: genera claves nuevas para este cliente"
+		fi
+	fi
+	if [ -n "${VPN[ENDPOINT]}" ]; then
+		echo "Endpoint = ${VPN[ENDPOINT]}:${VPN[PORT]}"
+	else
+		echo "Endpoint = <IP pública o nombre DDNS del router>:${VPN[PORT]}"
+	fi
+	echo "AllowedIPs = $(fnc_vpn_allowed_client c)"
+	[ "${c[keepalive]}" != 0 ] && echo "PersistentKeepalive = ${c[keepalive]}"
+	return 0
+}
+
+# client qr <nom>: la configuración en un código QR (SVG) para la app del móvil
+fnc_vpn_client_qr() {
+	local conf
+	command -v qrencode >/dev/null 2>&1 || { echo "Error: falta qrencode (paquete qrencode): sudo apt install qrencode"; return 1; }
+	conf=$(fnc_vpn_client_config "$1") || { echo "$conf"; return 1; }
+	if grep -q '^PrivateKey = <' <<< "$conf"; then
+		echo "Error: el router no tiene la clave privada de $1 (la tiene el cliente): no se puede hacer el QR"
+		return 1
+	fi
+	# Sin comentarios: el QR más pequeño se lee mejor
+	grep -v '^#' <<< "$conf" | qrencode -t SVG -o - -m 2 -s 5 -l M | sed -n '/<svg/,$p'
+}
+
+# Un cliente por línea:
+# nom|ip|clave|psk|keepalive|túnel|acceso|redes|activo|origen|privada_guardada|último_saludo|rx|tx|endpoint
+fnc_vpn_clients() {
+	local l ifc pub psk endpoint allowed hs rx tx resta privada
+	local -A c=() viu=()
+	fnc_vpn_llegir_conf
+	if ifc=$(fnc_vpn_if_actiu) && fnc_vpn_wg; then
+		# La primera línea es la de la interfaz (con su clave privada): se salta
+		while IFS=$'\t' read -r pub psk endpoint allowed hs rx tx resta; do
+			[ "$endpoint" = "(none)" ] && endpoint=""
+			viu[$pub]="$hs|$rx|$tx|$endpoint"
+		done < <(wg show "$ifc" dump 2>/dev/null | tail -n +2)
+	fi
+	for l in "${VPN_CL[@]}"; do
+		fnc_vpn_parse "$l" c
+		[ -s "$(fnc_vpn_fitxer_clau "${c[nom]}")" ] && privada=1 || privada=0
+		echo "$l|$privada|${viu[${c[clau]}]:-0|0|0|}"
+	done
+}
+
+######################################################################
+###  Estado
+######################################################################
+
+fnc_vpn_estat() {
+	local ifc adreca connectats=0 actius=0 total=0 l ara hs
+	local -A c=()
+	fnc_vpn_llegir_conf
+	fnc_vpn_xarxa
+	if ifc=$(fnc_vpn_if_actiu); then echo "actiu|1"; else echo "actiu|0"; fi
+	echo "configurat|${VPN[ACTIU]}"
+	fnc_vpn_wg && echo "instalat|1" || echo "instalat|0"
+	command -v qrencode >/dev/null 2>&1 && echo "qr|1" || echo "qr|0"
+	if [ -d /sys/module/wireguard ] || modinfo wireguard &>/dev/null; then echo "kernel|1"; else echo "kernel|0"; fi
+	command ip link show br0 &>/dev/null && echo "lan|1" || echo "lan|0"
+	if [ "$(command sysctl -n net.ipv4.ip_forward 2>/dev/null)" = 1 ] && command iptables -t nat -S POSTROUTING 2>/dev/null | grep -q -- '-j MASQUERADE'; then
+		echo "enrutar|1"
+	else
+		echo "enrutar|0"
+	fi
+	echo "interficie|${VPN[INTERFICIE]}"
+	echo "port|${VPN[PORT]}"
+	echo "xarxa|${VPN[XARXA]}"
+	echo "ip_router|$VPN_IP_ROUTER"
+	echo "endpoint|${VPN[ENDPOINT]}"
+	echo "clau_publica|$(fnc_vpn_publica_servidor)"
+	echo "wan_int|$(fnc_vpn_wan_conf INT)"
+	echo "wan_mode|$(fnc_vpn_wan_conf MODE)"
+	adreca=$(fnc_vpn_wan_adreces | head -n 1)
+	echo "wan_ip|$adreca"
+	echo "wan_gw|$(command ip -4 route show default 2>/dev/null | awk '{print $3; exit}')"
+	echo "wan_mac|$(cat "/sys/class/net/$(fnc_vpn_wan_conf INT)/address" 2>/dev/null)"
+	ara=$(date +%s)
+	while IFS='|' read -r -a l; do
+		total=$((total + 1))
+		[ "${l[8]}" = 1 ] && actius=$((actius + 1))
+		hs=${l[11]:-0}
+		[ "$hs" != 0 ] && [ $((ara - hs)) -le "$VPN_CONNECTAT" ] && connectats=$((connectats + 1))
+	done < <(fnc_vpn_clients)
+	echo "clients|$total"
+	echo "actius|$actius"
+	echo "connectats|$connectats"
+}
+
+######################################################################
+###  Requisitos: qué hace falta dentro y fuera de DVelázquez
+######################################################################
+# nivel|código|texto. Niveles: ok, info, avis, error, fora (hay que hacer algo
+# fuera de DVelázquez: router del operador, DDNS, clientes...)
+
+fnc_vpn_requisits() {
+	local ifc wan_int wan_mode wan_ip wan_gw wan_mac tipus err e ep_ip resolta p
+	fnc_vpn_llegir_conf
+	fnc_vpn_xarxa
+	p=${VPN[PORT]}
+	wan_int=$(fnc_vpn_wan_conf INT)
+	wan_mode=$(fnc_vpn_wan_conf MODE)
+	wan_ip=$(fnc_vpn_wan_adreces | head -n 1)
+	wan_ip=${wan_ip%/*}
+	wan_gw=$(command ip -4 route show default 2>/dev/null | awk '{print $3; exit}')
+	wan_mac=$(cat "/sys/class/net/$wan_int/address" 2>/dev/null)
+
+	# Dentro del router
+	if fnc_vpn_wg; then
+		echo "ok|eines|WireGuard (wireguard-tools) está instalado."
+	else
+		echo "error|eines|Falta WireGuard: instala el paquete wireguard-tools (sudo apt install wireguard-tools) o vuelve a ejecutar el instalador."
+	fi
+	if [ -d /sys/module/wireguard ] || modinfo wireguard &>/dev/null; then
+		echo "ok|kernel|El núcleo de Linux tiene el módulo wireguard."
+	else
+		echo "error|kernel|El núcleo de Linux no tiene el módulo wireguard (Ubuntu 24.04 lo trae de serie: revisa el núcleo instalado)."
+	fi
+	command -v qrencode >/dev/null 2>&1 || echo "avis|qr|Falta qrencode (sudo apt install qrencode): sin él no se pueden mostrar los códigos QR para el móvil."
+	err=$(fnc_vpn_comprova)
+	if [ -n "$err" ]; then
+		while IFS= read -r e; do echo "error|solapa|${e#Error: }"; done <<< "$err"
+	fi
+	if ifc=$(fnc_vpn_if_actiu); then
+		echo "ok|actiu|La VPN está en marcha en $ifc (UDP $p)."
+	elif [ "${VPN[ACTIU]}" = 1 ]; then
+		if ! command ip link show br0 &>/dev/null; then
+			echo "avis|actiu|La VPN está activada pero la LAN está detenida: arranca con la LAN."
+		else
+			echo "error|actiu|La VPN está activada pero no está en marcha: pulsa «Reiniciar VPN» y mira el mensaje de error."
+		fi
+	else
+		echo "info|actiu|La VPN está desactivada."
+	fi
+	if [ "$(command sysctl -n net.ipv4.ip_forward 2>/dev/null)" != 1 ]; then
+		echo "avis|enrutar|ENRUTAR está detenido: los clientes solo llegarán al propio router, no a las VLANs ni a Internet."
+	elif ! command iptables -t nat -S POSTROUTING 2>/dev/null | grep -q -- '-j MASQUERADE'; then
+		echo "avis|enrutar|No hay NAT hacia la WAN: los clientes con acceso a Internet no podrán salir por el router."
+	fi
+	if [ ${#VPN_CL[@]} -eq 0 ]; then
+		echo "info|clients|Todavía no hay clientes: añade uno en Clientes."
+	fi
+
+	# La conexión desde Internet
+	if [ -z "$wan_int" ]; then
+		echo "error|wan|No hay interfaz WAN configurada: los clientes entran por la WAN."
+	elif [ -z "$wan_ip" ]; then
+		echo "error|wan|La WAN ($wan_int) no tiene IP: arranca la WAN."
+	else
+		tipus=$(fnc_vpn_tipus_ip "$wan_ip")
+		case "$tipus" in
+		publica)
+			echo "ok|wan|La WAN tiene una IP pública ($wan_ip): los clientes se conectan directamente a ella, no hace falta redirigir puertos."
+			echo "fora|operador|Si tu operador filtra conexiones entrantes, pídele que deje pasar el puerto UDP $p hacia $wan_ip."
+			;;
+		privada)
+			echo "fora|nat|DVelázquez está detrás del router del operador (la WAN tiene la IP privada $wan_ip${wan_gw:+, puerta de enlace $wan_gw}). En el router del operador crea una redirección de puertos (NAT / Port forwarding / Servidor virtual): protocolo UDP, puerto externo $p → IP interna $wan_ip, puerto interno $p."
+			if [ "$wan_mode" = dhcp ]; then
+				echo "fora|ip_fixa|Haz que la IP de DVelázquez no cambie: en el router del operador reserva la IP $wan_ip para la MAC ${wan_mac:-de $wan_int} (reserva DHCP / IP estática), o pon la WAN en modo manual. Si cambia, la redirección deja de apuntar al router."
+			fi
+			echo "fora|dmz|En lugar de la redirección se puede poner $wan_ip como «DMZ» en el router del operador (le manda todo lo que llega de Internet): funciona, pero abre todos los puertos hacia DVelázquez."
+			echo "fora|cgnat|Si en el router del operador la IP de Internet empieza por 100.64-100.127 (o no coincide con tu IP pública), el operador usa CG-NAT y la redirección no basta: pídele una IP pública."
+			;;
+		cgnat)
+			echo "error|cgnat|La WAN tiene la IP $wan_ip, del rango de CG-NAT (100.64.0.0/10): el operador comparte la IP pública entre varios clientes y desde Internet no se puede llegar al router. Pide al operador una IP pública (o que te saque del CG-NAT), o usa un servidor intermedio con IP pública."
+			;;
+		*)
+			echo "avis|wan|La WAN tiene la IP $wan_ip, que no es de Internet: revisa la configuración de la WAN."
+			;;
+		esac
+	fi
+
+	# Dirección a la que se conectan los clientes
+	if [ -z "${VPN[ENDPOINT]}" ]; then
+		echo "error|endpoint|Falta la dirección pública: la IP pública del router o un nombre DDNS (Configuración → Dirección pública). Sin ella los archivos de los clientes no saben a dónde conectarse."
+	elif [[ "${VPN[ENDPOINT]}" =~ ^[0-9.]+$ ]]; then
+		ep_ip=${VPN[ENDPOINT]}
+		case "$(fnc_vpn_tipus_ip "$ep_ip")" in
+		privada | cgnat | altra)
+			echo "error|endpoint|La dirección pública ($ep_ip) no es una IP de Internet: desde fuera no se llega. Pon la IP pública (botón «Detectar») o un nombre DDNS." ;;
+		*)
+			echo "ok|endpoint|Los clientes se conectan a $ep_ip:$p (UDP)."
+			echo "fora|ddns|Si tu IP pública cambia (lo normal con fibra o ADSL domésticos), usa un nombre DDNS (DuckDNS, No-IP, o el DDNS del router del operador) como dirección pública: si no, cuando cambie habrá que rehacer los archivos de los clientes."
+			;;
+		esac
+		[ -n "$wan_ip" ] && [ "$(fnc_vpn_tipus_ip "$wan_ip")" = publica ] && [ "$wan_ip" != "$ep_ip" ] &&
+			echo "avis|endpoint|La dirección pública ($ep_ip) no es la IP de la WAN ($wan_ip): comprueba que sea la correcta."
+	else
+		resolta=$(getent ahostsv4 "${VPN[ENDPOINT]}" 2>/dev/null | awk '{print $1; exit}')
+		if [ -n "$resolta" ]; then
+			echo "ok|endpoint|Los clientes se conectan a ${VPN[ENDPOINT]}:$p (UDP), que ahora apunta a $resolta."
+			[ "$(fnc_vpn_tipus_ip "$resolta")" != publica ] &&
+				echo "avis|endpoint|${VPN[ENDPOINT]} apunta a $resolta, que no es una IP de Internet."
+		else
+			echo "avis|endpoint|El nombre ${VPN[ENDPOINT]} no se puede resolver ahora mismo: comprueba que esté bien escrito y que el DDNS esté actualizado."
+		fi
+		echo "fora|ddns|Mantén actualizado el nombre ${VPN[ENDPOINT]} con tu IP pública (cliente DDNS en el router del operador o en un equipo de la red)."
+	fi
+
+	echo "fora|firewall|Si hay otro cortafuegos entre Internet y DVelázquez, debe dejar pasar el UDP $p."
+	echo "fora|app|En cada cliente instala WireGuard (wireguard.com/install; en el móvil, la app «WireGuard») e importa su archivo .conf o escanea su código QR."
+	echo "info|prova|Para probarla conéctate desde fuera de tu red (p. ej. el móvil con datos, sin wifi): en Clientes verás la hora del último saludo y el tráfico."
+}
+
+# IP pública con la que sale el router (consulta un servicio de Internet)
+fnc_vpn_ippublica() {
+	local ip
+	command -v curl >/dev/null 2>&1 || { echo "Error: falta curl para detectar la IP pública"; return 1; }
+	ip=$(curl -4 -s --max-time 6 "$VPN_URL_IP" 2>/dev/null | head -c 64 | tr -d '[:space:]')
+	if fnc_valida_ip "$ip"; then
+		echo "ip|$ip"
+		echo "tipus|$(fnc_vpn_tipus_ip "$ip")"
+	else
+		echo "Error: no se ha podido averiguar la IP pública (¿hay salida a Internet?)"
+		return 1
+	fi
+}
+
+######################################################################
+###  Órdenes
+######################################################################
+
+fnc_gestio_vpn_client() {
+	local ordre="$1"
+	shift
+	case "$ordre" in
+	afegir) fnc_vpn_client_afegir "$@" ;;
+	modificar) fnc_vpn_client_modificar "$@" ;;
+	esborrar) fnc_vpn_client_esborrar "$1" ;;
+	activar) fnc_vpn_client_actiu "$1" 1 ;;
+	desactivar) fnc_vpn_client_actiu "$1" 0 ;;
+	claus) fnc_vpn_client_claus "$1" ;;
+	clau) fnc_vpn_client_clau "$1" "$2" ;;
+	oblida) fnc_vpn_client_oblida "$1" ;;
+	config) fnc_vpn_client_config "$1" ;;
+	qr) fnc_vpn_client_qr "$1" ;;
+	*) echo "Error: opción desconocida, falta [ afegir | modificar | esborrar | activar | desactivar | claus | clau | oblida | config | qr ]" ;;
+	esac
+}
+
+fnc_gestio_vpn() {
+	local ordre="$1"
+	shift
+	case "$ordre" in
+	mostrar) fnc_vpn_mostrar ;;
+	guardar) fnc_vpn_guardar "$@" ;;
+	activar) fnc_vpn_activar 1 ;;
+	desactivar) fnc_vpn_activar 0 ;;
+	aplicar) fnc_vpn_aplicar ;;
+	aturar) fnc_vpn_aturar ;;
+	estat) fnc_vpn_estat ;;
+	clients) fnc_vpn_clients ;;
+	client) fnc_gestio_vpn_client "$@" ;;
+	claus) fnc_vpn_claus_servidor ;;
+	requisits) fnc_vpn_requisits ;;
+	ippublica) fnc_vpn_ippublica ;;
+	*) echo "Error: opción desconocida, falta [ mostrar | guardar | activar | desactivar | aplicar | aturar | estat | clients | client | claus | requisits | ippublica ]" ;;
+	esac
+}

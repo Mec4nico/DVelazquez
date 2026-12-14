@@ -66,7 +66,7 @@ echo "  <button onclick='wan()'>WAN</button>"
 echo "  <button onclick='enrutar()'>ENRUTAR</button>"
 echo "  <button onclick='lan()'>LAN</button>"
 echo "  <button onclick='firewall()' title='Cortafuegos del router (nftables): motor, tablas y reglas cargadas'>FIREWALL</button>"
-echo "  <button onclick='gestio()' title='Gestión interna del router (solo desde la VLAN Admin): TFTP para bajar y subir la configuración'>GESTIÓN</button>"
+echo "  <button onclick='gestio()' title='Gestión interna del router: TFTP para bajar y subir la configuración (VLAN Admin) y VPN WireGuard para entrar desde Internet'>GESTIÓN</button>"
 echo "  <button onclick='debuglog()'>DEBUG-LOG</button>"
 #nou boto
 

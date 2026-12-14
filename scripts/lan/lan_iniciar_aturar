@@ -96,6 +96,10 @@ fnc_lan_iniciar() {
 	# Servidor TFTP de la VLAN Admin, si está activado (Gestión → TFTP)
 	source "$DIR_GESTIO/gestio_tftp"
 	fnc_tftp_aplicar | grep -v "^Servidor TFTP desactivado$"
+
+	# VPN WireGuard, si está activada (Gestión → VPN): sus reglas usan las redes de las VLANs
+	source "$DIR_GESTIO/gestio_vpn"
+	fnc_vpn_aplicar | grep -v "^VPN desactivada$"
 	return $rc
 }
 
@@ -116,6 +120,9 @@ fnc_lan_aturar() {
 	# El TFTP escucha en la VLAN Admin (br0.1)
 	source "$DIR_GESTIO/gestio_tftp"
 	fnc_tftp_aturar
+	# La VPN da acceso a las VLANs: se para con la LAN
+	source "$DIR_GESTIO/gestio_vpn"
+	fnc_vpn_aturar
 
 	# Al borrar cada bridge se borran también sus subinterfaces y los puertos
 	# quedan liberados

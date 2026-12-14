@@ -711,7 +711,7 @@ comprova "web: activar sin origen rechazado (CSRF)" bash -c "test '$r' = 200 && 
 # Exportar e importar: un paquete subido por TFTP no es de fiar
 P=$(mktemp -d)
 comprova "config exportar: paquete .tgz" grep -q "^OK" <<< "$(cli config exportar $P/ok.tgz)"
-comprova "el paquete tiene la base de datos y los .conf (sin la huella)" test "$(tar -tzf $P/ok.tgz | sort | tr '\n' ' ')" = "bridge.conf data dvelazquez.db moduls tftp.conf versio wan.conf "
+comprova "el paquete tiene la base de datos y los .conf (sin la huella)" test "$(tar -tzf $P/ok.tgz | sort | tr '\n' ' ')" = "bridge.conf data dvelazquez.db moduls tftp.conf versio vpn.conf wan.conf "
 comprova "config importar comprovar: paquete válido" grep -q "^OK Paquete válido" <<< "$(cli config importar comprovar $P/ok.tgz)"
 # Paquete para modificar: $1 (por defecto el exportado al principio)
 mal() { rm -rf $P/x; mkdir $P/x; tar -xzf "${1:-$P/ok.tgz}" -C $P/x; }
@@ -914,6 +914,158 @@ comprova "web fábrica: sin confirmar no cambia nada" bash -c "grep -q 'Marca la
 r=$(curl -s -b "$(sessio "$AUTH")" --data "accio=aplicar&confirmacio=1" "$WEB/usuaris/usuaris-fabrica.cgi")
 comprova "web fábrica: sin origen rechazado (CSRF)" bash -c "grep -q 'origen no válido' <<< \"\$1\" && test \"\$(echo 'lan configurar vlan mostrar' | nc 127.0.0.1 1234)\" = \"\$2\"" _ "$r" "$abans_fb"
 comprova "Apache: la página de fábrica solo para admin" grep -q 'usuaris-(gestio|desinstalar|fabrica)' "$DVELAZQUEZ/install/dvelazquez_cgi_bin_site.conf"
+
+######################################################################
+seccio "8g. Gestión interna → VPN (WireGuard)"
+######################################################################
+VPN_CONF="$DVELAZQUEZ/scripts/gestio/vpn.conf"
+VPN_CLAUS=/etc/dvelazquez/wireguard
+cp -a "$VPN_CONF" /tmp/proves-vpn.conf
+urlenc() { sed -e 's/+/%2B/g' -e 's#/#%2F#g' -e 's/=/%3D/g' <<< "$1"; }
+cli gestio vpn desactivar >/dev/null 2>&1
+comprova "instalador: wireguard-tools y qrencode en la lista de paquetes" bash -c "grep -q wireguard-tools '$DVELAZQUEZ/install/install_variables.conf' && grep -q qrencode '$DVELAZQUEZ/install/install_variables.conf'"
+comprova "menú Gestión: TFTP y VPN" bash -c "grep -q 'gestio_tftp.cgi' <<< \"\$1\" && grep -q 'gestio_vpn.cgi#clients' <<< \"\$1\" && grep -q 'gestio_vpn.cgi#requisits' <<< \"\$1\"" _ "$(web gestio/gestio-menu.cgi)"
+e=$(cli gestio vpn estat)
+comprova "CLI gestio vpn estat: WireGuard instalado y en el núcleo" bash -c "grep -qx 'instalat|1' <<< \"\$1\" && grep -qx 'kernel|1' <<< \"\$1\" && grep -qx 'qr|1' <<< \"\$1\"" _ "$e"
+comprova "CLI gestio estat incluye la VPN" grep -q '^vpn_actiu|' <<< "$(cli gestio estat)"
+p=$(web gestio/gestio_vpn.cgi)
+comprova "página VPN: estado, qué hace falta, clientes, alta de cliente y configuración" bash -c "for i in estat requisits clients form-client configuracio; do grep -q \"id=\\\"\$i\\\"\" <<< \"\$1\" || exit 1; done" _ "$p"
+comprova "qué hace falta: avisa de que falta la dirección pública" grep -q '^error|endpoint|' <<< "$(cli gestio vpn requisits)"
+comprova "qué hace falta: con IP pública en la WAN no pide redirigir puertos" grep -q '^ok|wan|La WAN tiene una IP pública' <<< "$(cli gestio vpn requisits)"
+# Validaciones
+comprova "guardar: puerto 67 rechazado" grep -q '^Error: port' <<< "$(cli gestio vpn guardar port=67)"
+comprova "guardar: red de la VPN que pisa la VLAN Admin rechazada" grep -q 'se solapa con la VLAN' <<< "$(cli gestio vpn guardar xarxa=10.0.1.0/24)"
+comprova "guardar: red que no es dirección de red rechazada" grep -q '^Error: xarxa' <<< "$(cli gestio vpn guardar xarxa=10.8.0.5/24)"
+comprova "guardar: dirección pública con caracteres raros rechazada" grep -q '^Error: endpoint' <<< "$(cli 'gestio vpn guardar endpoint=a;touch/tmp/proves-vpn')"
+comprova "guardar: DNS no válido rechazado" grep -q '^Error: dns' <<< "$(cli gestio vpn guardar dns=1.1.1)"
+comprova "guardar: activo no se cambia con guardar" grep -q '^Error: para encender' <<< "$(cli gestio vpn guardar actiu=1)"
+r=$(curl -s -b "$(sessio "$AUTH")" -o /dev/null -w '%{http_code}' --data "accio=endpoint&endpoint=203.0.113.200" "$WEB/gestio/gestio_vpn.cgi")
+comprova "web: POST sin origen rechazado (CSRF)" bash -c "! grep -q '^VPN_ENDPOINT=203.0.113.200' '$VPN_CONF'"
+WAN_VPN=$(ip -4 -o addr show dev wan0 | awk '{print $4}' | head -1); WAN_VPN=${WAN_VPN%/*}
+r=$(web_post gestio/gestio_vpn.cgi "accio=endpoint&endpoint=$WAN_VPN")
+comprova "web: guardar la dirección pública" bash -c "grep -q '^303' <<< \"\$1\" && grep -qx 'VPN_ENDPOINT=$WAN_VPN' '$VPN_CONF'" _ "$r"
+r=$(web_post gestio/gestio_vpn.cgi "accio=activar")
+comprova "web: activar la VPN crea wg0 en el UDP 51820" bash -c "ip link show wg0 && wg show wg0 listen-port | grep -qx 51820"
+comprova "clave del servidor solo para root (600) en /etc/dvelazquez/wireguard" test "$(stat -c '%a %U' $VPN_CLAUS/servidor.key)" = "600 root"
+comprova "cortafuegos: tabla inet dvelazquez_vpn de DVelázquez" grep -qE '^inet\|dvelazquez_vpn\|2\|[0-9]+\|dvelazquez$' <<< "$(cli firewall taules)"
+# Clientes
+r=$(web_post gestio/gestio_vpn.cgi "accio=client_nou&nom=portatil&ip_mode=auto&origen=router&psk=1&a_router=1&a_br0.1=1&a_inet=1&tunel=complet&keepalive=25&remotes=&actiu=1")
+comprova "web: añadir cliente (claves del router) lleva a su configuración" bash -c "grep -q '^303 .*client=portatil#client' <<< \"\$1\" && grep -q '^VPN_CLIENT=portatil|10.8.0.2|' '$VPN_CONF'" _ "$r"
+comprova "cliente: clave privada y precompartida guardadas (600)" bash -c "test \"\$(stat -c %a $VPN_CLAUS/clients/portatil.key)\" = 600 && test -s $VPN_CLAUS/clients/portatil.psk"
+comprova "cliente: está en wg0 con su IP" grep -q '10.8.0.2/32' <<< "$(wg show wg0 allowed-ips)"
+comprova "cliente: vpn.conf no tiene ninguna clave privada" bash -c "! grep -qF \"\$(cat $VPN_CLAUS/clients/portatil.key)\" '$VPN_CONF'"
+priv_c=$(wg genkey); pub_c=$(wg pubkey <<< "$priv_c")
+r=$(web_post gestio/gestio_vpn.cgi "accio=client_nou&nom=tecnic&ip_mode=manual&ip=10.8.0.20&origen=client&clau_publica=$(urlenc "$pub_c")&psk=0&a_br0.2=1&tunel=dividit&keepalive=0&remotes=&actiu=1")
+comprova "web: añadir cliente con su propia clave pública" bash -c "grep -qF 'VPN_CLIENT=tecnic|10.8.0.20|$pub_c|0|0|dividit|br0.2||1|client' '$VPN_CONF' && test ! -e $VPN_CLAUS/clients/tecnic.key"
+r=$(web_post gestio/gestio_vpn.cgi "accio=client_nou&nom=portatil&ip_mode=auto&origen=router&psk=1&tunel=complet&keepalive=25&actiu=1")
+comprova "web: nombre repetido rechazado (vuelve al formulario con el error)" bash -c "grep -q 'nou=1#form-client' <<< \"\$1\" && grep -q 'e=' <<< \"\$1\" && test \"\$(grep -c '^VPN_CLIENT=portatil' '$VPN_CONF')\" = 1" _ "$r"
+comprova "CLI: clave pública no válida rechazada" grep -q '^Error: clau' <<< "$(cli gestio vpn client afegir nom=mal clau=AAAA)"
+comprova "CLI: IP fuera de la red de la VPN rechazada" grep -q '^Error: ip' <<< "$(cli gestio vpn client afegir nom=mal ip=10.9.0.2)"
+comprova "CLI: la IP del router (.1) no se puede dar a un cliente" grep -q '^Error: ip' <<< "$(cli gestio vpn client afegir nom=mal ip=10.8.0.1)"
+comprova "CLI: acceso a algo que no es una VLAN rechazado" grep -q '^Error: acces' <<< "$(cli gestio vpn client afegir nom=mal acces=router,eth0)"
+comprova "CLI: nombre con ; rechazado" bash -c "grep -q '^Error: nom' <<< \"\$(echo 'gestio vpn client afegir nom=a;touch/tmp/proves-vpn' | nc 127.0.0.1 1234)\" && test ! -e /tmp/proves-vpn"
+conf=$(cli gestio vpn client config portatil)
+comprova "configuración del cliente: claves, IP, DNS, dirección y túnel completo" bash -c "grep -qE '^PrivateKey = [A-Za-z0-9+/]{43}=' <<< \"\$1\" && grep -qx 'Address = 10.8.0.2/32' <<< \"\$1\" && grep -qx 'Endpoint = $WAN_VPN:51820' <<< \"\$1\" && grep -qx 'AllowedIPs = 0.0.0.0/0, ::/0' <<< \"\$1\" && grep -q '^PresharedKey = ' <<< \"\$1\" && grep -qx \"PublicKey = \$(wg show wg0 public-key)\" <<< \"\$1\"" _ "$conf"
+conf_t=$(cli gestio vpn client config tecnic)
+comprova "configuración del cliente con clave propia: sin clave privada, túnel dividido" bash -c "grep -q '^PrivateKey = <pega' <<< \"\$1\" && grep -qx 'AllowedIPs = 10.8.0.0/24, 10.0.2.0/24' <<< \"\$1\" && ! grep -q PresharedKey <<< \"\$1\" && ! grep -q PersistentKeepalive <<< \"\$1\"" _ "$conf_t"
+comprova "QR del cliente (SVG)" grep -q '<svg' <<< "$(cli gestio vpn client qr portatil)"
+comprova "QR de un cliente con clave propia: no se puede" grep -q '^Error: el router no tiene la clave privada' <<< "$(cli gestio vpn client qr tecnic)"
+d=$(curl -s -b "$(sessio "$AUTH")" -D - "$WEB/gestio/gestio_vpn_descarga.cgi?client=portatil")
+comprova "web: descargar portatil.conf (adjunto, sin caché)" bash -c "grep -qi 'Content-Disposition: attachment; filename=\"portatil.conf\"' <<< \"\$1\" && grep -qi 'Cache-Control: no-store' <<< \"\$1\" && grep -q '^PrivateKey = ' <<< \"\$1\"" _ "$d"
+comprova "web: descarga con un nombre no válido rechazada" grep -q 'cliente no válido' <<< "$(web 'gestio/gestio_vpn_descarga.cgi?client=..%2F..%2Fetc%2Fpasswd')"
+pc_cli=$(web 'gestio/gestio_vpn.cgi?client=portatil')
+# (la página es grande: más de lo que cabe en un argumento de bash -c)
+comprova "página del cliente: archivo de configuración" grep -q 'id="conf-client"' <<< "$pc_cli"
+comprova "página del cliente: código QR" grep -q '<svg' <<< "$pc_cli"
+comprova "página del cliente: botón de descarga" grep -q 'gestio_vpn_descarga.cgi?client=portatil' <<< "$pc_cli"
+comprova "DEBUG-LOG: ninguna clave privada ni precompartida" bash -c "! grep -qF \"\$(cat $VPN_CLAUS/clients/portatil.key)\" /var/log/dvelazquez/debug.log && ! grep -qF \"\$(cat $VPN_CLAUS/clients/portatil.psk)\" /var/log/dvelazquez/debug.log && ! grep -qF \"\$(cat $VPN_CLAUS/servidor.key)\" /var/log/dvelazquez/debug.log"
+comprova "DEBUG-LOG: la orden config/qr se registra, su respuesta no" bash -c "grep -qE '\|REQ\|[0-9]+\|C\|\|gestio vpn client config portatil' /var/log/dvelazquez/debug.log && grep -q 'respuesta no registrada: contiene claves de la VPN' /var/log/dvelazquez/debug.log"
+regles=$(nft list table inet dvelazquez_vpn)
+comprova "cortafuegos: portatil al router, a la VLAN Admin y a Internet" bash -c "grep -q 'ip saddr 10.8.0.2 accept comment \"portatil: router\"' <<< \"\$1\" && grep -q 'ip saddr 10.8.0.2 ip daddr 10.0.1.0/24 accept' <<< \"\$1\" && grep -q 'ip saddr 10.8.0.2 oifname \"wan0\" accept' <<< \"\$1\"" _ "$regles"
+comprova "cortafuegos: tecnic solo a la DMZ; el resto se descarta" bash -c "grep -q 'ip saddr 10.8.0.20 ip daddr 10.0.2.0/24 accept' <<< \"\$1\" && ! grep -q '10.8.0.20 oifname' <<< \"\$1\" && grep -q 'iifname \"wg0\" drop' <<< \"\$1\"" _ "$regles"
+
+# Cliente real desde "Internet": netns vpncli detrás del ISP del laboratorio
+ip netns del vpncli 2>/dev/null; ip netns exec isp ip link del vc1 2>/dev/null
+ip netns add vpncli
+ip link add vc0 type veth peer name vc1
+ip link set vc1 netns isp; ip link set vc0 netns vpncli
+pc isp ip addr add 198.51.100.1/24 dev vc1; pc isp ip link set vc1 up; pc isp sysctl -qw net.ipv4.ip_forward=1
+pc isp ip addr add 192.0.2.80/32 dev lo 2>/dev/null
+pc vpncli ip addr add 198.51.100.10/24 dev vc0; pc vpncli ip link set vc0 up; pc vpncli ip link set lo up
+pc vpncli ip route add default via 198.51.100.1
+v_priv=$(sed -n 's/^PrivateKey = //p' <<< "$conf"); v_pub=$(sed -n 's/^PublicKey = //p' <<< "$conf"); v_psk=$(sed -n 's/^PresharedKey = //p' <<< "$conf")
+pc vpncli ip link add wgc type wireguard
+pc vpncli wg set wgc private-key <(echo "$v_priv") peer "$v_pub" preshared-key <(echo "$v_psk") endpoint "$WAN_VPN:51820" allowed-ips 0.0.0.0/0 persistent-keepalive 25
+pc vpncli ip addr add 10.8.0.2/32 dev wgc; pc vpncli ip link set wgc up
+for r in 10.0.0.0/16 10.8.0.0/24 192.0.2.80/32; do pc vpncli ip route add $r dev wgc; done
+vping() { pc vpncli ping -c 1 -W 2 "$1"; }
+PC1_IP=$(pc pc1 ip -4 -o addr show | awk '$2!="lo"{print $4}' | head -1); PC1_IP=${PC1_IP%/*}
+# pc1 contesta a la VPN a través del router (por si no tiene ruta por defecto)
+ruta_pc1=""; pc pc1 ip route get 10.8.0.2 >/dev/null 2>&1 || { pc pc1 ip route add 10.8.0.0/16 via 10.0.1.1 && ruta_pc1=1; }
+comprova "cliente desde Internet: ping al router por la VPN (10.8.0.1)" vping 10.8.0.1
+comprova "cliente desde Internet: llega a pc1 en la VLAN Admin ($PC1_IP)" vping "$PC1_IP"
+comprova "cliente desde Internet: sale a Internet a través del router" vping 192.0.2.80
+comprova "cliente desde Internet: el panel web del router por la VPN" test "$(pc vpncli curl -sk -o /dev/null -w '%{http_code}' --max-time 5 https://10.8.0.1/dvelazquez/)" = 302
+comprova_no "cliente desde Internet: el puerto 1234 del servicio, siempre cerrado desde la VPN" pc vpncli nc -z -w 2 10.8.0.1 1234
+comprova "página VPN: el cliente sale como conectado" grep -q 'badge-ok">Conectado' <<< "$(web gestio/gestio_vpn.cgi)"
+comprova "pc1 no puede abrir conexiones hacia el cliente VPN (solo respuestas)" bash -c "! ip netns exec pc1 ping -c 1 -W 2 10.8.0.2"
+cli gestio vpn client modificar nom=portatil acces=router,br0.2 >/dev/null
+comprova "quitar acceso a la VLAN Admin y a Internet (sin reconectar)" bash -c "! ip netns exec vpncli ping -c 1 -W 2 $PC1_IP && ! ip netns exec vpncli ping -c 1 -W 2 192.0.2.80 && ip netns exec vpncli ping -c 1 -W 2 10.8.0.1"
+cli gestio vpn client modificar nom=portatil acces=br0.2 >/dev/null
+comprova "sin acceso al router: la web se descarta, el ping a 10.8.0.1 sigue" bash -c "test \"\$(ip netns exec vpncli curl -sk -o /dev/null -w '%{http_code}' --max-time 3 https://10.8.0.1/dvelazquez/)\" = 000 && ip netns exec vpncli ping -c 1 -W 2 10.8.0.1 && ! ip netns exec vpncli ping -c 1 -W 2 10.0.1.1"
+cli gestio vpn client modificar nom=portatil acces=router,br0.1,inet >/dev/null
+r=$(web_post gestio/gestio_vpn.cgi "accio=client_desactivar&nom=portatil")
+comprova "web: desactivar el cliente lo deja fuera" bash -c "! wg show wg0 peers | grep -qF '$v_pub' && test \"\$(wg show wg0 peers | wc -l)\" = 1 && ! ip netns exec vpncli ping -c 1 -W 2 10.8.0.1"
+web_post gestio/gestio_vpn.cgi "accio=client_activar&nom=portatil" >/dev/null
+# El cliente vuelve a saludar solo (keepalive / reintento de WireGuard, unos segundos)
+torna=0; for i in $(seq 1 15); do vping 10.8.0.1 >/dev/null 2>&1 && { torna=1; break; }; sleep 2; done
+comprova "web: activarlo de nuevo (el cliente vuelve a entrar solo)" test "$torna" = 1
+cli lan reiniciar >/dev/null 2>&1
+comprova "la VPN se para y vuelve a arrancar con la LAN" bash -c "ip link show wg0 && wg show wg0 peers | grep -q ."
+torna=0; for i in $(seq 1 15); do vping 10.8.0.1 >/dev/null 2>&1 && { torna=1; break; }; sleep 2; done
+comprova "tras reiniciar la LAN el cliente vuelve a conectarse solo" test "$torna" = 1
+
+# Guardar Config / paquete: vpn.conf sí, claves no
+cli config guardar >/dev/null 2>&1
+comprova "Guardar Config: guarda vpn.conf con los clientes, sin claves privadas" bash -c "grep -q '^VPN_CLIENT=portatil' /etc/dvelazquez/config/vpn.conf && ! grep -rqF \"\$(cat $VPN_CLAUS/clients/portatil.key)\" /etc/dvelazquez/config/"
+PAQ=/tmp/proves-vpn.tgz
+cli config exportar "$PAQ" >/dev/null
+comprova "paquete exportado: lleva vpn.conf y ninguna clave" bash -c "tar -tzf $PAQ | grep -qx vpn.conf && ! tar -xzOf $PAQ | grep -aqF \"\$(cat $VPN_CLAUS/servidor.key)\""
+comprova "paquete exportado: se puede importar" grep -q '^OK Paquete válido' <<< "$(cli config importar comprovar "$PAQ")"
+TD=$(mktemp -d); tar -xzf "$PAQ" -C "$TD"
+echo 'VPN_PORT=1;reboot' >> "$TD/vpn.conf"; (cd "$TD" && tar -czf /tmp/proves-vpn-mal.tgz -- *)
+comprova "paquete con vpn.conf manipulado: rechazado" grep -q 'vpn.conf no válido' <<< "$(cli config importar comprovar /tmp/proves-vpn-mal.tgz)"
+tar -xzf "$PAQ" -C "$TD"; echo 'VPN_CLIENT=x|10.8.0.9|nokey|0|0|complet|||1|router' >> "$TD/vpn.conf"; (cd "$TD" && tar -czf /tmp/proves-vpn-mal.tgz -- *)
+comprova "paquete con un cliente no válido: rechazado" grep -q 'vpn.conf no válido' <<< "$(cli config importar comprovar /tmp/proves-vpn-mal.tgz)"
+rm -rf "$TD" /tmp/proves-vpn-mal.tgz "$PAQ"
+
+# Cambiar la red de la VPN: los clientes conservan su número
+r=$(cli gestio vpn guardar xarxa=10.9.0.0/24)
+comprova "otra red: los clientes pasan a 10.9.0.x" bash -c "grep -q '^VPN_CLIENT=portatil|10.9.0.2|' '$VPN_CONF' && grep -q '^VPN_CLIENT=tecnic|10.9.0.20|' '$VPN_CONF' && ip -4 addr show wg0 | grep -q '10.9.0.1/24'"
+cli gestio vpn guardar xarxa=10.8.0.0/24 >/dev/null
+comprova "red demasiado pequeña para los clientes: rechazada" grep -q 'no cabe en la red' <<< "$(cli gestio vpn guardar xarxa=10.8.0.0/28)"
+# Diagnóstico global: la red de la VPN pisa una VLAN
+sed -i 's#^VPN_XARXA=.*#VPN_XARXA=10.0.2.0/24#' "$VPN_CONF"
+comprova "diagnóstico: la red de la VPN pisa una VLAN (error)" grep -q '^error|vpn_solapada|0|VPN: la red de la VPN (10.0.2.0/24) se solapa con la VLAN' <<< "$(cli config diagnosi)"
+sed -i 's#^VPN_XARXA=.*#VPN_XARXA=10.8.0.0/24#' "$VPN_CONF"
+comprova "diagnóstico: sin errores de la VPN" bash -c "! grep -q vpn_solapada <<< \"\$1\"" _ "$(cli config diagnosi)"
+# Claves
+vella=$(wg show wg0 public-key)
+cli gestio vpn claus >/dev/null
+comprova "clave nueva del servidor: cambia en wg0" test "$(wg show wg0 public-key)" != "$vella"
+cli gestio vpn client oblida portatil >/dev/null
+comprova "olvidar la clave privada del cliente" bash -c "test ! -e $VPN_CLAUS/clients/portatil.key && grep -q '^PrivateKey = <pega' <<< \"\$(echo 'gestio vpn client config portatil' | nc 127.0.0.1 1234)\""
+r=$(web_post gestio/gestio_vpn.cgi "accio=client_esborrar&nom=tecnic")
+comprova "web: borrar un cliente" bash -c "! grep -q '^VPN_CLIENT=tecnic' '$VPN_CONF'"
+r=$(web_post gestio/gestio_vpn.cgi "accio=desactivar")
+comprova "web: desactivar la VPN quita wg0 y su tabla del cortafuegos" bash -c "! ip link show wg0 && ! nft list table inet dvelazquez_vpn"
+comprova "DEBUG-LOG: estado, clientes y requisitos son consultas (C)" bash -c "grep -qE '\|REQ\|[0-9]+\|C\|\|gestio vpn requisits' /var/log/dvelazquez/debug.log && grep -qE '\|REQ\|[0-9]+\|C\|\|gestio vpn clients' /var/log/dvelazquez/debug.log"
+# Limpieza
+ip netns del vpncli 2>/dev/null; pc isp ip link del vc1 2>/dev/null; pc isp ip addr del 192.0.2.80/32 dev lo 2>/dev/null
+[ -n "$ruta_pc1" ] && pc pc1 ip route del 10.8.0.0/16 via 10.0.1.1 2>/dev/null
+install -m 644 /tmp/proves-vpn.conf "$VPN_CONF"; rm -f /tmp/proves-vpn.conf
+rm -rf "$VPN_CLAUS/clients"
+cli config guardar >/dev/null 2>&1
 
 ######################################################################
 seccio "9. Reiniciar y detener"

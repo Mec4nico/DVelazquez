@@ -85,6 +85,8 @@ fnc_fabrica_escriu() {
 	for f in $CONFIG_FITXERS; do
 		install -m 644 "$DIR_FABRICA/$(basename "$f")" "$DIR_SCRIPTS/$f"
 	done
+	# VPN de fábrica: sin clientes (sus claves sobran)
+	rm -rf "${VPN_DIR_CLAUS:-/etc/dvelazquez/wireguard}/clients"
 	sed -i "s/^WAN_INT=.*/WAN_INT=$(grep '^wan|' <<< "$pla" | cut -d'|' -f2)/" "$DIR_WAN/wan.conf"
 	grep '^port|' <<< "$pla" | while IFS='|' read -r _ port vid _; do
 		sqlite3 "$DIR_BD/$BD" "INSERT INTO bridge_ports (interface, vlan_untag, vlans_tag, bridge) VALUES ('$port', $vid, '0', 'br0');"
@@ -246,6 +248,18 @@ fnc_diag_comprova() {
 					fnc_diag error wan_solapada 0 "La red de la WAN ($xarxa_wan) coincide con la de ${a#*|} (${a%%|*}): los equipos de esa VLAN no saldrán a Internet. Cambia la red de la VLAN."
 			done
 		done
+	fi
+
+	# VPN WireGuard activada: su red no puede pisar la de las VLANs ni la WAN
+	if [ -f "$DIR_GESTIO/gestio_vpn" ]; then
+		source "$DIR_GESTIO/gestio_vpn"
+		fnc_vpn_llegir_conf
+		if [ "${VPN[ACTIU]}" = 1 ]; then
+			while IFS= read -r a; do
+				[ -n "$a" ] && fnc_diag error vpn_solapada 0 "VPN: ${a#Error: } (GESTIÓN → VPN)."
+			done < <(fnc_vpn_comprova)
+			fnc_vpn_wg || fnc_diag avis falta_programa 0 "La VPN está activada pero falta WireGuard (paquete wireguard-tools): vuelve a ejecutar el instalador."
+		fi
 	fi
 
 	# DHCP

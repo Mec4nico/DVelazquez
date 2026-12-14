@@ -27,7 +27,7 @@ fnc_cli_ordre() {
 		"$DIR_FIREWALL/firewall" $Arguments
 		;;
 	"gestio")
-		# Gestión interna (VLAN Admin): gestio tftp ... | gestio estat
+		# Gestión interna: gestio tftp ... | gestio vpn ... | gestio estat
 		"$DIR_GESTIO/gestio" $Arguments
 		;;
 	"config")

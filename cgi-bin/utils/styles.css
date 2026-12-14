@@ -556,6 +556,49 @@ html[data-tema="fosc"] .tema-nuvol { opacity: 0; }
 .fabrica-pla { display: grid; gap: 6px; margin: 0 0 14px; padding: 0; list-style: none; }
 .fabrica-pla li { padding: 8px 12px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-2); font-size: 13px; }
 
+/* ==================================================================
+   Gestión interna → VPN (WireGuard)
+   ================================================================== */
+.nav-nota { font-weight: 500; text-transform: none; letter-spacing: 0; }
+.txt-err { color: var(--danger); }
+.ordre-vpn { grid-template-columns: 120px minmax(0, 1fr) auto; }
+.camp-boto { display: flex; gap: 8px; align-items: center; }
+.camp-boto input { flex: 1; min-width: 0; }
+.checks-vpn { flex-direction: column; align-items: flex-start; gap: 6px; }
+.checks-vpn label { font-family: inherit; font-size: 13px; }
+.form-grid [hidden] { display: none !important; }
+td.accions { white-space: nowrap; }
+td.accions form { display: inline; margin: 0; }
+.taula-scroll { overflow-x: auto; }
+.vpn-cami { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 4px 0 16px; }
+.vpn-node { display: flex; flex-direction: column; gap: 2px; padding: 10px 14px; border: 1px solid var(--border); border-radius: var(--radius);
+  background: var(--surface-2); font-size: 13px; line-height: 1.35; min-width: 130px; }
+.vpn-node .muted { font-size: 12px; }
+.vpn-node-fora { border-color: var(--warn-border); background: var(--warn-soft); }
+.vpn-node-dvz { border-color: var(--primary); box-shadow: inset 3px 0 0 var(--primary); }
+.vpn-fletxa { font: 600 12px var(--mono); color: var(--muted); white-space: nowrap; }
+.req-llista { margin: 0; padding: 0; list-style: none; }
+.req-llista li { display: flex; gap: 10px; align-items: flex-start; padding: 7px 0; border-top: 1px solid var(--border-soft); font-size: 13px; line-height: 1.5; }
+.req-llista li:first-child { border-top: 0; }
+.req-ico { flex: none; display: inline-grid; place-items: center; width: 20px; height: 20px; margin-top: 1px; border-radius: 50%; font: 700 12px var(--mono); }
+.req-ok { background: var(--ok-soft); color: var(--ok); }
+.req-error { background: var(--danger-soft); color: var(--danger); }
+.req-avis { background: var(--warn-soft); color: var(--warn); }
+.req-fora { background: var(--primary-soft); color: var(--primary); }
+.req-info { background: var(--chip); color: var(--text-2); }
+.vpn-nat { padding: 12px 14px; margin-bottom: 10px; border: 1px solid var(--warn-border); border-radius: var(--radius); background: var(--warn-soft); }
+.vpn-nat p { margin: 0 0 10px; font-size: 13px; }
+.vpn-nat table { background: var(--surface); }
+.vpn-client { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 18px; align-items: start; }
+.vpn-conf { margin: 0; font-size: 12.5px; line-height: 1.5; white-space: pre-wrap; word-break: break-all; }
+.vpn-qr { display: flex; flex-direction: column; align-items: center; gap: 8px; text-align: center; font-size: 12px; }
+.vpn-qr-img { padding: 8px; background: #fff; border-radius: var(--radius-sm); border: 1px solid var(--border); line-height: 0; }
+.vpn-qr-img svg { width: 240px; height: 240px; }
+.form-inline-vpn { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 14px; }
+.form-inline-vpn label { font-size: 13px; font-weight: 600; }
+.form-inline-vpn input { flex: 1; min-width: 260px; }
+@media (max-width: 760px) { .vpn-client { grid-template-columns: 1fr; } }
+
 /* Firewall: reglas cargadas (nft list) */
 .regles-fw { max-height: 560px; overflow: auto; font-size: 12px; line-height: 1.5; tab-size: 4; }
 </style>

@@ -388,10 +388,25 @@
     refresca();
   }
 
+  /* ---------- Campos que dependen de otro (data-si="nombre=valor") ---------- */
+  function initDepen() {
+    $all("form.form-depen").forEach(function (f) {
+      function refresca() {
+        f.querySelectorAll("[data-si]").forEach(function (el) {
+          var c = el.getAttribute("data-si").split("="), sel = f.querySelector("input[name='" + c[0] + "']:checked");
+          el.hidden = !sel || sel.value !== c[1];
+        });
+      }
+      f.addEventListener("change", refresca);
+      refresca();
+    });
+  }
+
   document.addEventListener("DOMContentLoaded", function () {
     initNavegacio();
     initCopia();
     initTftp();
+    initDepen();
     initConfirmacions();
     initEditorVlan();
     initFormsIface();

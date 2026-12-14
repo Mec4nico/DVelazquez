@@ -28,7 +28,7 @@ PAQUETS_NO_UBUNTU="${PAQUETS_NO_UBUNTU:-apache2 apache2-utils socat sqlite3}"
 DEPENDENCIES_NO_UBUNTU="${DEPENDENCIES_NO_UBUNTU:-apache2-bin apache2-data libapr1t64 libaprutil1t64 libaprutil1-dbd-sqlite3 libaprutil1-ldap liblua5.4-0 ssl-cert}"
 MODULS_NO_UBUNTU="${MODULS_NO_UBUNTU:-cgi cgid auth_form session session_cookie session_crypto request ssl rewrite headers}"
 FRASE_DESINSTALAR="${FRASE_DESINSTALAR:-Si estoy seguro de que deseo borrarlo}"
-APPS="${APPS:-socat sqlite3 apache2 apache2-utils netcat-openbsd iproute2 iptables dhcpcd-base openssl dnsmasq-base tftpd-hpa nftables}"
+APPS="${APPS:-socat sqlite3 apache2 apache2-utils netcat-openbsd iproute2 iptables dhcpcd-base openssl dnsmasq-base tftpd-hpa nftables wireguard-tools qrencode}"
 LOG_DESINSTALAR="${LOG_DESINSTALAR:-/var/log/dvelazquez-desinstalacio.log}"
 DIR_ETC="/etc/dvelazquez"
 DIR_LOG="/var/log/dvelazquez"
@@ -172,7 +172,7 @@ fnc_cli() {
 }
 
 fnc_atura_router() {
-	local regla wan_int=""
+	local regla wan_int="" ifc
 	echo "🛑 Deteniendo el router..."
 	fnc_cli enrutar aturar
 	fnc_cli lan aturar
@@ -186,6 +186,11 @@ fnc_atura_router() {
 		iptables "${regla[@]}" 2>/dev/null
 	done < <(iptables -S INPUT 2>/dev/null | grep -- "-j DVELAZQUEZ_TFTP")
 	iptables -F DVELAZQUEZ_TFTP 2>/dev/null && iptables -X DVELAZQUEZ_TFTP 2>/dev/null
+	# VPN WireGuard (interfaz y tabla nftables propia)
+	fnc_cli gestio vpn aturar
+	ifc=$(cat /run/dvelazquez/vpn_if 2>/dev/null)
+	[ -n "$ifc" ] && ip link del "$ifc" 2>/dev/null
+	nft delete table inet dvelazquez_vpn 2>/dev/null
 
 	# Por si algo ha quedado a medias
 	while read -r -a regla; do

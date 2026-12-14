@@ -8,7 +8,7 @@ DVelázquez convierte un PC con Ubuntu 24.04 y varias tarjetas de red en un rout
 - **Enrutar**: reenvío IPv4 y NAT de las VLANs hacia la WAN.
 - **Web** de administración por **HTTPS** con página de login y usuarios.
 - **Firewall**: cortafuegos con **nftables** (por ahora, consulta del motor, las tablas y las reglas cargadas).
-- **Gestión**: servicios internos del router que solo se usan desde la VLAN Admin, como el **TFTP** para bajar y subir la configuración.
+- **Gestión**: servicios del propio router: el **TFTP** para bajar y subir la configuración (solo desde la VLAN Admin) y una **VPN WireGuard** para entrar a la red desde Internet.
 - **DEBUG-LOG**: terminal en la web con todos los comandos que ejecuta el router.
 - **Modo oscuro**: interruptor sol / luna en la barra superior.
 
@@ -338,12 +338,42 @@ El resultado de la última importación sale en la página y en el DEBUG-LOG.
 
 Por consola: `gestio tftp mostrar | guardar clave=valor... | activar | desactivar | estat | exportar | importar comprovar|ara|guardada`, y `config exportar <archivo.tgz>` / `config importar <comprovar|ara|guardada> <archivo.tgz>`.
 
+### Paso 8c-bis — Gestión → VPN (opcional): entrar a la red desde Internet
+
+**GESTIÓN → VPN** monta un servidor **WireGuard** en el router. Cada equipo que se conecta (móvil, portátil, otra sede) es un **cliente** con sus claves y su IP en la red de la VPN (`10.8.0.0/24` por defecto; el router es la `.1`).
+
+1. **Configuración → Dirección pública**: la IP pública de tu conexión (botón **Detectar IP pública**) o, mejor, un nombre **DDNS** (DuckDNS, No-IP...) si tu IP cambia. Puerto UDP `51820` por defecto.
+2. **Activar VPN**.
+3. **Añadir cliente**:
+   - **Quién crea las claves**: el router (te da el archivo `.conf` y un **código QR** para la app del móvil) o el propio cliente (pegas su clave pública; la privada no sale nunca de él).
+   - **Clave precompartida** (recomendada).
+   - **A dónde puede entrar**: el propio router (panel web), cada VLAN por separado e Internet a través del router. El cortafuegos de la VPN descarta todo lo demás.
+   - **Túnel completo** (todo el tráfico por la VPN, para wifis públicas) o **dividido** (solo las redes de casa).
+   - Keepalive, IP fija o automática y redes detrás del cliente (VPN sede a sede).
+4. En el cliente: app **WireGuard** → escanear el QR o importar el `.conf`.
+
+La sección **Qué hace falta** revisa el router (WireGuard instalado, módulo del núcleo, red que no pise ninguna VLAN, ENRUTAR en marcha...) y dice **lo que hay que hacer fuera de DVelázquez** según tu instalación:
+
+- Si la WAN tiene una **IP privada** (DVelázquez detrás del router del operador): la regla exacta de **redirección de puertos** a crear en el router del operador (UDP 51820 → IP de la WAN de DVelázquez) y fijar esa IP con una reserva DHCP.
+- Si la WAN tiene una IP de **CG-NAT** (`100.64.0.0/10`): con esa conexión no se puede recibir conexiones; hay que pedir al operador una IP pública.
+- Si la dirección pública es una IP: usar un **DDNS** si cambia.
+- Otros cortafuegos entre Internet y el router y la app en cada cliente.
+
+Detalles:
+
+- Interfaz `wg0` y tabla nftables propia **`inet dvelazquez_vpn`**: cada cliente solo llega a lo que tiene permitido; la LAN solo contesta (no abre conexiones hacia la VPN, salvo que lo permitas); se ajusta el MSS para evitar páginas colgadas.
+- Los cambios de clientes se aplican **sin cortar** a los demás. La VPN arranca y se para con la LAN.
+- `scripts/gestio/vpn.conf` (opciones y clientes, sin claves privadas) entra en **Guardar Config** y en el paquete del TFTP. Las **claves privadas** están en `/etc/dvelazquez/wireguard` (solo root): no salen en el paquete ni en el DEBUG-LOG (la orden que da el archivo o el QR de un cliente se registra, su respuesta no).
+- Si la red de la VPN pisa una VLAN, el **Diagnóstico** del Panel lo dice.
+
+Por consola: `gestio vpn mostrar | guardar clave=valor... | activar | desactivar | estat | clients | requisits | ippublica | claus` y `gestio vpn client afegir|modificar nom=... | esborrar|activar|desactivar|claus|oblida|config|qr <nombre> | clau <nombre> <clave_pública>`.
+
 ### Paso 8d — Firewall (consulta)
 
 La pestaña **FIREWALL** (entre LAN y GESTIÓN) muestra el cortafuegos del router, que funciona con **nftables**:
 
 - **Motor**: versión de nftables, si la tabla propia `inet dvelazquez` está cargada, si iptables va sobre nftables (`iptables-nft`, lo normal en Ubuntu 24.04), conexiones seguidas (conntrack) y reenvío IPv4.
-- **Tablas cargadas**: cada tabla con sus cadenas y reglas y quién la gestiona (la NAT de **Enrutar** y la del **TFTP** las pone iptables).
+- **Tablas cargadas**: cada tabla con sus cadenas y reglas y quién la gestiona (la NAT de **Enrutar** y la del **TFTP** las pone iptables; la de la **VPN**, `inet dvelazquez_vpn`, DVelázquez).
 - **Reglas activas**: lo que hay cargado en el kernel (`nft list ruleset`), entero o tabla a tabla.
 
 De momento solo consulta: no cambia nada. Desde el CLI: `firewall estat`, `firewall taules`, `firewall regles [familia tabla]`.
@@ -507,3 +537,4 @@ La versión instalada se ve en la barra superior de la web. Los cambios de cada 
   ```
 
 - La web va por **HTTPS** (solo TLS 1.2 y 1.3) con certificado autofirmado: el puerto 80 solo redirige y nunca pide la contraseña, así que usuario y contraseña viajan siempre cifrados. La clave privada está en `/etc/dvelazquez/tls/dvelazquez.key` (solo root) y se conserva al reinstalar.
+- **VPN** (GESTIÓN → VPN): el puerto UDP de WireGuard no contesta a quien no tenga una clave válida. Quien tenga el `.conf` o el QR de un cliente puede entrar: si se pierde un equipo, **desactiva o borra ese cliente**. Desde la VPN el puerto 1234 del servicio está siempre cerrado, y cada cliente solo llega a lo que le hayas marcado.

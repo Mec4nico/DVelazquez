@@ -8,7 +8,8 @@
 ###    firewall regles [familia taula]  reglas cargadas (todas o las de una tabla)
 ###
 ###  De momento solo consulta: las reglas propias de DVelázquez irán en la
-###  tabla "inet dvelazquez" ($FW_TAULA). iptables (Enrutar y TFTP) usa
+###  tabla "inet dvelazquez" ($FW_TAULA); la VPN tiene la suya ("inet dvelazquez_vpn").
+###  iptables (Enrutar y TFTP) usa
 ###  nftables por debajo (iptables-nft): sus tablas también se ven aquí
 ######################################################################
 
@@ -34,7 +35,8 @@ fnc_fw_compta_regles() {
 
 # Quién gestiona una tabla. $1 familia, $2 nombre, $3 salida de "nft list table"
 fnc_fw_gestor() {
-	if [ "$1 $2" = "$FW_TAULA" ]; then
+	# inet dvelazquez y las tablas propias de cada parte (inet dvelazquez_vpn)
+	if [ "$1 $2" = "$FW_TAULA" ] || [[ "$1 $2" == "inet ${FW_NOM_TAULA}_"* ]]; then
 		echo "dvelazquez"
 	elif grep -q "is managed by iptables-nft" <<< "$3"; then
 		echo "iptables"

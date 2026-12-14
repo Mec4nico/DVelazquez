@@ -13,6 +13,19 @@ Cada versión tiene su etiqueta git `v<versión>`. Las versiones publicadas ante
 
 ---
 
+## 0.15.0 — 2026-12-14
+
+- **GESTIÓN → VPN**: servidor **WireGuard** para entrar a la red desde Internet, debajo del TFTP en el menú de Gestión.
+  - **Servidor**: dirección pública (con botón para detectar la IP pública), puerto UDP, red de la VPN, interfaz, MTU, DNS para los clientes, keepalive por defecto, bloquear IPv6 fuera del túnel, clientes entre ellos, conexiones desde la LAN hacia la VPN, ajuste de MSS y nueva clave del servidor.
+  - **Clientes**: claves creadas por el router (archivo `.conf` para descargar y código **QR**) o por el propio cliente (solo su clave pública), clave precompartida, IP automática o fija, a dónde puede entrar (router, cada VLAN, Internet), túnel completo o dividido, keepalive, redes detrás del cliente (sede a sede) y activar / desactivar. Estado en vivo: conectado, último saludo, desde dónde y tráfico.
+  - **Qué hace falta**: comprueba el router y dice qué hay que hacer fuera: la regla exacta de redirección de puertos en el router del operador si la WAN tiene IP privada, reserva de IP, CG-NAT, DDNS, otros cortafuegos y la app en los clientes.
+  - Cortafuegos propio en nftables (`inet dvelazquez_vpn`): cada cliente solo llega a lo que tiene permitido. Los cambios de clientes se aplican sin cortar a los demás; la VPN va con la LAN.
+  - `vpn.conf` entra en Guardar Config y en el paquete del TFTP (validado al importar). Las claves privadas se quedan en `/etc/dvelazquez/wireguard` (solo root) y nunca se escriben en el DEBUG-LOG.
+- Diagnóstico: avisa si la red de la VPN pisa una VLAN o la WAN, o si falta WireGuard.
+- Firewall: las tablas `inet dvelazquez_*` cuentan como de DVelázquez.
+- Instalador: paquetes `wireguard-tools` y `qrencode`; la desinstalación quita `wg0` y su tabla.
+- Pruebas: sección 8g, con un cliente real conectándose desde el «Internet» del laboratorio.
+
 ## 0.14.0 — 2026-12-14
 
 - **Configuración de fábrica** nueva, preparada según los puertos del PC para que el router funcione nada más instalarlo:

@@ -64,7 +64,7 @@ cat << 'EOM'
 <p class="muted">El primer puerto es la WAN (Internet por DHCP). Los demás, uno por VLAN y sin etiquetar, en este orden: Admins siempre tiene puerto, y los que sobran van a Usuarios. Arrancan WAN, LAN y ENRUTAR, y queda guardada como configuración de arranque. Antes se pasa el diagnóstico y se repara lo que se pueda. Los usuarios de la web y el certificado no cambian.</p>
 </div>
 <div class="card"><h3>Aplicar</h3>
-<div class="msg-avis">Se pierde la configuración actual (VLANs, puertos, WAN, DHCP, bridge y TFTP) y el router se reinicia: la conexión se corta unos segundos. Si quieres conservarla, descárgala antes (GESTIÓN → TFTP).</div>
+<div class="msg-avis">Se pierde la configuración actual (VLANs, puertos, WAN, DHCP, bridge, TFTP y VPN con sus clientes) y el router se reinicia: la conexión se corta unos segundos. Si quieres conservarla, descárgala antes (GESTIÓN → TFTP).</div>
 <form method="post" action="usuaris-fabrica.cgi" data-confirm="¿Volver a la configuración de fábrica? Se pierde la configuración actual.">
 <input type="hidden" name="accio" value="aplicar">
 <label style="display:flex;gap:8px;align-items:center;margin:12px 0"><input type="checkbox" name="confirmacio" value="1" required> Entiendo que se pierde la configuración actual</label>
