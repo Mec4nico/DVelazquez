@@ -499,6 +499,9 @@ body.sidebar { background: var(--surface); padding: 16px 12px; min-height: 100vh
 /* Menú Gestión: servicios internos de la VLAN Admin */
 .nav-grup-gestio { border-left-color: var(--warn); background: var(--surface-2); }
 .nav-grup-gestio .nav-title { color: var(--warn); }
+/* Menú Firewall */
+.nav-grup-firewall { border-left-color: var(--danger); background: var(--surface-2); }
+.nav-grup-firewall .nav-title { color: var(--danger); }
 
 /* Interruptor modo claro / oscuro (barra superior): sol = claro, luna = oscuro */
 .tema-switch { position: relative; flex: none; width: 58px; height: 30px; padding: 0; border-radius: 999px;
@@ -538,6 +541,9 @@ html[data-tema="fosc"] .tema-nuvol { opacity: 0; }
 .fitxer-tftp .spacer { flex: 1; }
 .fitxer-tftp form { display: inline; margin: 0; }
 .registre { max-height: 260px; overflow: auto; font-size: 12px; }
+
+/* Firewall: reglas cargadas (nft list) */
+.regles-fw { max-height: 560px; overflow: auto; font-size: 12px; line-height: 1.5; tab-size: 4; }
 </style>
 <script>
 /* Modo oscuro: se aplica antes de pintar la página (sin parpadeo). Se elige con

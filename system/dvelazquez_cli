@@ -4,7 +4,7 @@ source /usr/local/DVelazquez/scripts/utils/variables.conf
 source "$DIR_SCRIPTS/utils/debug_log"
 	
 
-MSG="[ wan  enrutar  lan  gestio  config  log  desinstalar ]"#nou_comand
+MSG="[ wan  enrutar  lan  firewall  gestio  config  log  desinstalar ]"#nou_comand
 MSG_ERROR="Error: opción desconocida, falta $MSG"
 
 # Ejecuta la orden recibida (se registra en el DEBUG-LOG)
@@ -21,6 +21,10 @@ fnc_cli_ordre() {
 		;;
 	"lan")
 		"$DIR_LAN/lan" $Arguments
+		;;
+	"firewall")
+		# Firewall (nftables): firewall estat | taules | regles [familia taula]
+		"$DIR_FIREWALL/firewall" $Arguments
 		;;
 	"gestio")
 		# Gestión interna (VLAN Admin): gestio tftp ... | gestio estat

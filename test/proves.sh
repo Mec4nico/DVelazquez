@@ -803,6 +803,38 @@ cli gestio tftp aplicar >/dev/null
 rm -rf "$P" /tmp/proves-pwn
 
 ######################################################################
+seccio "8e. Firewall (nftables)"
+######################################################################
+barra=$(web main/index-admin.cgi)
+comprova "barra superior: pestaña FIREWALL entre LAN y GESTIÓN" bash -c "tr -d '\n' <<< \"\$1\" | grep -qE \">LAN</button>[^<]*<button[^>]*>FIREWALL</button>[^<]*<button[^>]*>GESTIÓN</button>\"" _ "$barra"
+comprova "barra superior: FIREWALL abre su menú y su página" bash -c "grep -q 'firewall/firewall-menu.cgi' <<< \"\$1\" && grep -q 'firewall/firewall.cgi' <<< \"\$1\"" _ "$barra"
+comprova "menú Firewall: resumen, motor, tablas y reglas" bash -c "for i in 'firewall.cgi\"' '#motor' '#taules' '#regles'; do grep -q -- \"\$i\" <<< \"\$1\" || exit 1; done" _ "$(web firewall/firewall-menu.cgi)"
+e=$(cli firewall estat)
+comprova "CLI firewall estat: nftables instalado con versión" bash -c "grep -qx 'instalat|1' <<< \"\$1\" && grep -qE '^versio\|[0-9]+\.[0-9]+' <<< \"\$1\"" _ "$e"
+comprova "CLI firewall estat: iptables va sobre nftables" grep -qx 'iptables|nf_tables' <<< "$e"
+comprova "CLI firewall estat: tablas, reglas, conntrack y reenvío" bash -c "for k in taula taules regles conntrack forward; do grep -q \"^\$k|\" <<< \"\$1\" || exit 1; done" _ "$e"
+cli enrutar iniciar >/dev/null 2>&1
+wan_fw=$(cli wan estat | head -1)
+abans=$(nft -s list ruleset 2>/dev/null | sha256sum)
+fw=$(web firewall/firewall.cgi)
+comprova "página Firewall: motor, tablas y reglas" bash -c "for i in motor taules regles; do grep -q \"id=\\\"\$i\\\"\" <<< \"\$1\" || exit 1; done; grep -q 'Motor del cortafuegos' <<< \"\$1\"" _ "$fw"
+t=$(cli firewall taules)
+comprova "CLI firewall taules: la NAT de Enrutar (ip nat) la gestiona iptables" grep -qE '^ip\|nat\|[0-9]+\|[1-9][0-9]*\|iptables$' <<< "$t"
+iptables -t filter -S INPUT >/dev/null 2>&1   # con iptables-nft crea la tabla si no estaba
+comprova "CLI firewall taules: la tabla ip filter (aunque esté vacía) es de iptables" grep -qE '^ip\|filter\|[0-9]+\|[0-9]+\|iptables$' <<< "$(cli firewall taules)"
+comprova "CLI firewall regles ip nat: la regla MASQUERADE" grep -q "masquerade" <<< "$(cli firewall regles ip nat)"
+comprova "página Firewall: tabla ip nat con enlace a sus reglas" grep -q 'firewall.cgi?taula=ip+nat#regles' <<< "$(web firewall/firewall.cgi)"
+comprova "página Firewall: reglas de una tabla (?taula=ip+nat)" bash -c "grep -q 'masquerade' <<< \"\$1\" && grep -q 'Ver todas' <<< \"\$1\"" _ "$(web 'firewall/firewall.cgi?taula=ip+nat')"
+comprova "CLI firewall regles: tabla que no existe rechazada" grep -q "^Error: tabla no válida" <<< "$(cli firewall regles ip noexisteix)"
+comprova "CLI firewall regles: familia no válida rechazada" grep -q "^Error: tabla no válida" <<< "$(cli firewall regles foo nat)"
+comprova "CLI firewall regles: nombre con ; rechazado" grep -q "^Error: tabla no válida" <<< "$(cli 'firewall regles ip nat;touch /tmp/proves-fw')"
+comprova "página Firewall: ?taula con órdenes se ignora" bash -c "! grep -q 'Ver todas' <<< \"\$1\" && test ! -e /tmp/proves-fw" _ "$(web 'firewall/firewall.cgi?taula=ip+nat%0Awan+aturar')"
+comprova "página Firewall: la WAN sigue igual tras la URL maliciosa" test "$(cli wan estat | head -1)" = "$wan_fw"
+comprova "Firewall: consultar no cambia ninguna regla" test "$abans" = "$(nft -s list ruleset 2>/dev/null | sha256sum)"
+comprova "DEBUG-LOG: firewall estat / taules / regles son consultas (C)" bash -c "tail -n 400 /var/log/dvelazquez/debug.log | grep -E '\|REQ\|[0-9]+\|A\|\|firewall' | grep -q . && exit 1 || tail -n 400 /var/log/dvelazquez/debug.log | grep -qE '\|REQ\|[0-9]+\|C\|\|firewall estat'"
+comprova "instalador: nftables en la lista de paquetes" grep -q "nftables" "$DVELAZQUEZ/install/install_variables.conf"
+
+######################################################################
 seccio "9. Reiniciar y detener"
 ######################################################################
 cli lan bridge configurar 0 120 >/dev/null

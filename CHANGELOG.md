@@ -13,6 +13,16 @@ Cada versión tiene su etiqueta git `v<versión>`. Las versiones publicadas ante
 
 ---
 
+## 0.13.0 — 2026-12-14
+
+- Pestaña **FIREWALL** entre LAN y GESTIÓN, con nftables por debajo. Primera página, de solo consulta:
+  - **Motor**: versión de nftables, tabla propia `inet dvelazquez` (aún sin crear), iptables sobre nftables, conexiones seguidas (conntrack) y reenvío IPv4.
+  - **Tablas cargadas**: cadenas, reglas y quién gestiona cada tabla (iptables de Enrutar / TFTP, DVelázquez u otro programa), con enlace a sus reglas.
+  - **Reglas activas**: `nft list ruleset` entero o de una tabla.
+- CLI: `firewall estat | taules | regles [familia tabla]` (consultas en el DEBUG-LOG). La tabla pedida se valida (familia conocida, nombre sin caracteres raros y que exista).
+- Instalador: paquete `nftables`.
+- Pruebas: sección 8e.
+
 ## 0.12.0 — 2026-12-14
 
 Rebranding: **JSBach pasa a llamarse DVelázquez**.

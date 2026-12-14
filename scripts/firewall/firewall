@@ -1,0 +1,110 @@
+#!/bin/bash
+
+######################################################################
+###  Firewall del router (nftables)
+###
+###    firewall estat                   resumen (clave|valor)
+###    firewall taules                  tablas cargadas: familia|nombre|cadenas|reglas|gestor
+###    firewall regles [familia taula]  reglas cargadas (todas o las de una tabla)
+###
+###  De momento solo consulta: las reglas propias de DVelázquez irán en la
+###  tabla "inet dvelazquez" ($FW_TAULA). iptables (Enrutar y TFTP) usa
+###  nftables por debajo (iptables-nft): sus tablas también se ven aquí
+######################################################################
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/../utils/variables.conf"
+source "$SCRIPT_DIR/../utils/utils"
+
+FW_FAMILIA="inet"
+FW_NOM_TAULA="dvelazquez"
+FW_TAULA="$FW_FAMILIA $FW_NOM_TAULA"
+FW_FAMILIES="ip ip6 inet arp bridge netdev"
+
+MSG="Error: opción desconocida, falta [ estat | taules | regles [familia taula] ]"
+
+fnc_fw_instalat() {
+	command -v nft >/dev/null 2>&1
+}
+
+# Número de reglas de "nft list" en JSON (un objeto "rule" por regla)
+fnc_fw_compta_regles() {
+	command nft -j list "$@" 2>/dev/null | grep -o '"rule":' | wc -l
+}
+
+# Quién gestiona una tabla. $1 familia, $2 nombre, $3 salida de "nft list table"
+fnc_fw_gestor() {
+	if [ "$1 $2" = "$FW_TAULA" ]; then
+		echo "dvelazquez"
+	elif grep -q "is managed by iptables-nft" <<< "$3"; then
+		echo "iptables"
+	# nft solo avisa en las tablas con reglas: una tabla de iptables vacía se
+	# reconoce por su nombre y sus cadenas en mayúsculas (INPUT, POSTROUTING...)
+	elif [[ " ip ip6 arp bridge " == *" $1 "* ]] && [[ " filter nat mangle raw security " == *" $2 "* ]] && \
+		grep -qE '^\s*chain (INPUT|FORWARD|OUTPUT|PREROUTING|POSTROUTING) \{' <<< "$3"; then
+		echo "iptables"
+	else
+		echo "altre"
+	fi
+}
+
+fnc_fw_estat() {
+	local v backend n=0
+	if ! fnc_fw_instalat; then
+		echo "instalat|0"
+		return 0
+	fi
+	echo "instalat|1"
+	v=$(command nft --version 2>/dev/null | grep -oE '[0-9]+(\.[0-9]+)+' | head -n 1)
+	echo "versio|$v"
+	backend=$(command iptables -V 2>/dev/null | grep -oE '\((nf_tables|legacy)\)' | tr -d '()')
+	echo "iptables|${backend:-—}"
+	command nft list table $FW_TAULA >/dev/null 2>&1 && echo "taula|1" || echo "taula|0"
+	n=$(command nft list tables 2>/dev/null | grep -c '^table ')
+	echo "taules|$n"
+	echo "regles|$(fnc_fw_compta_regles ruleset)"
+	if [ -r /proc/sys/net/netfilter/nf_conntrack_count ]; then
+		echo "conntrack|$(cat /proc/sys/net/netfilter/nf_conntrack_count)|$(cat /proc/sys/net/netfilter/nf_conntrack_max)"
+	else
+		echo "conntrack|—|—"
+	fi
+	echo "forward|$(command sysctl -n net.ipv4.ip_forward 2>/dev/null)"
+}
+
+fnc_fw_taules() {
+	local familia nom sortida cadenes
+	fnc_fw_instalat || { echo "Error: falta nftables (paquete nftables)"; return 1; }
+	command nft list tables 2>/dev/null | while read -r _ familia nom; do
+		# El aviso de las tablas de iptables-nft sale por stderr
+		sortida=$(command nft list table "$familia" "$nom" 2>&1)
+		cadenes=$(grep -cE '^\s*chain ' <<< "$sortida")
+		echo "$familia|$nom|$cadenes|$(fnc_fw_compta_regles table "$familia" "$nom")|$(fnc_fw_gestor "$familia" "$nom" "$sortida")"
+	done
+}
+
+# Una tabla que existe, con familia y nombre válidos
+fnc_fw_taula_valida() {
+	[[ " $FW_FAMILIES " == *" $1 "* ]] || return 1
+	[[ "$2" =~ ^[A-Za-z0-9_.-]{1,64}$ ]] || return 1
+	command nft list tables 2>/dev/null | grep -qx "table $1 $2"
+}
+
+fnc_fw_regles() {
+	fnc_fw_instalat || { echo "Error: falta nftables (paquete nftables)"; return 1; }
+	# Con 2>&1: el aviso "managed by iptables-nft" de nft sale por stderr
+	if [ $# -eq 0 ]; then
+		command nft list ruleset 2>&1
+	elif [ $# -eq 2 ] && fnc_fw_taula_valida "$1" "$2"; then
+		command nft list table "$1" "$2" 2>&1
+	else
+		echo "Error: tabla no válida o que no existe"
+		return 1
+	fi
+}
+
+case "$1" in
+estat) fnc_fw_estat ;;
+taules) fnc_fw_taules ;;
+regles) shift; fnc_fw_regles "$@" ;;
+*) echo "$MSG" ;;
+esac

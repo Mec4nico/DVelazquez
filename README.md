@@ -7,6 +7,7 @@ DVelázquez convierte un PC con Ubuntu 24.04 y varias tarjetas de red en un rout
 - **Switch** (dentro del menú LAN): los **puertos físicos** (a qué bridge pertenecen y qué VLANs llevan, untagged / tagged) y el servidor DHCP.
 - **Enrutar**: reenvío IPv4 y NAT de las VLANs hacia la WAN.
 - **Web** de administración por **HTTPS** con página de login y usuarios.
+- **Firewall**: cortafuegos con **nftables** (por ahora, consulta del motor, las tablas y las reglas cargadas).
 - **Gestión**: servicios internos del router que solo se usan desde la VLAN Admin, como el **TFTP** para bajar y subir la configuración.
 - **DEBUG-LOG**: terminal en la web con todos los comandos que ejecuta el router.
 - **Modo oscuro**: interruptor sol / luna en la barra superior.
@@ -294,6 +295,16 @@ El archivo es un `.tgz` con la base de datos y los `.conf`. TFTP no tiene contra
 El resultado de la última importación sale en la página y en el DEBUG-LOG.
 
 Por consola: `gestio tftp mostrar | guardar clave=valor... | activar | desactivar | estat | exportar | importar comprovar|ara|guardada`, y `config exportar <archivo.tgz>` / `config importar <comprovar|ara|guardada> <archivo.tgz>`.
+
+### Paso 8d — Firewall (consulta)
+
+La pestaña **FIREWALL** (entre LAN y GESTIÓN) muestra el cortafuegos del router, que funciona con **nftables**:
+
+- **Motor**: versión de nftables, si la tabla propia `inet dvelazquez` está cargada, si iptables va sobre nftables (`iptables-nft`, lo normal en Ubuntu 24.04), conexiones seguidas (conntrack) y reenvío IPv4.
+- **Tablas cargadas**: cada tabla con sus cadenas y reglas y quién la gestiona (la NAT de **Enrutar** y la del **TFTP** las pone iptables).
+- **Reglas activas**: lo que hay cargado en el kernel (`nft list ruleset`), entero o tabla a tabla.
+
+De momento solo consulta: no cambia nada. Desde el CLI: `firewall estat`, `firewall taules`, `firewall regles [familia tabla]`.
 
 ### Paso 9 — Conectar equipos
 
