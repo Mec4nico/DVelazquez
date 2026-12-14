@@ -620,7 +620,7 @@ comprova "arranque: WAN en marcha" espera_wan
 comprova "arranque: el DHCP vuelve a funcionar" systemctl is-active --quiet dvelazquez-dhcp
 comprova "arranque: pc1 llega a Internet" ping_pc pc1 203.0.113.1
 comprova "arranque: sin cambios pendientes" grep -qx 'canvis|0' <<< "$(cli config estat)"
-comprova "DEBUG-LOG: registra el arranque" grep -q "|REQ|.*|config arrencar" /var/log/dvelazquez/debug.log
+comprova "DEBUG-LOG: registra el arranque" bash -c "cat /var/log/dvelazquez/debug.log.1 /var/log/dvelazquez/debug.log 2>/dev/null | grep -q '|REQ|.*|config arrencar'"
 
 # Sin nada guardado: configuración por defecto
 cp -a "$CONFIG_GUARDADA" "$COPIA_CONFIG/proves"
@@ -711,7 +711,7 @@ comprova "web: activar sin origen rechazado (CSRF)" bash -c "test '$r' = 200 && 
 # Exportar e importar: un paquete subido por TFTP no es de fiar
 P=$(mktemp -d)
 comprova "config exportar: paquete .tgz" grep -q "^OK" <<< "$(cli config exportar $P/ok.tgz)"
-comprova "el paquete tiene la base de datos y los .conf (sin la huella)" test "$(tar -tzf $P/ok.tgz | sort | tr '\n' ' ')" = "bridge.conf data dvelazquez.db moduls tftp.conf versio vpn.conf wan.conf "
+comprova "el paquete tiene la base de datos y los .conf (sin la huella)" test "$(tar -tzf $P/ok.tgz | sort | tr '\n' ' ')" = "bridge.conf data dvelazquez.db firewall.conf moduls tftp.conf versio vpn.conf wan.conf "
 comprova "config importar comprovar: paquete válido" grep -q "^OK Paquete válido" <<< "$(cli config importar comprovar $P/ok.tgz)"
 # Paquete para modificar: $1 (por defecto el exportado al principio)
 mal() { rm -rf $P/x; mkdir $P/x; tar -xzf "${1:-$P/ok.tgz}" -C $P/x; }
@@ -836,7 +836,7 @@ comprova "CLI firewall estat: iptables va sobre nftables" grep -qx 'iptables|nf_
 comprova "CLI firewall estat: tablas, reglas, conntrack y reenvío" bash -c "for k in taula taules regles conntrack forward; do grep -q \"^\$k|\" <<< \"\$1\" || exit 1; done" _ "$e"
 cli enrutar iniciar >/dev/null 2>&1
 wan_fw=$(cli wan estat | head -1)
-abans=$(nft -s list ruleset 2>/dev/null | sha256sum)
+abans=$(nft -s -t list ruleset 2>/dev/null | sha256sum)
 fw=$(web firewall/firewall.cgi)
 comprova "página Firewall: motor, tablas y reglas" bash -c "for i in motor taules regles; do grep -q \"id=\\\"\$i\\\"\" <<< \"\$1\" || exit 1; done; grep -q 'Motor del cortafuegos' <<< \"\$1\"" _ "$fw"
 t=$(cli firewall taules)
@@ -851,7 +851,7 @@ comprova "CLI firewall regles: familia no válida rechazada" grep -q "^Error: ta
 comprova "CLI firewall regles: nombre con ; rechazado" grep -q "^Error: tabla no válida" <<< "$(cli 'firewall regles ip nat;touch /tmp/proves-fw')"
 comprova "página Firewall: ?taula con órdenes se ignora" bash -c "! grep -q 'Ver todas' <<< \"\$1\" && test ! -e /tmp/proves-fw" _ "$(web 'firewall/firewall.cgi?taula=ip+nat%0Awan+aturar')"
 comprova "página Firewall: la WAN sigue igual tras la URL maliciosa" test "$(cli wan estat | head -1)" = "$wan_fw"
-comprova "Firewall: consultar no cambia ninguna regla" test "$abans" = "$(nft -s list ruleset 2>/dev/null | sha256sum)"
+comprova "Firewall: consultar no cambia ninguna regla" test "$abans" = "$(nft -s -t list ruleset 2>/dev/null | sha256sum)"
 comprova "DEBUG-LOG: firewall estat / taules / regles son consultas (C)" bash -c "tail -n 400 /var/log/dvelazquez/debug.log | grep -E '\|REQ\|[0-9]+\|A\|\|firewall' | grep -q . && exit 1 || tail -n 400 /var/log/dvelazquez/debug.log | grep -qE '\|REQ\|[0-9]+\|C\|\|firewall estat'"
 comprova "instalador: nftables en la lista de paquetes" grep -q "nftables" "$DVELAZQUEZ/install/install_variables.conf"
 
@@ -1057,7 +1057,9 @@ cli gestio vpn client oblida portatil >/dev/null
 comprova "olvidar la clave privada del cliente" bash -c "test ! -e $VPN_CLAUS/clients/portatil.key && grep -q '^PrivateKey = <pega' <<< \"\$(echo 'gestio vpn client config portatil' | nc 127.0.0.1 1234)\""
 r=$(web_post gestio/gestio_vpn.cgi "accio=client_esborrar&nom=tecnic")
 comprova "web: borrar un cliente" bash -c "! grep -q '^VPN_CLIENT=tecnic' '$VPN_CONF'"
+comprova "Panel: tarjeta VPN después de la del Firewall, activa, con sus clientes" bash -c "tr -d '\n' <<< \"\$1\" | grep -qE 'id=\"estat-firewall\".*id=\"estat-vpn\".*stat-label\">VPN</span><span class=\"badge badge-ok\">Activo</span>.*UDP 51820'" _ "$(web main/estat.cgi)"
 r=$(web_post gestio/gestio_vpn.cgi "accio=desactivar")
+comprova "Panel: con la VPN desactivada la tarjeta sale Inactiva" bash -c "tr -d '\n' <<< \"\$1\" | grep -qE 'stat-label\">VPN</span><span class=\"badge badge-off\">Inactivo'" _ "$(web main/estat.cgi)"
 comprova "web: desactivar la VPN quita wg0 y su tabla del cortafuegos" bash -c "! ip link show wg0 && ! nft list table inet dvelazquez_vpn"
 comprova "DEBUG-LOG: estado, clientes y requisitos son consultas (C)" bash -c "grep -qE '\|REQ\|[0-9]+\|C\|\|gestio vpn requisits' /var/log/dvelazquez/debug.log && grep -qE '\|REQ\|[0-9]+\|C\|\|gestio vpn clients' /var/log/dvelazquez/debug.log"
 # Limpieza
@@ -1065,6 +1067,140 @@ ip netns del vpncli 2>/dev/null; pc isp ip link del vc1 2>/dev/null; pc isp ip a
 [ -n "$ruta_pc1" ] && pc pc1 ip route del 10.8.0.0/16 via 10.0.1.1 2>/dev/null
 install -m 644 /tmp/proves-vpn.conf "$VPN_CONF"; rm -f /tmp/proves-vpn.conf
 rm -rf "$VPN_CLAUS/clients"
+cli config guardar >/dev/null 2>&1
+
+######################################################################
+seccio "8h. Firewall → Conexiones (IPs vistas, listas y bloqueo automático)"
+######################################################################
+FW_CONF="$DVELAZQUEZ/scripts/firewall/firewall.conf"
+cp -a "$FW_CONF" /tmp/proves-fw.conf
+rm -f /run/dvelazquez/fw_temporals
+cli wan iniciar >/dev/null 2>&1; cli enrutar iniciar >/dev/null 2>&1
+WAN_FW=$(ip -4 -o addr show dev wan0 | awk '{print $4}' | head -1); WAN_FW=${WAN_FW%/*}
+GW_FW=$(ip -4 route show default | awk '{print $3; exit}')
+# "Atacantes" en Internet: IPs de documentación en el netns del ISP
+for a in 198.51.100.66 198.51.100.67 198.51.100.68; do pc isp ip addr add $a/32 dev lo 2>/dev/null; done
+atac() { pc isp nc -z -w 2 -s "$1" "$WAN_FW" "${2:-22}" >/dev/null 2>&1; }
+# Un puerto abierto en la WAN para probar si se llega (el panel web)
+web_wan() { pc isp curl -sk -o /dev/null -w '%{http_code}' --max-time 3 --interface "$1" "https://$WAN_FW/dvelazquez/"; }
+
+menu=$(web firewall/firewall-menu.cgi)
+comprova "menú Firewall: pestaña Conexiones con mapa, IPs, listas y bloqueo automático" bash -c "for i in 'firewall_ips.cgi\"' 'firewall_ips.cgi#grafo' '#ips' '#llistes' '#auto' 'nou=1#afegir' 'firewall.cgi#estat'; do grep -q -- \"\$i\" <<< \"\$1\" || exit 1; done" _ "$menu"
+comprova "CLI firewall aplicar: carga la tabla inet dvelazquez" grep -q "^OK Cortafuegos cargado" <<< "$(cli firewall aplicar)"
+comprova "tabla con las cadenas input / forward / output y los conjuntos" bash -c "t=\$(nft list table inet dvelazquez); for i in 'hook input' 'hook forward' 'hook output' 'set vistes_r4' 'set bloq_e4' 'set bloq_t4' 'set conf4' 'set auto4'; do grep -q \"\$i\" <<< \"\$t\" || exit 1; done"
+comprova "aplicar dos veces no falla (pone al día sin borrar)" grep -q "^OK" <<< "$(cli firewall aplicar)"
+comprova "Firewall → Resumen: la tabla de DVelázquez sale cargada" grep -q "inet dvelazquez · cargada" <<< "$(web firewall/firewall.cgi)"
+cli firewall oblidar >/dev/null
+comprova "desde Internet se llega al panel por la WAN (antes de bloquear)" test "$(web_wan 198.51.100.66)" = 302
+atac 198.51.100.66 22; atac 198.51.100.66 23
+v=$(cli firewall vistes)
+comprova "IPs vistas: la IP de Internet con su interfaz, zona y puertos" grep -qE '^198\.51\.100\.66\|[0-9]+\|[0-9]+\|0\|Internet\|inet\|wan0\|.*6/22:1.*\|-\|' <<< "$v"
+comprova "IPs vistas: el panel (127.0.0.1) no cuenta" bash -c "! grep -q '^127\.' <<< \"\$1\"" _ "$v"
+if [ -n "$PC1_IP" ]; then
+	pc pc1 nc -z -w 1 10.0.1.1 443 >/dev/null 2>&1
+	comprova "IPs vistas: un PC de la LAN sale con el nombre de su VLAN" grep -qE "^${PC1_IP//./\\.}\|[0-9]+\|[1-9][0-9]*\|[0-9]+\|VLAN Admin\|lan\|br0\.1\|" <<< "$(cli firewall vistes)"
+fi
+pag=$(web firewall/firewall_ips.cgi)
+comprova "página Conexiones: resumen, mapa, tabla, listas y bloqueo automático" bash -c "for i in grafo ips llistes auto; do grep -q \"id=\\\"\$i\\\"\" <<< \"\$1\" || exit 1; done; grep -q 'fw-tiles' <<< \"\$1\"" _ "$pag"
+comprova "página Conexiones: los datos del mapa llevan la IP vista" grep -qE '^198\.51\.100\.66\|' <<< "$(sed -n '/id="fw-dades"/,/<\/script>/p' <<< "$pag")"
+comprova "página Conexiones: la tabla ofrece bloquearla" grep -q 'name="adreca" value="198.51.100.66"' <<< "$pag"
+
+# Bloquear desde la web (1 hora)
+r=$(web_post firewall/firewall_ips.cgi "accio=rapid&adreca=198.51.100.66&op=b3600&comentari=Prueba+de+bloqueo+%C3%A1&torna=ips")
+comprova "web: bloquear 1 h (POST) redirige con OK" grep -q "^303 .*m=" <<< "$r"
+comprova "bloqueada: queda como temporal con caducidad y su comentario" grep -qE '^temp\|bloqueig\|198\.51\.100\.66\|entrada\|[0-9]+\|1\|[0-9]+\|[0-9]+\|Prueba de bloqueo á$' <<< "$(cli firewall llistes)"
+comprova "bloqueada: no está en firewall.conf (temporal)" bash -c "! grep -q 198.51.100.66 '$FW_CONF'"
+comprova "bloqueada: el kernel la tiene con caducidad" grep -q "198.51.100.66 .*expires" <<< "$(nft list set inet dvelazquez bloq_e4)"
+comprova "bloqueada: ya no llega al panel por la WAN" test "$(web_wan 198.51.100.66)" = 000
+comprova "bloqueada: las demás IPs de Internet siguen llegando" test "$(web_wan 198.51.100.67)" = 302
+comprova "bloqueada: el contador de paquetes descartados sube" grep -qE '^temp\|bloqueig\|198\.51\.100\.66\|.*\|[1-9][0-9]*\|Prueba' <<< "$(cli firewall llistes)"
+comprova "bloqueada: en IPs vistas sale como bloqueada" grep -qE '^198\.51\.100\.66\|.*\|bloqueig\|' <<< "$(cli firewall vistes)"
+comprova "web: la página la muestra en la lista con «Hacer permanente»" bash -c "grep -q '198.51.100.66' <<< \"\$1\" && grep -q 'value=\"permanent\"' <<< \"\$1\"" _ "$(web firewall/firewall_ips.cgi)"
+r=$(web_post firewall/firewall_ips.cgi "accio=permanent&adreca=198.51.100.66")
+comprova "web: hacerla permanente la pasa a firewall.conf" grep -qx "FW_ENTRADA=bloqueig|198.51.100.66|entrada|1|[0-9]*|Prueba de bloqueo á" "$FW_CONF"
+comprova "permanente: el kernel ya no tiene caducidad" bash -c "nft list set inet dvelazquez bloq_e4 | grep -q '198.51.100.66' && ! nft list set inet dvelazquez bloq_e4 | grep -q '198.51.100.66.*expires'"
+web_post firewall/firewall_ips.cgi "accio=desactivar&adreca=198.51.100.66" >/dev/null
+w=$(web_wan 198.51.100.66)
+comprova "web: desactivar una entrada no apaga el firewall entero" nft list table inet dvelazquez
+comprova "web: desactivarla deja pasar otra vez (y sigue en la lista)" bash -c "test '$w' = 302 && grep -q '|198.51.100.66|entrada|0|' '$FW_CONF'"
+web_post firewall/firewall_ips.cgi "accio=activar&adreca=198.51.100.66&llista=bloqueig" >/dev/null
+comprova "web: activarla vuelve a bloquear" test "$(web_wan 198.51.100.66)" = 000
+web_post firewall/firewall_ips.cgi "accio=editar&adreca=198.51.100.66&llista=bloqueig&abast=tot&comentari=Los+dos+sentidos" >/dev/null
+comprova "web: editar el alcance a «en los dos sentidos» (el router tampoco le llega)" bash -c "grep -q '|198.51.100.66|tot|1|.*|Los dos sentidos' '$FW_CONF' && nft list set inet dvelazquez bloq_t4 | grep -q 198.51.100.66 && ! ping -c 1 -W 1 198.51.100.66 >/dev/null && ping -c 1 -W 1 198.51.100.67 >/dev/null"
+r=$(web_post firewall/firewall_ips.cgi "accio=esborrar&adreca=198.51.100.66")
+w=$(web_wan 198.51.100.66)
+comprova "web: quitarla de la lista deja pasar otra vez" bash -c "test '$w' = 302 && ! grep -q 198.51.100.66 '$FW_CONF' && ! nft list set inet dvelazquez bloq_e4 | grep -q 198.51.100.66 && ! nft list set inet dvelazquez bloq_t4 | grep -q 198.51.100.66"
+
+# Validación
+comprova "CLI: no deja bloquear una IP del propio router" grep -q "^Error: .*propio router" <<< "$(cli firewall llista afegir adreca=$WAN_FW)"
+comprova "CLI: no deja bloquear la puerta de enlace de la WAN" grep -q "^Error: .*puerta de enlace" <<< "$(cli firewall llista afegir adreca=$GW_FW)"
+comprova "CLI: no deja bloquear una red más grande que /8 ni 0.0.0.0/0" bash -c "grep -q '^Error: la red' <<< \"\$(echo 'firewall llista afegir adreca=0.0.0.0/0' | nc 127.0.0.1 1234)\" && grep -q '^Error: la red' <<< \"\$(echo 'firewall llista afegir adreca=10.0.0.0/7' | nc 127.0.0.1 1234)\""
+comprova "CLI: dirección reservada (127.x) rechazada" grep -q "^Error: dirección reservada" <<< "$(cli firewall llista afegir adreca=127.0.0.5)"
+comprova "CLI: dirección no válida rechazada" grep -q "^Error: dirección no válida" <<< "$(cli 'firewall llista afegir adreca=1.2.3.4;reboot')"
+comprova "CLI: comentario con comillas rechazado" grep -q "^Error: comentario no válido" <<< "$(cli firewall llista afegir adreca=198.51.100.70 comentari=a%22b)"
+comprova "CLI: duración fuera de rango rechazada" grep -q "^Error: duración no válida" <<< "$(cli firewall llista afegir adreca=198.51.100.70 durada=5)"
+cli firewall llista afegir adreca=198.51.100.64/28 comentari=red >/dev/null
+comprova "CLI: una IP dentro de una red ya bloqueada se rechaza (se solapan)" grep -q "se solapa con 198.51.100.64/28" <<< "$(cli firewall llista afegir adreca=198.51.100.70)"
+comprova "CLI: una red se guarda como red (198.51.100.66/28 → .64/28)" grep -q "|198.51.100.64/28|" "$FW_CONF"
+comprova "red bloqueada: sus IPs no llegan" test "$(web_wan 198.51.100.67)" = 000
+# Encender / apagar el firewall
+comprova "CLI firewall estat: activado, con listas y bloqueo automático" bash -c "grep -qx 'actiu|1' <<< \"\$1\" && grep -qE '^llista\|[1-9][0-9]*\|[0-9]+$' <<< \"\$1\" && grep -q '^auto|' <<< \"\$1\"" _ "$(cli firewall estat)"
+panel=$(web main/estat.cgi)
+comprova "Panel: tarjeta Firewall a la derecha de LAN, activa" bash -c "tr -d '\n' <<< \"\$1\" | grep -qE 'stat-label\">LAN</span>.*id=\"estat-firewall\".*stat-label\">Firewall</span><span class=\"badge badge-ok\">Activo'" _ "$panel"
+comprova "Firewall → Resumen: estado con botón Desactivar" bash -c "grep -q 'id=\"estat\"' <<< \"\$1\" && grep -q 'value=\"desactivar\"' <<< \"\$1\"" _ "$(web firewall/firewall.cgi)"
+r=$(web_post firewall/firewall.cgi "accio=desactivar")
+w=$(web_wan 198.51.100.67)
+comprova "web: desactivar el firewall quita la tabla y deja pasar todo" bash -c "grep -q '^303 ' <<< '$r' && ! nft list table inet dvelazquez >/dev/null 2>&1 && grep -qx 'FW_ACTIU=0' '$FW_CONF' && test '$w' = 302"
+comprova "desactivado: las listas se conservan" grep -q "|198.51.100.64/28|" "$FW_CONF"
+comprova "desactivado: Panel muestra el Firewall Inactivo" bash -c "tr -d '\n' <<< \"\$1\" | grep -qE 'stat-label\">Firewall</span><span class=\"badge badge-off\">Inactivo'" _ "$(web main/estat.cgi)"
+comprova "desactivado: Conexiones lo dice y ofrece Activar" bash -c "grep -q 'Firewall desactivado' <<< \"\$1\" && grep -q 'value=\"fw_activar\"' <<< \"\$1\" && ! grep -q 'id=\"grafo\"' <<< \"\$1\"" _ "$(web firewall/firewall_ips.cgi)"
+comprova "desactivado: aplicar (arranque) no vuelve a cargarlo" bash -c "echo 'firewall aplicar' | nc 127.0.0.1 1234 | grep -q '^OK Firewall desactivado' && ! nft list table inet dvelazquez >/dev/null 2>&1"
+comprova "desactivado: añadir a la lista avisa de que se aplicará al activarlo" grep -q "^Aviso: el firewall está desactivado" <<< "$(cli firewall llista afegir adreca=198.51.100.80 durada=600)"
+cli firewall llista esborrar 198.51.100.80 >/dev/null
+r=$(web_post firewall/firewall.cgi "accio=activar")
+comprova "web: activar el firewall vuelve a cargar las listas" bash -c "grep -qx 'FW_ACTIU=1' '$FW_CONF' && nft list set inet dvelazquez bloq_e4 | grep -q '198.51.100.64/28'"
+comprova "activado: la red bloqueada vuelve a no llegar" test "$(web_wan 198.51.100.67)" = 000
+cli firewall llista esborrar 198.51.100.64/28 >/dev/null
+r=$(curl -s -b "$(sessio "$AUTH")" -o /dev/null -w '%{http_code}' --data "accio=rapid&adreca=198.51.100.66&op=b0" "$WEB/firewall/firewall_ips.cgi")
+comprova "web: POST sin origen (CSRF) no bloquea nada" bash -c "! grep -q 198.51.100.66 '$FW_CONF' && ! nft list set inet dvelazquez bloq_e4 | grep -q 198.51.100.66"
+r=$(web_post firewall/firewall_ips.cgi "accio=afegir&adreca=10.0.1.0%2F24&llista=confianca&comentari=Admin")
+comprova "web: añadir una red de confianza (formulario)" grep -q "|10.0.1.0/24|tot|1|" "$FW_CONF"
+
+# Bloqueo automático y confianza
+cli firewall llista afegir adreca=198.51.100.67 llista=confianca comentari=Oficina >/dev/null
+r=$(web_post firewall/firewall_ips.cgi "accio=auto&actiu=1&limit=5&temps=600")
+comprova "web: activar el bloqueo automático (5/min, 10 min)" bash -c "grep -qx 'FW_AUTO=1' '$FW_CONF' && grep -qx 'FW_AUTO_LIMIT=5' '$FW_CONF' && nft list chain inet dvelazquez entrada | grep -q 'iifname \"wan0\" ct state new update @flood4'"
+for i in $(seq 1 15); do atac 198.51.100.68 22; atac 198.51.100.67 22; done
+comprova "bloqueo automático: quien abre muchas conexiones queda bloqueado" grep -qE '^auto\|bloqueig\|198\.51\.100\.68\|entrada\|[0-9]+\|1\|' <<< "$(cli firewall llistes)"
+comprova "bloqueo automático: ya no llega" test "$(web_wan 198.51.100.68)" = 000
+comprova "bloqueo automático: la de confianza no se bloquea nunca" bash -c "! echo 'firewall llistes' | nc 127.0.0.1 1234 | grep -q '^auto|bloqueig|198.51.100.67|' && test \"\$(ip netns exec isp curl -sk -o /dev/null -w '%{http_code}' --max-time 3 --interface 198.51.100.67 https://$WAN_FW/dvelazquez/)\" = 302"
+comprova "página: la automática sale en las listas" grep -q "Bloqueo automático" <<< "$(web firewall/firewall_ips.cgi)"
+cli firewall llista permanent 198.51.100.68 >/dev/null
+comprova "automática → permanente: pasa a firewall.conf y sale de auto4" bash -c "grep -q '^FW_ENTRADA=bloqueig|198.51.100.68|entrada|1|' '$FW_CONF' && ! nft list set inet dvelazquez auto4 | grep -q 198.51.100.68"
+cli firewall llista esborrar 198.51.100.68 >/dev/null
+cli firewall auto guardar actiu=0 >/dev/null
+comprova "desactivar el bloqueo automático quita su regla" bash -c "! nft list chain inet dvelazquez entrada | grep -q flood4"
+
+# Guardar Config, paquete del TFTP y DEBUG-LOG
+PAQ=/tmp/proves-fw.tgz
+cli config exportar $PAQ >/dev/null
+comprova "paquete exportado: lleva firewall.conf con las entradas" bash -c "tar -xzOf $PAQ firewall.conf | grep -q '|198.51.100.67|'"
+comprova "paquete exportado: se puede importar" grep -q '^OK Paquete válido' <<< "$(cli config importar comprovar $PAQ)"
+TD=$(mktemp -d); tar -xzf "$PAQ" -C "$TD"
+echo 'FW_ENTRADA=bloqueig|0.0.0.0/0|entrada|1|1|todo' >> "$TD/firewall.conf"; (cd "$TD" && tar -czf /tmp/proves-fw-mal.tgz -- *)
+comprova "paquete con firewall.conf manipulado (bloquear todo): rechazado" grep -q 'firewall.conf no válido' <<< "$(cli config importar comprovar /tmp/proves-fw-mal.tgz)"
+tar -xzf "$PAQ" -C "$TD"; echo 'FW_AUTO=1;reboot' >> "$TD/firewall.conf"; (cd "$TD" && tar -czf /tmp/proves-fw-mal.tgz -- *)
+comprova "paquete con una línea extraña en firewall.conf: rechazado" grep -q 'firewall.conf no válido' <<< "$(cli config importar comprovar /tmp/proves-fw-mal.tgz)"
+rm -rf "$TD" /tmp/proves-fw-mal.tgz "$PAQ"
+comprova "DEBUG-LOG: IPs vistas y listas son consultas (C); bloquear es una acción (A)" bash -c "grep -qE '\|REQ\|[0-9]+\|C\|\|firewall vistes' /var/log/dvelazquez/debug.log && grep -qE '\|REQ\|[0-9]+\|C\|\|firewall llistes' /var/log/dvelazquez/debug.log && grep -qE '\|REQ\|[0-9]+\|A\|\|firewall llista afegir' /var/log/dvelazquez/debug.log"
+comprova "CLI: los argumentos con % llegan intactos (comentario codificado)" grep -q "firewall llista afegir adreca=198.51.100.66 llista=bloqueig durada=3600 comentari=%50%72%75%65%62%61" /var/log/dvelazquez/debug.log
+comprova "desinstalación: quita la tabla inet dvelazquez" grep -q "nft delete table inet dvelazquez 2>/dev/null" "$DVELAZQUEZ/install/uninstall_dvz"
+comprova "instalador: conserva firewall.conf al reinstalar" grep -q "scripts/firewall/firewall.conf" "$DVELAZQUEZ/install/install_variables.conf"
+
+# Limpieza
+for a in 198.51.100.66 198.51.100.67 198.51.100.68; do pc isp ip addr del $a/32 dev lo 2>/dev/null; done
+install -m 644 /tmp/proves-fw.conf "$FW_CONF"; rm -f /tmp/proves-fw.conf /run/dvelazquez/fw_temporals
+cli firewall aplicar >/dev/null; cli firewall oblidar >/dev/null
 cli config guardar >/dev/null 2>&1
 
 ######################################################################

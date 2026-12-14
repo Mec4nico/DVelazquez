@@ -55,7 +55,7 @@ fnc_cli_ordre() {
 read ordre
 if [[ -n $ordre ]]; then
 	Comando=$(echo $ordre | awk '{print $1}')
-	Arguments=$(echo $ordre | awk '{for (i=2; i<=NF; ++i)  printf $i " " }')
+	Arguments=$(echo $ordre | awk '{for (i=2; i<=NF; ++i) printf "%s ", $i }')
 
 	if [ "$Comando" = "log" ]; then
 		# Lectura del propio log: no se registra

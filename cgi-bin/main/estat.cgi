@@ -71,6 +71,19 @@ detall_enr=$(fnc_dvelazquez enrutar estat detall)
 estat_enr=$(head -n 1 <<< "$detall_enr")
 grep -qx 'nat|1' <<< "$detall_enr" && nat_enr="Sí (MASQUERADE)" || nat_enr="No"
 estat_lan=$(fnc_dvelazquez lan estat | head -n 1)
+declare -A FW=()
+while IFS='|' read -r k v; do [ -n "$k" ] && FW[$k]=$v; done < <(fnc_dvelazquez firewall estat)
+IFS='|' read -r fw_bloq fw_conf <<< "${FW[llista]}"
+if [ "${FW[instalat]}" != 1 ]; then estat_fw="Sin nftables"
+elif [ "${FW[actiu]}" = 1 ] && [ "${FW[taula]}" = 1 ]; then estat_fw=ACTIVAT
+elif [ "${FW[actiu]}" = 1 ]; then estat_fw="Sin cargar"
+else estat_fw=DESACTIVAT; fi
+declare -A VPN=()
+while IFS='|' read -r k v; do [ -n "$k" ] && VPN[$k]=$v; done < <(fnc_dvelazquez gestio vpn estat)
+if [ "${VPN[actiu]}" = 1 ]; then estat_vpn=ACTIVAT
+elif [ "${VPN[configurat]}" = 1 ] && [ "${VPN[instalat]}" != 1 ]; then estat_vpn="Sin WireGuard"
+elif [ "${VPN[configurat]}" = 1 ]; then estat_vpn="Sin arrancar"
+else estat_vpn=DESACTIVAT; fi
 read -r wan_mode wan_int _ <<< "$(fnc_dvelazquez wan configurar mostrar parametres)"
 wan_ip=$(ip -4 -br addr show dev "$wan_int" 2>/dev/null | awk '{print $3}')
 
@@ -90,7 +103,7 @@ for p in "${PORT_IFACES[@]}"; do
 done
 
 /bin/cat <<EOM
-<div class="grid">
+<div class="grid grid-estat">
   <div class="card">
     <div class="card-head"><span class="stat-label">Internet (WAN)</span>$(fnc_web_badge "$estat_wan")</div>
     <div class="stat-row"><span class="muted">Interfaz</span><span class="mono">$(fnc_web_html "${wan_int:-—}")</span></div>
@@ -108,6 +121,18 @@ done
     <div class="stat-row"><span class="muted">VLANs</span><b>${#IF_LIST[@]}</b> <span class="muted">en ${#BRIDGES[@]} bridge(s)</span></div>
     <div class="stat-row"><span class="muted">Puertos físicos LAN</span><b>$ports_lan</b></div>
     <div class="stat-row"><span class="muted">DHCP</span><a href="/dvelazquez/lan/lan_dhcp.cgi"><b>$(fnc_web_html "$txt_dhcp")</b></a></div>
+  </div>
+  <div class="card" id="estat-firewall">
+    <div class="card-head"><span class="stat-label">Firewall</span>$(fnc_web_badge "$estat_fw")</div>
+    <div class="stat-row"><span class="muted">Bloqueadas · confianza</span><b>${fw_bloq:-0} · ${fw_conf:-0}</b></div>
+    <div class="stat-row"><span class="muted">Bloqueo automático</span><b>$([ "${FW[auto]}" = 1 ] && echo "Activado" || echo "Desactivado")</b></div>
+    <div class="stat-row"><span class="muted">IPs vistas (1 h)</span><a href="/dvelazquez/firewall/firewall_ips.cgi"><b>$([ "$estat_fw" = ACTIVAT ] && fnc_web_html "${FW[vistes]:-0}" || echo "—")</b></a></div>
+  </div>
+  <div class="card" id="estat-vpn">
+    <div class="card-head"><span class="stat-label">VPN</span>$(fnc_web_badge "$estat_vpn")</div>
+    <div class="stat-row"><span class="muted">Escucha en</span><span class="mono">$([ "$estat_vpn" = ACTIVAT ] && fnc_web_html "${VPN[interficie]} · UDP ${VPN[port]}" || echo "—")</span></div>
+    <div class="stat-row"><span class="muted" title="Clientes conectados ahora de los que están activos">Conectados</span><a href="/dvelazquez/gestio/gestio_vpn.cgi#clients"><b>$(fnc_web_html "${VPN[connectats]:-0} de ${VPN[actius]:-0}")</b></a></div>
+    <div class="stat-row"><span class="muted">Se conectan a</span><span class="mono">$(fnc_web_html "${VPN[endpoint]:-—}")</span></div>
   </div>
 </div>
 EOM

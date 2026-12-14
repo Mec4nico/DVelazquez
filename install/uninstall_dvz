@@ -191,6 +191,9 @@ fnc_atura_router() {
 	ifc=$(cat /run/dvelazquez/vpn_if 2>/dev/null)
 	[ -n "$ifc" ] && ip link del "$ifc" 2>/dev/null
 	nft delete table inet dvelazquez_vpn 2>/dev/null
+	# Firewall: listas de bloqueo / confianza e IPs vistas (tabla inet dvelazquez)
+	nft delete table inet dvelazquez 2>/dev/null
+	rm -f /run/dvelazquez/fw_temporals
 
 	# Por si algo ha quedado a medias
 	while read -r -a regla; do

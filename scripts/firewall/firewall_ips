@@ -1,0 +1,826 @@
+#!/bin/bash
+
+######################################################################
+###  Firewall → Conexiones: IPs que hacen peticiones al router y listas
+###  de direcciones (bloqueo / confianza), al estilo de las «address lists»
+###
+###    firewall aplicar                      carga (o recarga) la tabla inet dvelazquez
+###                                          (si está desactivado, se asegura de que no esté)
+###    firewall activar | desactivar         enciende / apaga el firewall de DVelázquez (FW_ACTIU).
+###                                          Apagado no hay tabla: ni listas ni bloqueo automático
+###                                          ni IPs vistas, como un Linux sin cortafuegos. La NAT de
+###                                          Enrutar y los cortafuegos de la VPN y del TFTP siguen
+###    firewall aturar                       la quita (desinstalación)
+###    firewall vistes                       IPs vistas en la última hora, una por línea:
+###        ip|intentos|al_router|a_traves|zona|tipo|interfaz|puertos|hace_s|estado|nombre
+###    firewall oblidar                      borra las IPs vistas
+###    firewall llistes                      listas de direcciones:
+###        origen(fixa/temp/auto)|lista|dirección|alcance|caduca|activa|creada|paquetes|comentario
+###    firewall llista afegir adreca=IP[/red] [llista=bloqueig|confianca] [abast=entrada|tot]
+###                           [durada=segundos (0 = permanente)] [comentari=texto%20codificado]
+###    firewall llista modificar <dirección> [llista=] [abast=] [comentari=]
+###    firewall llista esborrar <dirección>
+###    firewall llista actiu <dirección> 0|1
+###    firewall llista permanent <dirección>  una temporal o automática pasa a permanente
+###    firewall auto mostrar | guardar [actiu=0|1] [limit=N] [temps=segundos]
+###
+###  Cómo funciona (nftables, tabla "inet dvelazquez", solo IPv4):
+###   - Cadenas input / forward / output con prioridad -10 (antes que las demás).
+###   - Cada conexión nueva que llega al router (input) o lo atraviesa (forward)
+###     se apunta en un conjunto dinámico con contador: IP . interfaz . protocolo . puerto.
+###     Cada entrada dura 1 hora desde su última conexión.
+###   - Listas: conf4 (nunca se bloquea), bloq_e4 (se descarta lo que VIENE de
+###     ella), bloq_t4 (también lo que VA hacia ella) y auto4 (bloqueo automático).
+###   - Bloqueo automático: quien abre más de N conexiones nuevas por minuto
+###     desde la WAN entra en auto4 durante un tiempo.
+###  Las entradas permanentes van en firewall.conf (Guardar Config, paquete
+###  del TFTP); las temporales en /run (desaparecen al reiniciar).
+######################################################################
+
+FW_CONF="$DIR_FIREWALL/firewall.conf"
+FW_DIR_RUN="/run/dvelazquez"
+FW_TEMP="${FW_TEMP:-$FW_DIR_RUN/fw_temporals}"
+FW_VISTES_TEMPS=3600
+FW_VISTES_MIDA=16384
+FW_MAX_ENTRADES=500
+FW_DURADA_MAX=2592000
+FW_AUTO_CLAUS="ACTIU AUTO AUTO_LIMIT AUTO_TEMPS"
+declare -A FW_DEFECTE=([ACTIU]=1 [AUTO]=0 [AUTO_LIMIT]=30 [AUTO_TEMPS]=3600)
+
+######################################################################
+###  Validación
+######################################################################
+
+fnc_fw_valida_auto() {
+	case "$1" in
+	ACTIU | AUTO) [[ "$2" =~ ^[01]$ ]] ;;
+	AUTO_LIMIT) [[ "$2" =~ ^[1-9][0-9]{0,3}$ ]] && [ "$2" -ge 5 ] && [ "$2" -le 1000 ] ;;
+	AUTO_TEMPS) [[ "$2" =~ ^[1-9][0-9]{1,6}$ ]] && [ "$2" -ge 60 ] && [ "$2" -le "$FW_DURADA_MAX" ] ;;
+	*) return 1 ;;
+	esac
+}
+
+# Comentario: texto corto, sin | (separador), comillas, \ $ ` < > { } ; ni caracteres de control
+fnc_fw_comentari_valid() {
+	local LC_ALL=C
+	[ "${#1}" -le 80 ] || return 1
+	[[ "$1" == *[\|\"\\\$\`\<\>\{\}\;]* ]] && return 1
+	[[ "$1" =~ [[:cntrl:]] ]] && return 1
+	return 0
+}
+
+# Decodifica un valor %XX (los comentarios llegan así desde la web: el CLI separa por espacios)
+fnc_fw_decodifica() {
+	local d="${1//+/ }"
+	printf '%b' "${d//%/\\x}"
+}
+
+# Dirección normalizada (IP o red CIDR /8-/31, la red y no una IP de dentro).
+# Escribe la dirección o el motivo del error; devuelve 1 si no vale
+fnc_fw_normalitza() {
+	local a="$1" p o
+	if fnc_valida_ip "$a"; then
+		:
+	elif fnc_valida_ip_cidr "$a"; then
+		p=${a#*/}
+		if [ "$p" -lt 8 ]; then
+			echo "la red $a es demasiado grande (como mucho /8)"
+			return 1
+		fi
+		if [ "$p" = 32 ]; then a=${a%/*}; else a=$(fnc_xarxa_de "$a"); fi
+	else
+		echo "dirección no válida: una IPv4 o una red CIDR (p. ej. 203.0.113.7 o 203.0.113.0/24)"
+		return 1
+	fi
+	o=${a%%.*}
+	if [ "$o" = 0 ] || [ "$o" = 127 ] || [ "$o" -ge 224 ]; then
+		echo "dirección reservada ($a): 0.x, 127.x (el propio equipo) o multidifusión"
+		return 1
+	fi
+	echo "$a"
+}
+
+# Rango de una dirección normalizada en FW_R0 y FW_R1 (enteros)
+fnc_fw_rang() {
+	local p=32
+	[[ "$1" == */* ]] && p=${1#*/}
+	FW_R0=$(fnc_ip2n "${1%/*}")
+	FW_R1=$((FW_R0 | (0xFFFFFFFF >> p)))
+}
+
+fnc_fw_solapen() {
+	local a0 a1
+	fnc_fw_rang "$1"; a0=$FW_R0; a1=$FW_R1
+	fnc_fw_rang "$2"
+	[ "$a0" -le "$FW_R1" ] && [ "$FW_R0" -le "$a1" ]
+}
+
+# ¿La IP $2 está dentro de la dirección $1?
+fnc_fw_conte() {
+	local n
+	fnc_fw_rang "$1"
+	n=$(fnc_ip2n "$2")
+	[ "$n" -ge "$FW_R0" ] && [ "$n" -le "$FW_R1" ]
+}
+
+# Entrada permanente: lista|dirección|alcance|activa|creada|comentario
+fnc_fw_entrada_valida() {
+	local e="$1" camps n
+	n=${e//[^|]/}
+	[ "${#n}" = 5 ] || { echo "entrada con campos de más o de menos"; return 1; }
+	IFS='|' read -r -a camps <<< "$e|"
+	[[ "${camps[0]}" =~ ^(bloqueig|confianca)$ ]] || { echo "lista no válida: ${camps[0]:0:20}"; return 1; }
+	[ "$(fnc_fw_normalitza "${camps[1]}")" = "${camps[1]}" ] || { echo "dirección no válida: ${camps[1]:0:40}"; return 1; }
+	[[ "${camps[2]}" =~ ^(entrada|tot)$ ]] || { echo "alcance no válido"; return 1; }
+	[[ "${camps[3]}" =~ ^[01]$ ]] || { echo "estado no válido"; return 1; }
+	[[ "${camps[4]}" =~ ^[0-9]{1,11}$ ]] || { echo "fecha no válida"; return 1; }
+	fnc_fw_comentari_valid "${camps[5]}" || { echo "comentario no válido"; return 1; }
+}
+
+######################################################################
+###  firewall.conf y temporales
+######################################################################
+
+fnc_fw_llegir_conf() {
+	local fitxer="${1:-$FW_CONF}" linia clau v
+	declare -gA FWC=()
+	FW_ENT=()
+	for clau in $FW_AUTO_CLAUS; do FWC[$clau]="${FW_DEFECTE[$clau]}"; done
+	[ -f "$fitxer" ] || return 0
+	while IFS= read -r linia || [ -n "$linia" ]; do
+		if [[ "$linia" =~ ^FW_ENTRADA=(.*)$ ]]; then
+			v=${BASH_REMATCH[1]}
+			fnc_fw_entrada_valida "$v" >/dev/null && FW_ENT+=("$v")
+			continue
+		fi
+		[[ "$linia" =~ ^FW_([A-Z_]+)=([0-9]*)[[:space:]]*$ ]] || continue
+		clau=${BASH_REMATCH[1]}; v=${BASH_REMATCH[2]}
+		fnc_fw_valida_auto "$clau" "$v" && FWC[$clau]="$v"
+	done < "$fitxer"
+	return 0
+}
+
+# Comprueba un firewall.conf de fuera (paquete importado)
+fnc_fw_conf_valida() {
+	local linia err n=0
+	while IFS= read -r linia || [ -n "$linia" ]; do
+		[[ "$linia" =~ ^[[:space:]]*(#.*)?$ ]] && continue
+		if [[ "$linia" =~ ^FW_ENTRADA=(.*)$ ]]; then
+			err=$(fnc_fw_entrada_valida "${BASH_REMATCH[1]}") || { echo "$err"; return 1; }
+			n=$((n + 1))
+			[ "$n" -le "$FW_MAX_ENTRADES" ] || { echo "demasiadas entradas"; return 1; }
+			continue
+		fi
+		if [[ "$linia" =~ ^FW_([A-Z_]+)=([0-9]*)$ ]] && fnc_fw_valida_auto "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"; then
+			continue
+		fi
+		echo "línea no válida: ${linia:0:60}"
+		return 1
+	done < "$1"
+	# Dos entradas que se solapan no se pueden cargar
+	fnc_fw_llegir_conf "$1"
+	err=$(fnc_fw_solapades) || { echo "$err"; return 1; }
+	return 0
+}
+
+fnc_fw_escriure_conf() {
+	local tmp clau e
+	tmp=$(mktemp "$FW_CONF.XXXXXX") || return 1
+	{
+		sed -n '/^#/p' "${DIR_FABRICA:-$DIR_SCRIPTS/config/fabrica}/firewall.conf" 2>/dev/null
+		for clau in $FW_AUTO_CLAUS; do echo "FW_$clau=${FWC[$clau]}"; done
+		for e in "${FW_ENT[@]}"; do echo "FW_ENTRADA=$e"; done
+	} > "$tmp"
+	chmod 644 "$tmp"
+	mv -f "$tmp" "$FW_CONF"
+}
+
+# Temporales: lista|dirección|alcance|caduca (epoch)|creada|comentario. Las caducadas se quitan
+fnc_fw_llegir_temps() {
+	local linia ara canvi=0 camps
+	FW_TMP=()
+	[ -f "$FW_TEMP" ] || return 0
+	ara=$(date +%s)
+	while IFS= read -r linia; do
+		IFS='|' read -r -a camps <<< "$linia|"
+		if [[ "${camps[3]}" =~ ^[0-9]+$ ]] && [ "${camps[3]}" -gt "$ara" ] && \
+			fnc_fw_entrada_valida "${camps[0]}|${camps[1]}|${camps[2]}|1|${camps[4]}|${camps[5]}" >/dev/null; then
+			FW_TMP+=("$linia")
+		else
+			canvi=1
+		fi
+	done < "$FW_TEMP"
+	[ "$canvi" = 1 ] && fnc_fw_escriure_temps
+	return 0
+}
+
+fnc_fw_escriure_temps() {
+	local e
+	mkdir -p "$FW_DIR_RUN"
+	if [ "${#FW_TMP[@]}" = 0 ]; then
+		rm -f "$FW_TEMP"
+		return 0
+	fi
+	for e in "${FW_TMP[@]}"; do echo "$e"; done > "$FW_TEMP.tmp"
+	chmod 600 "$FW_TEMP.tmp"
+	mv -f "$FW_TEMP.tmp" "$FW_TEMP"
+}
+
+# Todas las direcciones de las listas (permanentes y temporales): "dirección|origen|índice"
+fnc_fw_totes() {
+	local i
+	for i in "${!FW_ENT[@]}"; do echo "$(cut -d'|' -f2 <<< "${FW_ENT[$i]}")|fixa|$i"; done
+	for i in "${!FW_TMP[@]}"; do echo "$(cut -d'|' -f2 <<< "${FW_TMP[$i]}")|temp|$i"; done
+}
+
+# Error si dos entradas se solapan (nftables no puede cargar intervalos solapados)
+fnc_fw_solapades() {
+	local -a ads
+	local i j
+	mapfile -t ads < <(fnc_fw_totes | cut -d'|' -f1)
+	for ((i = 0; i < ${#ads[@]}; i++)); do
+		for ((j = i + 1; j < ${#ads[@]}; j++)); do
+			if fnc_fw_solapen "${ads[$i]}" "${ads[$j]}"; then
+				echo "${ads[$i]} y ${ads[$j]} se solapan"
+				return 1
+			fi
+		done
+	done
+	return 0
+}
+
+######################################################################
+###  Kernel (nftables)
+######################################################################
+
+fnc_fw_carregada() {
+	command nft list table $FW_TAULA >/dev/null 2>&1
+}
+
+fnc_fw_set_de() {
+	if [ "$1" = confianca ]; then echo conf4
+	elif [ "$2" = tot ]; then echo bloq_t4
+	else echo bloq_e4
+	fi
+}
+
+fnc_fw_wan() {
+	sed -n 's/^WAN_INT=//p' "$DIR_WAN/wan.conf" 2>/dev/null | tail -n 1
+}
+
+# Elementos de un conjunto, uno por línea (salida numérica de nft)
+fnc_fw_elements() {
+	command nft -n list set $FW_TAULA "$1" 2>/dev/null | tr -d '\n\t' | grep -q 'elements = {' || return 0
+	command nft -n list set $FW_TAULA "$1" 2>/dev/null | tr -d '\n\t' | \
+		sed -e 's/^.*elements = { *//' -e 's/ *}[ }]*$//' -e 's/,  */\n/g'
+}
+
+# Guion de nft que crea (o pone al día) la tabla. Las IPs vistas y los
+# bloqueos automáticos se conservan; las listas se vuelven a cargar
+fnc_fw_script() {
+	local wan="$1" e camps ara set t
+	ara=$(date +%s)
+	echo "add table $FW_TAULA"
+	for set in vistes_r4 vistes_p4; do
+		echo "add set $FW_TAULA $set { typeof ip saddr . iifname . meta l4proto . th dport; flags dynamic,timeout; timeout ${FW_VISTES_TEMPS}s; size $FW_VISTES_MIDA; counter; }"
+	done
+	echo "add set $FW_TAULA auto4 { type ipv4_addr; flags dynamic,timeout; size 4096; counter; }"
+	echo "add set $FW_TAULA flood4 { type ipv4_addr; flags dynamic,timeout; timeout 60s; size 8192; }"
+	echo "add set $FW_TAULA bloq_e4 { type ipv4_addr; flags interval,timeout; counter; }"
+	echo "add set $FW_TAULA bloq_t4 { type ipv4_addr; flags interval,timeout; counter; }"
+	echo "add set $FW_TAULA conf4 { type ipv4_addr; flags interval,timeout; }"
+	for set in bloq_e4 bloq_t4 conf4; do echo "flush set $FW_TAULA $set"; done
+	for e in "${FW_ENT[@]}"; do
+		IFS='|' read -r -a camps <<< "$e|"
+		[ "${camps[3]}" = 1 ] || continue
+		echo "add element $FW_TAULA $(fnc_fw_set_de "${camps[0]}" "${camps[2]}") { ${camps[1]} }"
+	done
+	for e in "${FW_TMP[@]}"; do
+		IFS='|' read -r -a camps <<< "$e|"
+		t=$((camps[3] - ara))
+		[ "$t" -gt 0 ] && echo "add element $FW_TAULA $(fnc_fw_set_de "${camps[0]}" "${camps[2]}") { ${camps[1]} timeout ${t}s }"
+	done
+	echo "add chain $FW_TAULA entrada { type filter hook input priority -10; policy accept; }"
+	echo "add chain $FW_TAULA pas { type filter hook forward priority -10; policy accept; }"
+	echo "add chain $FW_TAULA sortida { type filter hook output priority -10; policy accept; }"
+	for set in entrada pas sortida; do echo "flush chain $FW_TAULA $set"; done
+
+	local cad vist
+	for cad in entrada pas; do
+		[ "$cad" = entrada ] && vist=vistes_r4 || vist=vistes_p4
+		# Lo que el router se manda a sí mismo (la web habla con el servicio por 127.0.0.1) no cuenta
+		[ "$cad" = entrada ] && echo "add rule $FW_TAULA $cad iifname \"lo\" return"
+		echo "add rule $FW_TAULA $cad ct state new meta pkttype host meta l4proto { tcp, udp } update @$vist { ip saddr . iifname . meta l4proto . th dport } comment \"IPs vistas\""
+		echo "add rule $FW_TAULA $cad ct state new meta pkttype host meta l4proto != { tcp, udp } update @$vist { ip saddr . iifname . meta l4proto . 0 } comment \"IPs vistas\""
+		echo "add rule $FW_TAULA $cad ip saddr @conf4 return comment \"de confianza\""
+		[ "$cad" = pas ] && echo "add rule $FW_TAULA $cad ip daddr @conf4 return comment \"de confianza\""
+		echo "add rule $FW_TAULA $cad ip saddr @bloq_e4 drop comment \"bloqueadas (lo que viene de ellas)\""
+		echo "add rule $FW_TAULA $cad ip saddr @bloq_t4 drop comment \"bloqueadas del todo\""
+		[ "$cad" = pas ] && echo "add rule $FW_TAULA $cad ip daddr @bloq_t4 drop comment \"bloqueadas del todo\""
+		echo "add rule $FW_TAULA $cad ip saddr @auto4 drop comment \"bloqueo automático\""
+		if [ "${FWC[AUTO]}" = 1 ] && [ -n "$wan" ]; then
+			echo "add rule $FW_TAULA $cad iifname \"$wan\" ct state new update @flood4 { ip saddr limit rate over ${FWC[AUTO_LIMIT]}/minute burst ${FWC[AUTO_LIMIT]} packets } add @auto4 { ip saddr timeout ${FWC[AUTO_TEMPS]}s } drop comment \"bloqueo automático: más de ${FWC[AUTO_LIMIT]} conexiones/minuto\""
+		fi
+	done
+	echo "add rule $FW_TAULA sortida ip daddr @conf4 return comment \"de confianza\""
+	echo "add rule $FW_TAULA sortida ip daddr @bloq_t4 drop comment \"bloqueadas del todo\""
+}
+
+fnc_fw_aplicar() {
+	local script wan err
+	fnc_fw_instalat || { echo "Error: falta nftables (paquete nftables)"; return 1; }
+	fnc_fw_llegir_conf
+	fnc_fw_llegir_temps
+	if [ "${FWC[ACTIU]}" != 1 ]; then
+		command nft delete table $FW_TAULA 2>/dev/null
+		echo "OK Firewall desactivado: no se filtra nada (las listas se aplicarán al activarlo)"
+		return 0
+	fi
+	wan=$(fnc_fw_wan)
+	[[ "$wan" =~ ^[A-Za-z0-9_.-]{1,15}$ ]] || wan=""
+	script=$(fnc_fw_script "$wan")
+	if ! err=$(command nft -c -f - <<< "$script" 2>&1); then
+		echo "Error: nftables no acepta las reglas del cortafuegos: $(head -n 1 <<< "$err")"
+		return 1
+	fi
+	command nft -f - <<< "$script" || { echo "Error: no se han podido cargar las reglas"; return 1; }
+	echo "OK Cortafuegos cargado: ${#FW_ENT[@]} entradas permanentes, ${#FW_TMP[@]} temporales; bloqueo automático $([ "${FWC[AUTO]}" = 1 ] && echo "activado (${FWC[AUTO_LIMIT]} conexiones/minuto)" || echo desactivado)"
+}
+
+fnc_fw_activar() {
+	fnc_fw_instalat || { echo "Error: falta nftables (paquete nftables)"; return 1; }
+	fnc_fw_llegir_conf
+	fnc_fw_llegir_temps
+	FWC[ACTIU]=$1
+	fnc_fw_escriure_conf || { echo "Error: no se puede escribir firewall.conf"; return 1; }
+	if [ "$1" = 1 ]; then
+		fnc_fw_aplicar >/dev/null || { fnc_fw_aplicar; return 1; }
+		echo "OK Firewall activado: listas de bloqueo / confianza$([ "${FWC[AUTO]}" = 1 ] && echo ", bloqueo automático") y registro de conexiones en marcha"
+	else
+		command nft delete table $FW_TAULA 2>/dev/null
+		echo "OK Firewall desactivado: el router deja pasar todo como un Linux sin cortafuegos (la NAT de Enrutar y los cortafuegos de la VPN y del TFTP siguen)"
+	fi
+}
+
+fnc_fw_aturar() {
+	command nft delete table $FW_TAULA 2>/dev/null
+	rm -f "$FW_TEMP"
+	echo "OK Cortafuegos de DVelázquez descargado"
+}
+
+# Un elemento al kernel ($1 add/delete, $2 conjunto, $3 dirección, $4 segundos)
+fnc_fw_kernel() {
+	fnc_fw_carregada || return 0
+	if [ "$1" = add ]; then
+		command nft add element $FW_TAULA "$2" "{ $3${4:+ timeout ${4}s} }" 2>/dev/null
+	else
+		command nft delete element $FW_TAULA "$2" "{ $3 }" 2>/dev/null
+	fi
+	return 0
+}
+
+# Quita de auto4 las IPs que están dentro de $1
+fnc_fw_treu_auto() {
+	local ip
+	fnc_fw_elements auto4 | awk '{print $1}' | while read -r ip; do
+		fnc_valida_ip "$ip" && fnc_fw_conte "$1" "$ip" && fnc_fw_kernel delete auto4 "$ip"
+	done
+}
+
+######################################################################
+###  IPs vistas
+######################################################################
+
+# Zonas: interfaz|nombre|tipo (inet / lan / vpn)
+fnc_fw_zones() {
+	local wan vpn
+	wan=$(fnc_fw_wan)
+	[ -n "$wan" ] && echo "$wan|Internet|inet"
+	sqlite3 "$DIR_BD/$BD" "SELECT l.if_lan || '|VLAN ' || v.nom || '|lan' FROM lan l JOIN vlan v ON v.lan_id = l.id;" 2>/dev/null
+	vpn=$(cat "$FW_DIR_RUN/vpn_if" 2>/dev/null)
+	[ -n "$vpn" ] || vpn=$(sed -n 's/^VPN_INTERFICIE=//p' "$DIR_SCRIPTS/gestio/vpn.conf" 2>/dev/null | tail -n 1)
+	[ -n "$vpn" ] && echo "$vpn|VPN|vpn"
+}
+
+# Nombres conocidos: ip|nombre (DHCP de la LAN y clientes de la VPN)
+fnc_fw_noms() {
+	awk '$4 != "*" {print $3 "|" $4}' /var/lib/dvelazquez/dhcp.leases 2>/dev/null
+	sed -n 's/^VPN_CLIENT=\([^|]*\)|\([^|]*\)|.*/\2|\1/p' "$DIR_SCRIPTS/gestio/vpn.conf" 2>/dev/null
+}
+
+# Rangos de las listas: inicio|fin|estado (bloqueig, confianca)
+fnc_fw_rangs() {
+	local e camps
+	for e in "${FW_ENT[@]}"; do
+		IFS='|' read -r -a camps <<< "$e|"
+		[ "${camps[3]}" = 1 ] || continue
+		fnc_fw_rang "${camps[1]}"; echo "$FW_R0|$FW_R1|${camps[0]}"
+	done
+	for e in "${FW_TMP[@]}"; do
+		IFS='|' read -r -a camps <<< "$e|"
+		fnc_fw_rang "${camps[1]}"; echo "$FW_R0|$FW_R1|${camps[0]}"
+	done
+	local ip n
+	fnc_fw_elements auto4 | awk '{print $1}' | while read -r ip; do
+		fnc_valida_ip "$ip" && { n=$(fnc_ip2n "$ip"); echo "$n|$n|auto"; }
+	done
+}
+
+fnc_fw_vistes() {
+	fnc_fw_carregada || return 0
+	fnc_fw_llegir_conf
+	fnc_fw_llegir_temps
+	local fz fn fr
+	fz=$(mktemp); fn=$(mktemp); fr=$(mktemp)
+	fnc_fw_zones | grep -E '^[A-Za-z0-9_.-]{1,15}\|[^|]{1,40}\|(inet|lan|vpn)$' > "$fz"
+	fnc_fw_noms | grep -E '^[0-9.]+\|[A-Za-z0-9][A-Za-z0-9._-]{0,62}$' > "$fn"
+	fnc_fw_rangs > "$fr"
+	{
+		fnc_fw_elements vistes_r4 | sed 's/^/R /'
+		fnc_fw_elements vistes_p4 | sed 's/^/P /'
+	} | awk -v T="$FW_VISTES_TEMPS" -v FZ="$fz" -v FN="$fn" -v FR="$fr" '
+	function segons(s,   t, n) {
+		t = 0
+		while (match(s, /^[0-9]+(ms|d|h|m|s)/)) {
+			n = substr(s, 1, RLENGTH); s = substr(s, RLENGTH + 1)
+			if (n ~ /ms$/) continue
+			if (n ~ /d$/) t += n * 86400; else if (n ~ /h$/) t += n * 3600
+			else if (n ~ /m$/) t += n * 60; else t += n + 0
+		}
+		return t
+	}
+	function ip2n(ip,   a) { split(ip, a, "."); return ((a[1] * 256 + a[2]) * 256 + a[3]) * 256 + a[4] }
+	BEGIN {
+		FS = " "
+		while ((getline l < FZ) > 0) { split(l, z, "|"); zn[z[1]] = z[2]; zt[z[1]] = z[3] }
+		while ((getline l < FN) > 0) { split(l, z, "|"); nom[z[1]] = z[2] }
+		nr = 0
+		while ((getline l < FR) > 0) { split(l, z, "|"); nr++; r0[nr] = z[1]; r1[nr] = z[2]; re[nr] = z[3] }
+	}
+	$2 ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ {
+		ip = $2; ifc = $4; gsub(/"/, "", ifc); pr = $6; po = $8
+		pk = 0; ex = T
+		for (i = 9; i < NF; i++) {
+			if ($i == "packets") pk = $(i + 1) + 0
+			if ($i == "expires") ex = segons($(i + 1))
+		}
+		if (!(ip in tot)) ord[++n] = ip
+		tot[ip] += pk
+		if ($1 == "R") rt[ip] += pk; else pa[ip] += pk
+		if (!((ip, ifc) in pif)) lif[ip] = lif[ip] " " ifc
+		pif[ip, ifc] += pk
+		k = pr "/" po
+		if (!((ip, k) in pp)) llp[ip] = llp[ip] " " k
+		pp[ip, k] += pk
+		fa = T - ex; if (fa < 0) fa = 0
+		if (!(ip in ul) || fa < ul[ip]) ul[ip] = fa
+	}
+	END {
+		for (j = 1; j <= n; j++) {
+			ip = ord[j]
+			# Interfaz por la que más llega
+			mx = -1; mi = ""
+			ni = split(substr(lif[ip], 2), qs, " ")
+			for (c = 1; c <= ni; c++) if (pif[ip, qs[c]] > mx) { mx = pif[ip, qs[c]]; mi = qs[c] }
+			zona = (mi in zn) ? zn[mi] : mi; tip = (mi in zt) ? zt[mi] : "altre"
+			# Puertos más pedidos (6 como mucho)
+			np = split(substr(llp[ip], 2), ks, " "); ports = ""
+			for (a = 1; a <= 6 && a <= np; a++) {
+				b = 0; bv = -1
+				for (c = 1; c <= np; c++) if (ks[c] != "" && pp[ip, ks[c]] > bv) { bv = pp[ip, ks[c]]; b = c }
+				ports = ports (ports == "" ? "" : ",") ks[b] ":" bv; ks[b] = ""
+			}
+			es = "-"; v = ip2n(ip)
+			for (r = 1; r <= nr; r++) if (v >= r0[r] && v <= r1[r]) { es = re[r]; if (es != "confianca") break }
+			printf "%s|%d|%d|%d|%s|%s|%s|%s|%d|%s|%s\n", ip, tot[ip], rt[ip], pa[ip], zona, tip, mi, ports, ul[ip], es, nom[ip]
+		}
+	}' | sort -t'|' -k2,2nr
+	rm -f "$fz" "$fn" "$fr"
+}
+
+fnc_fw_oblidar() {
+	fnc_fw_carregada || { echo "Error: el cortafuegos no está cargado"; return 1; }
+	command nft flush set $FW_TAULA vistes_r4 && command nft flush set $FW_TAULA vistes_p4
+	echo "OK Lista de IPs vistas vaciada"
+}
+
+######################################################################
+###  Listas de direcciones
+######################################################################
+
+# Paquetes descartados por cada elemento de las listas: "dirección paquetes"
+fnc_fw_comptadors() {
+	{ fnc_fw_elements bloq_e4; fnc_fw_elements bloq_t4; } | awk '{
+		for (i = 2; i < NF; i++) if ($i == "packets") { print $1, $(i + 1); next }
+		print $1, 0 }'
+}
+
+fnc_fw_llistes() {
+	local e camps ara t
+	declare -A paq=()
+	fnc_fw_llegir_conf
+	fnc_fw_llegir_temps
+	while read -r a p; do [ -n "$a" ] && paq[$a]=$p; done < <(fnc_fw_comptadors)
+	for e in "${FW_ENT[@]}"; do
+		IFS='|' read -r -a camps <<< "$e|"
+		echo "fixa|${camps[0]}|${camps[1]}|${camps[2]}|0|${camps[3]}|${camps[4]}|${paq[${camps[1]}]:-0}|${camps[5]}"
+	done
+	for e in "${FW_TMP[@]}"; do
+		IFS='|' read -r -a camps <<< "$e|"
+		echo "temp|${camps[0]}|${camps[1]}|${camps[2]}|${camps[3]}|1|${camps[4]}|${paq[${camps[1]}]:-0}|${camps[5]}"
+	done
+	ara=$(date +%s)
+	fnc_fw_elements auto4 | awk -v ara="$ara" '
+	function segons(s,   t, n) {
+		t = 0
+		while (match(s, /^[0-9]+(ms|d|h|m|s)/)) {
+			n = substr(s, 1, RLENGTH); s = substr(s, RLENGTH + 1)
+			if (n ~ /ms$/) continue
+			if (n ~ /d$/) t += n * 86400; else if (n ~ /h$/) t += n * 3600
+			else if (n ~ /m$/) t += n * 60; else t += n + 0
+		}
+		return t
+	}
+	$1 ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ {
+		pk = 0; to = 0; ex = 0
+		for (i = 2; i < NF; i++) {
+			if ($i == "packets") pk = $(i + 1)
+			if ($i == "timeout") to = segons($(i + 1))
+			if ($i == "expires") ex = segons($(i + 1))
+		}
+		printf "auto|bloqueig|%s|entrada|%d|1|%d|%d|Bloqueo automático\n", $1, ara + ex, ara - (to - ex), pk
+	}'
+}
+
+# Busca una dirección: FW_ORIG (fixa/temp/auto) y FW_IDX
+fnc_fw_busca() {
+	local i
+	FW_ORIG=""; FW_IDX=""
+	for i in "${!FW_ENT[@]}"; do
+		[ "$(cut -d'|' -f2 <<< "${FW_ENT[$i]}")" = "$1" ] && { FW_ORIG=fixa; FW_IDX=$i; return 0; }
+	done
+	for i in "${!FW_TMP[@]}"; do
+		[ "$(cut -d'|' -f2 <<< "${FW_TMP[$i]}")" = "$1" ] && { FW_ORIG=temp; FW_IDX=$i; return 0; }
+	done
+	if fnc_valida_ip "$1" && fnc_fw_elements auto4 | awk '{print $1}' | grep -qxF "$1"; then
+		FW_ORIG=auto
+		return 0
+	fi
+	return 1
+}
+
+# Comprobaciones de una dirección nueva para la lista $2 (salvo la entrada $3, al modificar)
+fnc_fw_comprova_nova() {
+	local a="$1" llista="$2" exclou="$3" l ip gw
+	while IFS='|' read -r l _; do
+		[ -n "$l" ] && [ "$l" != "$exclou" ] || continue
+		if fnc_fw_solapen "$a" "$l"; then
+			[ "$a" = "$l" ] && echo "Error: $a ya está en las listas" || echo "Error: $a se solapa con $l, que ya está en las listas: quita o cambia esa primero"
+			return 1
+		fi
+	done < <(fnc_fw_totes)
+	[ "$llista" = bloqueig ] || return 0
+	for ip in $(command ip -4 -o addr show 2>/dev/null | awk '$2 != "lo" {sub(/\/.*/, "", $4); print $4}'); do
+		if [ "$a" = "$ip" ]; then
+			echo "Error: $a es una IP del propio router"
+			return 1
+		fi
+	done
+	gw=$(command ip -4 route show default 2>/dev/null | awk '{print $3; exit}')
+	if fnc_valida_ip "$gw" && fnc_fw_conte "$a" "$gw"; then
+		echo "Error: $a incluye la puerta de enlace de la WAN ($gw): el router se quedaría sin Internet"
+		return 1
+	fi
+	return 0
+}
+
+fnc_fw_text_durada() {
+	local s="$1"
+	if [ "$s" -ge 86400 ] && [ $((s % 86400)) = 0 ]; then echo "$((s / 86400)) d"
+	elif [ "$s" -ge 3600 ] && [ $((s % 3600)) = 0 ]; then echo "$((s / 3600)) h"
+	elif [ "$s" -ge 60 ]; then echo "$((s / 60)) min"
+	else echo "$s s"
+	fi
+}
+
+fnc_fw_llista_afegir() {
+	local arg adreca="" llista=bloqueig abast=entrada durada=0 comentari="" a ara n
+	for arg in "$@"; do
+		case "$arg" in
+		adreca=*) adreca=${arg#*=} ;;
+		llista=*) llista=${arg#*=} ;;
+		abast=*) abast=${arg#*=} ;;
+		durada=*) durada=${arg#*=} ;;
+		comentari=*) comentari=$(fnc_fw_decodifica "${arg#*=}") ;;
+		*) echo "Error: parámetro no válido: ${arg:0:40}"; return 1 ;;
+		esac
+	done
+	[[ "$llista" =~ ^(bloqueig|confianca)$ ]] || { echo "Error: lista no válida (bloqueig o confianca)"; return 1; }
+	# Confianza no tiene alcance (siempre en los dos sentidos)
+	[ "$llista" = confianca ] && abast=tot
+	[[ "$abast" =~ ^(entrada|tot)$ ]] || { echo "Error: alcance no válido (entrada o tot)"; return 1; }
+	if ! [[ "$durada" =~ ^(0|[1-9][0-9]{0,6})$ ]] || { [ "$durada" != 0 ] && { [ "$durada" -lt 60 ] || [ "$durada" -gt "$FW_DURADA_MAX" ]; }; }; then
+		echo "Error: duración no válida (0 = permanente, o de 60 s a 30 días)"
+		return 1
+	fi
+	fnc_fw_comentari_valid "$comentari" || { echo "Error: comentario no válido (hasta 80 caracteres, sin | \" \\ \$ < > { } ;)"; return 1; }
+	a=$(fnc_fw_normalitza "$adreca") || { echo "Error: $a"; return 1; }
+	fnc_fw_llegir_conf
+	fnc_fw_llegir_temps
+	n=$(fnc_fw_totes | wc -l)
+	[ "$n" -lt "$FW_MAX_ENTRADES" ] || { echo "Error: como mucho $FW_MAX_ENTRADES direcciones en las listas"; return 1; }
+	fnc_fw_comprova_nova "$a" "$llista" || return 1
+	ara=$(date +%s)
+	if [ "$durada" = 0 ]; then
+		FW_ENT+=("$llista|$a|$abast|1|$ara|$comentari")
+		fnc_fw_escriure_conf || { echo "Error: no se puede escribir firewall.conf"; return 1; }
+	else
+		FW_TMP+=("$llista|$a|$abast|$((ara + durada))|$ara|$comentari")
+		fnc_fw_escriure_temps
+	fi
+	fnc_fw_carregada || fnc_fw_aplicar >/dev/null
+	fnc_fw_kernel add "$(fnc_fw_set_de "$llista" "$abast")" "$a" "$([ "$durada" != 0 ] && echo "$durada")"
+	[ "${FWC[ACTIU]}" = 1 ] || echo "Aviso: el firewall está desactivado; la lista se aplicará al activarlo"
+	[ "$llista" = confianca ] && fnc_fw_treu_auto "$a"
+	if [ "$llista" = confianca ]; then
+		echo "OK $a añadida a las de confianza$([ "$durada" != 0 ] && echo " durante $(fnc_fw_text_durada "$durada")"): nunca se bloquea"
+	else
+		echo "OK $a bloqueada$([ "$durada" != 0 ] && echo " durante $(fnc_fw_text_durada "$durada")" || echo " de forma permanente")$([ "$abast" = tot ] && echo " (en los dos sentidos)")"
+	fi
+}
+
+# Quita del kernel la entrada encontrada por fnc_fw_busca
+fnc_fw_treu_kernel() {
+	local camps
+	case "$FW_ORIG" in
+	fixa) IFS='|' read -r -a camps <<< "${FW_ENT[$FW_IDX]}|" ;;
+	temp) IFS='|' read -r -a camps <<< "${FW_TMP[$FW_IDX]}|" ;;
+	auto) fnc_fw_kernel delete auto4 "$1"; return 0 ;;
+	esac
+	fnc_fw_kernel delete "$(fnc_fw_set_de "${camps[0]}" "${camps[2]}")" "${camps[1]}"
+}
+
+fnc_fw_llista_esborrar() {
+	local a="$1"
+	fnc_fw_llegir_conf
+	fnc_fw_llegir_temps
+	fnc_fw_busca "$a" || { echo "Error: $a no está en las listas"; return 1; }
+	fnc_fw_treu_kernel "$a"
+	case "$FW_ORIG" in
+	fixa) unset 'FW_ENT[FW_IDX]'; FW_ENT=("${FW_ENT[@]}"); fnc_fw_escriure_conf ;;
+	temp) unset 'FW_TMP[FW_IDX]'; FW_TMP=("${FW_TMP[@]}"); fnc_fw_escriure_temps ;;
+	esac
+	echo "OK $a quitada de las listas"
+}
+
+fnc_fw_llista_actiu() {
+	local a="$1" v="$2" camps
+	[[ "$v" =~ ^[01]$ ]] || { echo "Error: falta 0 o 1"; return 1; }
+	fnc_fw_llegir_conf
+	fnc_fw_llegir_temps
+	fnc_fw_busca "$a" || { echo "Error: $a no está en las listas"; return 1; }
+	[ "$FW_ORIG" = fixa ] || { echo "Error: solo se desactivan las entradas permanentes (las temporales y automáticas se quitan)"; return 1; }
+	IFS='|' read -r -a camps <<< "${FW_ENT[$FW_IDX]}|"
+	FW_ENT[$FW_IDX]="${camps[0]}|${camps[1]}|${camps[2]}|$v|${camps[4]}|${camps[5]}"
+	fnc_fw_escriure_conf
+	if [ "$v" = 1 ]; then
+		fnc_fw_carregada || fnc_fw_aplicar >/dev/null
+		fnc_fw_kernel add "$(fnc_fw_set_de "${camps[0]}" "${camps[2]}")" "$a"
+		[ "${camps[0]}" = confianca ] && fnc_fw_treu_auto "$a"
+		echo "OK $a activada"
+	else
+		fnc_fw_kernel delete "$(fnc_fw_set_de "${camps[0]}" "${camps[2]}")" "$a"
+		echo "OK $a desactivada (sigue en la lista)"
+	fi
+}
+
+fnc_fw_llista_modificar() {
+	local a="$1" arg camps llista abast comentari actiu caduca=0 ara t
+	shift
+	fnc_fw_llegir_conf
+	fnc_fw_llegir_temps
+	fnc_fw_busca "$a" || { echo "Error: $a no está en las listas"; return 1; }
+	[ "$FW_ORIG" != auto ] || { echo "Error: un bloqueo automático no se modifica: hazlo permanente o quítalo"; return 1; }
+	if [ "$FW_ORIG" = fixa ]; then
+		IFS='|' read -r -a camps <<< "${FW_ENT[$FW_IDX]}|"
+		actiu=${camps[3]}
+	else
+		IFS='|' read -r -a camps <<< "${FW_TMP[$FW_IDX]}|"
+		actiu=1; caduca=${camps[3]}
+	fi
+	llista=${camps[0]}; abast=${camps[2]}; comentari=${camps[5]}
+	for arg in "$@"; do
+		case "$arg" in
+		llista=*) llista=${arg#*=} ;;
+		abast=*) abast=${arg#*=} ;;
+		comentari=*) comentari=$(fnc_fw_decodifica "${arg#*=}") ;;
+		*) echo "Error: parámetro no válido: ${arg:0:40}"; return 1 ;;
+		esac
+	done
+	[[ "$llista" =~ ^(bloqueig|confianca)$ ]] || { echo "Error: lista no válida (bloqueig o confianca)"; return 1; }
+	[ "$llista" = confianca ] && abast=tot
+	[[ "$abast" =~ ^(entrada|tot)$ ]] || { echo "Error: alcance no válido (entrada o tot)"; return 1; }
+	fnc_fw_comentari_valid "$comentari" || { echo "Error: comentario no válido (hasta 80 caracteres, sin | \" \\ \$ < > { } ;)"; return 1; }
+	fnc_fw_comprova_nova "$a" "$llista" "$a" || return 1
+	[ "$actiu" = 1 ] && fnc_fw_treu_kernel "$a"
+	if [ "$FW_ORIG" = fixa ]; then
+		FW_ENT[$FW_IDX]="$llista|$a|$abast|$actiu|${camps[4]}|$comentari"
+		fnc_fw_escriure_conf
+	else
+		FW_TMP[$FW_IDX]="$llista|$a|$abast|$caduca|${camps[4]}|$comentari"
+		fnc_fw_escriure_temps
+	fi
+	if [ "$actiu" = 1 ]; then
+		ara=$(date +%s); t=""
+		[ "$caduca" != 0 ] && t=$((caduca - ara))
+		fnc_fw_kernel add "$(fnc_fw_set_de "$llista" "$abast")" "$a" "$t"
+		[ "$llista" = confianca ] && fnc_fw_treu_auto "$a"
+	fi
+	echo "OK $a modificada"
+}
+
+fnc_fw_llista_permanent() {
+	local a="$1" camps ara
+	fnc_fw_llegir_conf
+	fnc_fw_llegir_temps
+	fnc_fw_busca "$a" || { echo "Error: $a no está en las listas"; return 1; }
+	[ "$FW_ORIG" != fixa ] || { echo "Error: $a ya es permanente"; return 1; }
+	[ "${#FW_ENT[@]}" -lt "$FW_MAX_ENTRADES" ] || { echo "Error: como mucho $FW_MAX_ENTRADES direcciones en las listas"; return 1; }
+	ara=$(date +%s)
+	fnc_fw_treu_kernel "$a"
+	if [ "$FW_ORIG" = temp ]; then
+		IFS='|' read -r -a camps <<< "${FW_TMP[$FW_IDX]}|"
+		unset 'FW_TMP[FW_IDX]'; FW_TMP=("${FW_TMP[@]}")
+		fnc_fw_escriure_temps
+	else
+		camps=(bloqueig "$a" entrada 0 "$ara" "Bloqueo automático del $(date '+%d/%m %H:%M')")
+	fi
+	FW_ENT+=("${camps[0]}|$a|${camps[2]}|1|${camps[4]}|${camps[5]}")
+	fnc_fw_escriure_conf
+	fnc_fw_kernel add "$(fnc_fw_set_de "${camps[0]}" "${camps[2]}")" "$a"
+	echo "OK $a pasa a ser permanente"
+}
+
+fnc_fw_llista() {
+	local op="$1"
+	shift
+	case "$op" in
+	afegir) fnc_fw_llista_afegir "$@" ;;
+	esborrar | actiu | modificar | permanent)
+		local a
+		a=$(fnc_fw_normalitza "$1") || { echo "Error: $a"; return 1; }
+		shift
+		"fnc_fw_llista_$op" "$a" "$@"
+		;;
+	*) echo "Error: falta [ afegir | modificar | esborrar | actiu | permanent ]"; return 1 ;;
+	esac
+}
+
+######################################################################
+###  Bloqueo automático
+######################################################################
+
+fnc_fw_auto() {
+	local op="$1" arg clau v
+	shift
+	fnc_fw_llegir_conf
+	case "$op" in
+	mostrar)
+		echo "actiu|${FWC[AUTO]}"
+		echo "limit|${FWC[AUTO_LIMIT]}"
+		echo "temps|${FWC[AUTO_TEMPS]}"
+		echo "wan|$(fnc_fw_wan)"
+		echo "bloquejades|$(fnc_fw_elements auto4 | grep -c .)"
+		echo "firewall|${FWC[ACTIU]}"
+		;;
+	guardar)
+		for arg in "$@"; do
+			case "$arg" in
+			actiu=*) clau=AUTO ;;
+			limit=*) clau=AUTO_LIMIT ;;
+			temps=*) clau=AUTO_TEMPS ;;
+			*) echo "Error: parámetro no válido: ${arg:0:40}"; return 1 ;;
+			esac
+			v=${arg#*=}
+			if ! fnc_fw_valida_auto "$clau" "$v"; then
+				case "$clau" in
+				AUTO) echo "Error: actiu debe ser 0 o 1" ;;
+				AUTO_LIMIT) echo "Error: el límite debe estar entre 5 y 1000 conexiones por minuto" ;;
+				AUTO_TEMPS) echo "Error: la duración debe estar entre 60 s y 30 días" ;;
+				esac
+				return 1
+			fi
+			FWC[$clau]=$v
+		done
+		fnc_fw_llegir_temps
+		fnc_fw_escriure_conf || { echo "Error: no se puede escribir firewall.conf"; return 1; }
+		fnc_fw_aplicar >/dev/null || { echo "Error: guardado, pero no se ha podido cargar en el cortafuegos"; return 1; }
+		if [ "${FWC[AUTO]}" = 1 ]; then
+			echo "OK Bloqueo automático activado: más de ${FWC[AUTO_LIMIT]} conexiones nuevas por minuto desde Internet = bloqueada $(fnc_fw_text_durada "${FWC[AUTO_TEMPS]}")"
+		else
+			echo "OK Bloqueo automático desactivado"
+		fi
+		;;
+	*) echo "Error: falta [ mostrar | guardar ]"; return 1 ;;
+	esac
+}

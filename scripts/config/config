@@ -8,8 +8,8 @@
 ###  "Guardar Config":
 ###
 ###    config guardar   copia la configuración en uso a $DIR_CONFIG_GUARDADA
-###                     (base de datos, wan.conf, bridge.conf, tftp.conf, vpn.conf
-###                     y qué módulos están en marcha; las claves privadas de la
+###                     (base de datos, wan.conf, bridge.conf, tftp.conf, vpn.conf,
+###                     firewall.conf y qué módulos están en marcha; las claves privadas de la
 ###                     VPN se quedan en /etc/dvelazquez/wireguard)
 ###    config estat     guardada|0/1, data|..., canvis|0/1, moduls|...
 ###    config arrencar  lo ejecuta dvelazquez-arranque.service al encender el PC:
@@ -31,9 +31,9 @@ DIR_CONFIG_GUARDADA="${DIR_CONFIG_GUARDADA:-/etc/dvelazquez/config}"
 DIR_FABRICA="$DIR_CONFIG/fabrica"
 
 # Ficheros de configuración (relativos a $DIR_SCRIPTS)
-CONFIG_FITXERS="wan/wan.conf lan/bridge.conf gestio/tftp.conf gestio/vpn.conf"
+CONFIG_FITXERS="wan/wan.conf lan/bridge.conf gestio/tftp.conf gestio/vpn.conf firewall/firewall.conf"
 # Contenido de un paquete exportado (config exportar / importar)
-CONFIG_PAQUET="$BD wan.conf bridge.conf tftp.conf vpn.conf moduls data versio"
+CONFIG_PAQUET="$BD wan.conf bridge.conf tftp.conf vpn.conf firewall.conf moduls data versio"
 # Base de datos de los paquetes exportados con el nombre anterior (JSBach)
 CONFIG_BD_ANTIGA="jsbach.db"
 CONFIG_PAQUET_MAX=5242880
@@ -94,7 +94,8 @@ fnc_config_empremta_actual() {
 }
 
 # Archivo .conf de una configuración guardada; si es de una versión que no lo
-# tenía (tftp.conf antes de la 0.11.0, vpn.conf antes de la 0.15.0), el de fábrica
+# tenía (tftp.conf antes de la 0.11.0, vpn.conf antes de la 0.15.0, firewall.conf
+# antes de la 0.16.0), el de fábrica
 fnc_config_fitxer_de() {
 	local b
 	b=$(basename "$2")
@@ -281,6 +282,8 @@ fnc_config_arrencar() {
 	fnc_config_diagnosi_text auto
 
 	fnc_config_arrenca_moduls "$moduls"
+	# Cortafuegos de DVelázquez (listas de bloqueo y confianza): siempre, con o sin módulos
+	"$DIR_FIREWALL/firewall" aplicar 2>&1 | grep -i "error"
 	echo "OK Router arrancado ($(fnc_config_text_moduls "$moduls"))"
 }
 
@@ -445,6 +448,9 @@ fnc_config_prepara_paquet() {
 		source "$DIR_SCRIPTS/gestio/gestio_vpn"
 		err=$(fnc_vpn_conf_valida "$dir/vpn.conf") || { echo "Error: vpn.conf no válido: $err"; return 1; }
 	fi
+	if [ -f "$dir/firewall.conf" ]; then
+		err=$(FW_TEMP=/nonexistent; FW_TAULA="inet dvelazquez"; source "$DIR_FIREWALL/firewall_ips"; fnc_fw_conf_valida "$dir/firewall.conf") || { echo "Error: firewall.conf no válido: $err"; return 1; }
+	fi
 	if [ -f "$dir/moduls" ] && ! grep -qxE '(wan|lan|enrutar)=[01]( (wan|lan|enrutar)=[01])*' "$dir/moduls"; then
 		echo "Error: lista de módulos no válida"
 		return 1
@@ -498,6 +504,7 @@ fnc_config_importar() {
 		fnc_config_instal_us "$tmp"
 		rm -rf "$tmp"
 		fnc_config_arrenca_moduls "$moduls"
+		"$DIR_FIREWALL/firewall" aplicar 2>&1 | grep -i "error"
 		echo "OK Configuración importada y aplicada ($(fnc_config_text_moduls "$moduls")): pulsa Guardar Config para conservarla al reiniciar"
 		;;
 	guardada)

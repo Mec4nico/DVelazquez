@@ -171,7 +171,7 @@ form.inline { display: inline; margin: 0; }
 .form-grid .hint { grid-column: 2; margin-top: -8px; font-size: 12px; color: var(--muted); }
 .card .form-grid { margin-bottom: 4px; }
 .form-actions { margin-top: 4px; }
-input[type="text"], input[type="password"], input[type="number"], select {
+input[type="text"], input[type="password"], input[type="number"], input[type="search"], select {
   width: 100%; height: 36px; padding: 0 12px; font: inherit; color: var(--text); background: var(--surface);
   border: 1px solid var(--border-strong); border-radius: var(--radius-sm); outline: none; transition: border-color .15s, box-shadow .15s;
 }
@@ -601,6 +601,98 @@ td.accions form { display: inline; margin: 0; }
 
 /* Firewall: reglas cargadas (nft list) */
 .regles-fw { max-height: 560px; overflow: auto; font-size: 12px; line-height: 1.5; tab-size: 4; }
+
+/* ---------- Firewall → Conexiones (mapa de IPs y listas) ---------- */
+:root { --fw-inet: #257de0; --fw-lan: #00b894; --fw-vpn: #f47230; --fw-altre: #868d96; --fw-bloq: #dc3c3d; --fw-conf: #18a058; }
+html[data-tema="fosc"] { --fw-inet: #338ced; --fw-lan: #00a888; --fw-vpn: #e76624; --fw-altre: #8892a0; --fw-bloq: #dc3c3d; --fw-conf: #2fbf71; }
+.fw-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin-bottom: 16px; }
+.fw-tile { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); padding: 14px 16px; display: flex; flex-direction: column; gap: 4px; }
+.fw-tile b { font-size: 24px; font-weight: 650; letter-spacing: -.01em; font-variant-numeric: tabular-nums; }
+.fw-tile .muted { font-size: 12px; }
+.fw-filtres { display: flex; flex-wrap: wrap; gap: 10px 20px; align-items: center; margin-bottom: 14px; }
+.fw-filtres > label { display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px; font-weight: 600; color: var(--text-2); }
+.fw-viu { font-weight: 500 !important; cursor: pointer; }
+.fw-mapa { display: grid; grid-template-columns: minmax(0, 1fr) 280px; gap: 16px; align-items: start; }
+@media (max-width: 1000px) { .fw-mapa { grid-template-columns: 1fr; } }
+.fw-svg { position: relative; background: var(--surface-2); border: 1px solid var(--border-soft); border-radius: var(--radius); min-height: 220px; }
+.fw-svg svg { display: block; width: 100%; height: auto; }
+.fw-buit { padding: 80px 20px; text-align: center; margin: 0; }
+.fw-nota { margin: 0; padding: 0 12px 10px; font-size: 12px; }
+.fw-e { fill: none; stroke-linecap: round; opacity: .38; transition: opacity .15s; }
+.fw-e-bloq { stroke-dasharray: 4 4; }
+.fw-s-inet { stroke: var(--fw-inet); } .fw-s-lan { stroke: var(--fw-lan); } .fw-s-vpn { stroke: var(--fw-vpn); }
+.fw-s-altre { stroke: var(--fw-altre); } .fw-s-bloq { stroke: var(--fw-bloq); }
+.fw-router rect { fill: var(--text); }
+.fw-router text { fill: var(--surface); font-size: 13px; font-weight: 650; }
+.fw-hub circle { fill: var(--surface); stroke-width: 3; }
+.fw-hub text { fill: var(--text); font-size: 12px; font-weight: 600; stroke: var(--surface-2); stroke-width: 4px; paint-order: stroke; }
+.fw-node { cursor: pointer; outline: none; }
+.fw-punt { stroke: var(--surface-2); stroke-width: 2; transition: opacity .15s; }
+.fw-f-inet .fw-punt { fill: var(--fw-inet); } .fw-f-lan .fw-punt { fill: var(--fw-lan); } .fw-f-vpn .fw-punt { fill: var(--fw-vpn); }
+.fw-f-altre .fw-punt { fill: var(--fw-altre); } .fw-f-bloq .fw-punt { fill: var(--fw-bloq); }
+.fw-node-conf .fw-punt { stroke: var(--fw-conf); stroke-width: 3; }
+.fw-marca { fill: #fff; font-size: 10px; font-weight: 700; pointer-events: none; }
+.fw-hit { fill: transparent; }
+.fw-node:hover .fw-punt, .fw-node.on .fw-punt, .fw-node:focus-visible .fw-punt { stroke: var(--text); stroke-width: 2.5; }
+.fw-etiq text { fill: var(--text-2); font-size: 11.5px; font-family: var(--mono); stroke: var(--surface-2); stroke-width: 4px; paint-order: stroke; pointer-events: none; }
+svg.fw-focus .fw-e { opacity: .12; } svg.fw-focus .fw-e.on { opacity: .9; }
+svg.fw-focus .fw-node .fw-punt { opacity: .35; } svg.fw-focus .fw-node.on .fw-punt { opacity: 1; }
+.fw-lateral { display: flex; flex-direction: column; gap: 10px; }
+.fw-lateral h4 { margin: 6px 0 0; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+.fw-detall { border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 14px; background: var(--surface); min-height: 130px; font-size: 13px; }
+.fw-detall p { margin: 0; }
+.fw-det-cap { display: flex; align-items: center; gap: 8px; }
+.fw-det-cap b { font-size: 16px; }
+.fw-det-zona { display: flex; align-items: center; margin: 6px 0; color: var(--text-2); }
+.fw-det-dl { display: grid; grid-template-columns: auto 1fr; gap: 3px 12px; margin: 8px 0; }
+.fw-det-dl dt { color: var(--muted); } .fw-det-dl dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
+.fw-det-ports { list-style: none; margin: 0 0 8px; padding: 6px 0 0; border-top: 1px solid var(--border-soft); }
+.fw-det-ports li { display: flex; justify-content: space-between; gap: 8px; padding: 2px 0; color: var(--text-2); }
+.fw-det-nota { margin-top: 8px !important; font-size: 12px; }
+.fw-det-accions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.fw-ports { display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; }
+.fw-port { display: grid; grid-template-columns: 1fr 70px auto; gap: 8px; align-items: center; }
+.fw-port-nom { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); }
+.fw-port-barra { height: 8px; background: var(--chip); border-radius: 4px; overflow: hidden; }
+.fw-port-barra i { display: block; height: 100%; background: var(--primary); border-radius: 0 4px 4px 0; }
+.fw-llegenda { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-top: 12px; font-size: 12.5px; color: var(--text-2); align-items: center; }
+.fw-llegenda span { display: inline-flex; align-items: center; }
+.fw-pt { display: inline-flex; align-items: center; justify-content: center; width: 12px; height: 12px; border-radius: 50%; margin-right: 7px; flex: none; font-size: 8px; font-style: normal; font-weight: 700; color: #fff; vertical-align: -1px; }
+.fw-c-inet { background: var(--fw-inet); } .fw-c-lan { background: var(--fw-lan); } .fw-c-vpn { background: var(--fw-vpn); }
+.fw-c-altre { background: var(--fw-altre); } .fw-c-bloq { background: var(--fw-bloq); } .fw-c-conf { background: var(--fw-conf); }
+input.fw-cerca { width: 260px; max-width: 100%; }
+.fw-massiu { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 10px; font-size: 12.5px; }
+.fw-massiu .muted { margin-right: 4px; }
+.fw-taula td { vertical-align: middle; }
+.fw-taula .num { text-align: right; font-variant-numeric: tabular-nums; }
+.fw-chk { width: 28px; }
+.fw-barra { display: inline-block; width: 60px; height: 6px; background: var(--chip); border-radius: 3px; overflow: hidden; margin-right: 8px; vertical-align: middle; }
+.fw-barra span { display: block; height: 100%; background: var(--primary); }
+.fw-ordenable { cursor: pointer; user-select: none; }
+.fw-ordenable::after { content: " ↕"; color: var(--border-strong); }
+.fw-ordenable[data-dir="asc"]::after { content: " ↑"; color: var(--text-2); }
+.fw-ordenable[data-dir="desc"]::after { content: " ↓"; color: var(--text-2); }
+.fw-menu { position: relative; display: inline-block; }
+.fw-menu summary { list-style: none; cursor: pointer; display: inline-flex; align-items: center; }
+.fw-menu summary::-webkit-details-marker { display: none; }
+.fw-menu summary::after { content: "▾"; margin-left: 6px; font-size: 10px; }
+.fw-menu form { position: absolute; right: 0; top: calc(100% + 4px); z-index: 20; display: flex !important; flex-direction: column; gap: 4px; padding: 8px; min-width: 170px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow-lg); }
+.fw-menu form .btn { justify-content: flex-start; width: 100%; }
+tr.fw-off td { opacity: .55; }
+.fw-num { width: 110px !important; }
+.form-inline { display: inline; margin: 0; }
+/* Panel: las 5 tarjetas de estado (WAN, Enrutamiento, LAN, Firewall, VPN) en una fila */
+.grid-estat { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; }
+.grid-estat .card { padding: 16px; }
+.grid-estat .card > .card-head:first-child { margin: -16px -16px 12px; padding: 10px 16px; }
+.grid-estat .stat-row { gap: 8px; }
+@media (max-width: 1100px) { .grid-estat { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 700px) { .grid-estat { grid-template-columns: 1fr; } }
+.fw-estat-cos { display: flex; justify-content: space-between; align-items: center; gap: 20px; flex-wrap: wrap; }
+.fw-estat-cos p { margin: 0 0 6px; }
+.fw-massiu button:disabled { opacity: .45; cursor: not-allowed; }
+.fw-taula td.num { white-space: nowrap; }
 </style>
 <script>
 /* Modo oscuro: se aplica antes de pintar la página (sin parpadeo). Se elige con

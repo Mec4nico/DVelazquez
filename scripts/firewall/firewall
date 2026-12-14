@@ -6,10 +6,13 @@
 ###    firewall estat                   resumen (clave|valor)
 ###    firewall taules                  tablas cargadas: familia|nombre|cadenas|reglas|gestor
 ###    firewall regles [familia taula]  reglas cargadas (todas o las de una tabla)
+###    firewall activar | desactivar        enciende / apaga el firewall de DVelázquez
+###    firewall aplicar | aturar | vistes | oblidar | llistes | llista ... | auto ...
+###                                     Conexiones: IPs vistas y listas de bloqueo /
+###                                     confianza (ver firewall_ips)
 ###
-###  De momento solo consulta: las reglas propias de DVelázquez irán en la
-###  tabla "inet dvelazquez" ($FW_TAULA); la VPN tiene la suya ("inet dvelazquez_vpn").
-###  iptables (Enrutar y TFTP) usa
+###  Las reglas propias de DVelázquez van en la tabla "inet dvelazquez" ($FW_TAULA);
+###  la VPN tiene la suya ("inet dvelazquez_vpn"). iptables (Enrutar y TFTP) usa
 ###  nftables por debajo (iptables-nft): sus tablas también se ven aquí
 ######################################################################
 
@@ -22,7 +25,7 @@ FW_NOM_TAULA="dvelazquez"
 FW_TAULA="$FW_FAMILIA $FW_NOM_TAULA"
 FW_FAMILIES="ip ip6 inet arp bridge netdev"
 
-MSG="Error: opción desconocida, falta [ estat | taules | regles [familia taula] ]"
+MSG="Error: opción desconocida, falta [ estat | taules | regles [familia taula] | aplicar | activar | desactivar | aturar | vistes | oblidar | llistes | llista | auto ]"
 
 fnc_fw_instalat() {
 	command -v nft >/dev/null 2>&1
@@ -71,6 +74,15 @@ fnc_fw_estat() {
 		echo "conntrack|—|—"
 	fi
 	echo "forward|$(command sysctl -n net.ipv4.ip_forward 2>/dev/null)"
+	# Firewall de DVelázquez: activado en firewall.conf, listas y bloqueo automático
+	fnc_fw_llegir_conf
+	echo "actiu|${FWC[ACTIU]}"
+	echo "auto|${FWC[AUTO]}"
+	echo "llista|$(printf '%s\n' "${FW_ENT[@]}" | grep -c '^bloqueig|[^|]*|[^|]*|1|')|$(printf '%s\n' "${FW_ENT[@]}" | grep -c '^confianca|[^|]*|[^|]*|1|')"
+	if fnc_fw_carregada; then
+		echo "vistes|$({ fnc_fw_elements vistes_r4; fnc_fw_elements vistes_p4; } | awk '{print $1}' | sort -u | grep -c .)"
+		echo "bloquejades|$({ fnc_fw_elements bloq_e4; fnc_fw_elements bloq_t4; fnc_fw_elements auto4; } | grep -c .)"
+	fi
 }
 
 fnc_fw_taules() {
@@ -104,9 +116,20 @@ fnc_fw_regles() {
 	fi
 }
 
+source "$SCRIPT_DIR/firewall_ips"
+
 case "$1" in
 estat) fnc_fw_estat ;;
 taules) fnc_fw_taules ;;
 regles) shift; fnc_fw_regles "$@" ;;
+aplicar) fnc_fw_aplicar ;;
+activar) fnc_fw_activar 1 ;;
+desactivar) fnc_fw_activar 0 ;;
+aturar) fnc_fw_aturar ;;
+vistes) fnc_fw_vistes ;;
+oblidar) fnc_fw_oblidar ;;
+llistes) fnc_fw_llistes ;;
+llista) shift; fnc_fw_llista "$@" ;;
+auto) shift; fnc_fw_auto "$@" ;;
 *) echo "$MSG" ;;
 esac

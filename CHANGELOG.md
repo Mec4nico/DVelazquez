@@ -13,6 +13,21 @@ Cada versión tiene su etiqueta git `v<versión>`. Las versiones publicadas ante
 
 ---
 
+## 0.16.0 — 2026-12-15
+
+- **FIREWALL → Conexiones** (nueva pestaña del menú de la izquierda): quién hace peticiones al router y cómo bloquearlo.
+  - **Mapa de conexiones**: grafo con el router en el centro, una zona por interfaz (Internet, VLANs, VPN) y las IPs de la última hora; tamaño y grosor según los intentos, bloqueadas en rojo. Filtros de origen, ventana y número de IPs, actualización cada 10 s, detalle al pasar el ratón y acciones con un clic. Puertos más pedidos.
+  - **Tabla de IPs**: búsqueda, orden, nombre del equipo (DHCP / VPN), intentos al router y a través, puertos y estado; bloqueo de varias a la vez.
+  - **Listas de direcciones** (bloqueo / confianza): IPs o redes, permanentes o temporales, alcance «lo que viene de ella» o «los dos sentidos», comentario, paquetes descartados, activar / desactivar y hacer permanente.
+  - **Bloqueo automático** de quien abre demasiadas conexiones por minuto desde la WAN (desactivado de fábrica).
+- **Activar / desactivar el firewall** (FIREWALL → Resumen y Conexiones): apagado, el router deja pasar todo como un Linux sin cortafuegos; las listas se conservan. `FW_ACTIU` en `firewall.conf`, respetado al arrancar.
+- **Panel**: tarjeta de estado **Firewall** (Activo / Inactivo / Sin cargar) a la derecha de LAN, con bloqueadas, confianza, bloqueo automático e IPs vistas.
+- **Panel**: tarjeta de estado **VPN** (Activo / Inactivo / Sin arrancar) después de la del Firewall, con interfaz y puerto, clientes activos y conectados y la dirección a la que se conectan.
+  - Tabla nftables `inet dvelazquez` (input / forward / output): conjuntos dinámicos con contador para las IPs vistas y conjuntos con caducidad para las listas. Se carga al arrancar, al importar y con la configuración de fábrica.
+  - `firewall.conf` entra en Guardar Config y en el paquete del TFTP (validado al importar). No deja bloquear el propio router, la puerta de enlace de la WAN ni la IP del panel.
+- **Corrección**: el CLI montaba los argumentos con `printf` de awk usando cada palabra como formato, así que un `%` en una orden se estropeaba.
+- Pruebas: sección 8h, con «atacantes» desde el Internet del laboratorio (bloqueo, alcance, confianza, bloqueo automático, paquete manipulado).
+
 ## 0.15.0 — 2026-12-14
 
 - **GESTIÓN → VPN**: servidor **WireGuard** para entrar a la red desde Internet, debajo del TFTP en el menú de Gestión.

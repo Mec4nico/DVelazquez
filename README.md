@@ -1,26 +1,8 @@
 # DVelázquez — Router Linux con administración web
 
-DVelázquez convierte un PC con Ubuntu 24.04 y varias tarjetas de red en un router:
+## 1. Instalación
 
-- **WAN**: salida a Internet por DHCP o con IP fija.
-- **LAN**: bridges (`br0`, `br1`...) con **interfaces bridge** `<bridge>.<VLAN>` (`br0.1`, `br0.10`, `br1.10`...), cada una con su IP y su red. La misma VLAN puede repetirse en otro bridge con otra red y otros puertos.
-- **Switch** (dentro del menú LAN): los **puertos físicos** (a qué bridge pertenecen y qué VLANs llevan, untagged / tagged) y el servidor DHCP.
-- **Enrutar**: reenvío IPv4 y NAT de las VLANs hacia la WAN.
-- **Web** de administración por **HTTPS** con página de login y usuarios.
-- **Firewall**: cortafuegos con **nftables** (por ahora, consulta del motor, las tablas y las reglas cargadas).
-- **Gestión**: servicios del propio router: el **TFTP** para bajar y subir la configuración (solo desde la VLAN Admin) y una **VPN WireGuard** para entrar a la red desde Internet.
-- **DEBUG-LOG**: terminal en la web con todos los comandos que ejecuta el router.
-- **Modo oscuro**: interruptor sol / luna en la barra superior.
-
-> Hasta la versión 0.11.0 el proyecto se llamaba **JSBach**. El repositorio conserva ese nombre; al instalar encima de una instalación de JSBach se migra sola (ver **Actualizar** en la tabla de uso diario).
-
-```
-Navegador ─HTTPS─► Apache (CGI /dvelazquez) ─► servicio dvelazquez_srv (puerto 1234, root) ─► scripts wan / lan / enrutar
-```
-
----
-
-## 1. Requisitos
+### Requisitos
 
 | | |
 |---|---|
@@ -32,17 +14,14 @@ Navegador ─HTTPS─► Apache (CGI /dvelazquez) ─► servicio dvelazquez_srv
 > **Ubuntu Server**: también funciona, pero la red la gestiona netplan/systemd-networkd y DVelázquez no la para.
 > Deja en `/etc/netplan/` solo la interfaz que uses para administrar y **no** configures en netplan los puertos del router.
 
----
-
-## 2. Instalación (5 minutos)
 
 ### Paso 1 — Instalar git y clonar el repositorio
 
 ```bash
 sudo apt update
 sudo apt install -y git
-git clone https://github.com/Mec4nico/JSBach.git
-cd JSBach
+git clone https://github.com/Mec4nico/DVelazquez.git
+cd DVelazquez
 ```
 
 ### Paso 2 — (Opcional) Revisar la configuración del instalador
@@ -65,7 +44,7 @@ sudo bash install/install_dvz
 
 El instalador, en este orden:
 
-1. Instala los paquetes: `socat sqlite3 apache2 apache2-utils netcat-openbsd iproute2 iptables dhcpcd-base openssl dnsmasq-base tftpd-hpa nftables` (el servicio `tftpd-hpa` del sistema se desactiva: DVelázquez arranca el suyo, solo en la VLAN Admin).
+1. Instala los paquetes: `socat sqlite3 apache2 apache2-utils netcat-openbsd iproute2 iptables dhcpcd-base openssl dnsmasq-base tftpd-hpa nftables wireguard-tools qrencode` (el servicio `tftpd-hpa` del sistema se desactiva: DVelázquez arranca el suyo, solo en la VLAN Admin).
 2. Copia el proyecto a `/usr/local/DVelazquez` (sin `.git`) y pone permisos.
 3. Crea una base de datos nueva con las VLANs de fábrica (ver [Configuración de fábrica](#configuración-de-fábrica)).
 4. Crea el usuario web `admin` / `admin`.
@@ -128,6 +107,49 @@ Al final debe salir:
 Apunta la **huella** (SHA-256 del certificado): sirve para comprobar en el navegador que el certificado es el de tu router.
 
 Apache y `dvelazquez_srv` quedan habilitados: **arrancan solos al encender el PC**. El router arranca con la configuración guardada con **Guardar Config** (paso 8b).
+
+---
+
+### Todas las opciones de `install/install_dvz`
+
+Se ejecuta siempre con `sudo bash install/install_dvz [opción]` desde la carpeta del repositorio. Sin opción hace la instalación completa; con una opción hace **solo esa parte** (útil para actualizar o arreglar algo sin repetirlo todo).
+
+| Opción | Qué hace | Cuándo usarla |
+|---|---|---|
+| *(ninguna)* | Instalación completa: paquetes, ficheros, usuario web, Apache + HTTPS, servicios, configuración de fábrica (si es nueva) y diagnóstico. | Primera instalación y **actualizar** (`git pull` y otra vez). Conserva la configuración, la guardada y los usuarios. |
+| `-a` | Solo instala los paquetes con `apt` (lista `APPS` de `install_variables.conf`). | Si falta algún programa (lo dice el diagnóstico). |
+| `-f` | Solo copia los ficheros a `/usr/local/DVelazquez`, conservando la base de datos y los `.conf` en uso (`wan.conf`, `bridge.conf`, `tftp.conf`, `vpn.conf`, `firewall.conf`). | Actualizar solo el código. Después reinicia el servicio con `-s`. |
+| `-w` | Solo configura el sitio web de Apache (puertos, `APACHE_IPS`, login, HTTPS). | Tras cambiar `APACHE_IPS` o los puertos en `install_variables.conf`. |
+| `-u` | Solo configura la autenticación web (usuario inicial `AUTH_USUARI` / `AUTH_CONTRASENYA`). | Si has perdido el acceso a la web. |
+| `-s` | Solo instala los servicios `dvelazquez_srv` (y lo arranca) y `dvelazquez-arranque` (al encender el PC). | Tras `-f`, o si el servicio no arranca. |
+| `-t` | Regenera el certificado TLS autofirmado del HTTPS y recarga Apache. | Tras cambiar el nombre o la IP del PC (el navegador avisa de que no coincide). |
+| `-d` (o `--uninstall`, `--desinstalar`) | **Desinstala** DVelázquez y deja el PC como Ubuntu por defecto. Enseña qué hará y pide escribir la frase de confirmación. | Ver [Desinstalar DVelázquez](#desinstalar-dvelázquez). |
+| `-d -y` | Desinstala **sin preguntar**. | Scripts o reinstalaciones limpias. |
+| cualquier otra | Muestra esta lista de opciones. | |
+
+> Si `install_dvz` detecta una instalación antigua con el nombre **JSBach**, la migra y hace la instalación completa aunque le pases una opción.
+
+---
+
+## 2. Qué es DVelázquez
+
+DVelázquez convierte un PC con Ubuntu 24.04 y varias tarjetas de red en un router:
+
+- **WAN**: salida a Internet por DHCP o con IP fija.
+- **LAN**: bridges (`br0`, `br1`...) con **interfaces bridge** `<bridge>.<VLAN>` (`br0.1`, `br0.10`, `br1.10`...), cada una con su IP y su red. La misma VLAN puede repetirse en otro bridge con otra red y otros puertos.
+- **Switch** (dentro del menú LAN): los **puertos físicos** (a qué bridge pertenecen y qué VLANs llevan, untagged / tagged) y el servidor DHCP.
+- **Enrutar**: reenvío IPv4 y NAT de las VLANs hacia la WAN.
+- **Web** de administración por **HTTPS** con página de login y usuarios.
+- **Firewall**: cortafuegos con **nftables**: consulta del motor, las tablas y las reglas cargadas, y **Conexiones**, un mapa de las IPs que hacen peticiones al router con listas para bloquearlas o marcarlas de confianza y bloqueo automático de escaneos.
+- **Gestión**: servicios del propio router: el **TFTP** para bajar y subir la configuración (solo desde la VLAN Admin) y una **VPN WireGuard** para entrar a la red desde Internet.
+- **DEBUG-LOG**: terminal en la web con todos los comandos que ejecuta el router.
+- **Modo oscuro**: interruptor sol / luna en la barra superior.
+
+> Hasta la versión 0.11.0 el proyecto se llamaba **JSBach** (también el repositorio, hasta la 0.16.0: la URL antigua sigue redirigiendo). Al instalar encima de una instalación de JSBach se migra sola (ver **Actualizar** en la tabla de uso diario).
+
+```
+Navegador ─HTTPS─► Apache (CGI /dvelazquez) ─► servicio dvelazquez_srv (puerto 1234, root) ─► scripts wan / lan / enrutar
+```
 
 ---
 
@@ -366,9 +388,11 @@ Detalles:
 - `scripts/gestio/vpn.conf` (opciones y clientes, sin claves privadas) entra en **Guardar Config** y en el paquete del TFTP. Las **claves privadas** están en `/etc/dvelazquez/wireguard` (solo root): no salen en el paquete ni en el DEBUG-LOG (la orden que da el archivo o el QR de un cliente se registra, su respuesta no).
 - Si la red de la VPN pisa una VLAN, el **Diagnóstico** del Panel lo dice.
 
+En el **Panel**, la tarjeta **VPN** (después de la del Firewall) dice si está activa, en qué puerto escucha y cuántos clientes hay activos y conectados.
+
 Por consola: `gestio vpn mostrar | guardar clave=valor... | activar | desactivar | estat | clients | requisits | ippublica | claus` y `gestio vpn client afegir|modificar nom=... | esborrar|activar|desactivar|claus|oblida|config|qr <nombre> | clau <nombre> <clave_pública>`.
 
-### Paso 8d — Firewall (consulta)
+### Paso 8d — Firewall
 
 La pestaña **FIREWALL** (entre LAN y GESTIÓN) muestra el cortafuegos del router, que funciona con **nftables**:
 
@@ -376,7 +400,18 @@ La pestaña **FIREWALL** (entre LAN y GESTIÓN) muestra el cortafuegos del route
 - **Tablas cargadas**: cada tabla con sus cadenas y reglas y quién la gestiona (la NAT de **Enrutar** y la del **TFTP** las pone iptables; la de la **VPN**, `inet dvelazquez_vpn`, DVelázquez).
 - **Reglas activas**: lo que hay cargado en el kernel (`nft list ruleset`), entero o tabla a tabla.
 
-De momento solo consulta: no cambia nada. Desde el CLI: `firewall estat`, `firewall taules`, `firewall regles [familia tabla]`.
+Arriba del todo está el **estado del firewall** con su botón **Activar / Desactivar**. Desactivado, el router deja pasar todo, como un Linux sin cortafuegos: no se aplican las listas ni el bloqueo automático y no se apunta quién se conecta (las listas se guardan y vuelven al activarlo). Solo afecta al firewall de DVelázquez: la NAT de Enrutar y los cortafuegos de la VPN y del TFTP siguen. El estado se guarda con Guardar Config y se ve también en el **Panel**, en la tarjeta **Firewall** junto a la de LAN. El resto de la página solo consulta. Desde el CLI: `firewall estat`, `firewall activar | desactivar`, `firewall taules`, `firewall regles [familia tabla]`.
+
+**Firewall → Conexiones** (en el menú de la izquierda) enseña quién está haciendo peticiones y deja bloquearlo:
+
+- **Mapa de conexiones**: el router en el centro, una zona por interfaz (Internet, cada VLAN, la VPN) y alrededor las IPs que han abierto conexiones en la última hora. El tamaño del punto y el grosor de su línea dicen cuántos intentos ha hecho; las bloqueadas salen en rojo con una ✕. Se filtra por origen (Internet / LAN / VPN), por ventana (5 min, 15 min, 1 h) y por cuántas mostrar, y puede actualizarse sola cada 10 s. Al pasar el ratón por una IP se ven sus datos y puertos; con un clic se bloquea (1 h, 1 día, siempre) o se marca de confianza. Al lado, los **puertos más pedidos**.
+- **IPs que hacen peticiones**: la misma información en una tabla que se puede buscar y ordenar, con el nombre del equipo si es de la LAN (DHCP) o de la VPN, intentos al router y a través de él, puertos y estado. Se pueden marcar varias y bloquearlas a la vez.
+- **Listas de direcciones** (como las *address lists* de otros routers): IPs o redes (CIDR, hasta /8) en **Bloqueo** o en **Confianza**, permanentes o temporales (10 min a 30 días), con comentario, contador de paquetes descartados, activar / desactivar y «hacer permanente». Un bloqueo puede cortar solo lo que **viene de** la dirección o **los dos sentidos** (tampoco la red ni el router pueden conectarse a ella). **Confianza** gana siempre.
+- **Bloqueo automático**: si una IP de Internet abre más de *N* conexiones nuevas por minuto (escaneos, fuerza bruta), se bloquea sola durante el tiempo elegido. Viene desactivado.
+
+Las permanentes van en `firewall.conf` (Guardar Config y paquete del TFTP, validado al importar); las temporales y automáticas duran hasta que caducan o hasta reiniciar. No deja bloquear una IP del propio router, la puerta de enlace de la WAN ni la IP desde la que usas el panel. Todo va en la tabla `inet dvelazquez` (solo IPv4), que se carga al encender el router.
+
+Por consola: `firewall aplicar | vistes | oblidar | llistes`, `firewall llista afegir adreca=... [llista=bloqueig|confianca] [abast=entrada|tot] [durada=s] [comentari=...]`, `firewall llista modificar|esborrar|actiu|permanent <dirección> ...` y `firewall auto mostrar | guardar actiu= limit= temps=`.
 
 ### Paso 9 — Conectar equipos
 
@@ -400,7 +435,7 @@ Comprueba con `ping 10.0.1.1` (router) y `ping 8.8.8.8` (Internet).
 | Parar el router | ENRUTAR → Detener, LAN → Detener, WAN → Detener (vuelve NetworkManager). |
 | Línea de comandos | `bash /usr/local/DVelazquez/system/client_dvelazquez` → `wan estat`, `lan estat`, `help`… |
 | Ver el log desde la consola | `sudo tail -f /var/log/dvelazquez/debug.log` |
-| Actualizar | `cd JSBach && git pull && sudo bash install/install_dvz`. Se conservan la configuración en uso y la guardada (VLANs, puertos, WAN, bridge, DHCP) y los usuarios. Al actualizar desde una versión sin **Guardar Config**, la configuración actual queda guardada automáticamente. Si estaba instalado con el nombre anterior (**JSBach**, `/usr/local/JSBach`), el instalador lo migra: para el router, quita los servicios `jsbach_*` y el sitio web antiguo, pasa los datos a `/usr/local/DVelazquez`, `/etc/dvelazquez`, `/var/log/dvelazquez` y `/var/lib/dvelazquez` (configuración en uso y guardada, usuarios, certificado y registro de la instalación) y vuelve a arrancar el router como estaba. La web pasa a `https://<router>/dvelazquez/` (la raíz redirige sola). |
+| Actualizar | `cd DVelazquez && git pull && sudo bash install/install_dvz` (si lo clonaste antes con el nombre antiguo, la carpeta se llama `JSBach`). Se conservan la configuración en uso y la guardada (VLANs, puertos, WAN, bridge, DHCP) y los usuarios. Al actualizar desde una versión sin **Guardar Config**, la configuración actual queda guardada automáticamente. Si estaba instalado con el nombre anterior (**JSBach**, `/usr/local/JSBach`), el instalador lo migra: para el router, quita los servicios `jsbach_*` y el sitio web antiguo, pasa los datos a `/usr/local/DVelazquez`, `/etc/dvelazquez`, `/var/log/dvelazquez` y `/var/lib/dvelazquez` (configuración en uso y guardada, usuarios, certificado y registro de la instalación) y vuelve a arrancar el router como estaba. La web pasa a `https://<router>/dvelazquez/` (la raíz redirige sola). |
 
 ### Administrar desde otro equipo
 
@@ -414,16 +449,7 @@ Con la web limitada al propio PC también puedes usar un túnel SSH: `ssh -L 844
 
 ### Opciones del instalador
 
-```
-sudo bash install/install_dvz       # todo
-sudo bash install/install_dvz -a    # solo paquetes apt
-sudo bash install/install_dvz -f    # solo copiar ficheros
-sudo bash install/install_dvz -w    # solo Apache
-sudo bash install/install_dvz -u    # solo usuario web inicial
-sudo bash install/install_dvz -s    # solo servicios dvelazquez_srv y dvelazquez-arranque
-sudo bash install/install_dvz -t    # regenerar el certificado HTTPS (p. ej. tras cambiar el nombre del PC)
-sudo bash install/install_dvz -d    # DESINSTALAR DVelázquez (pide la frase de confirmación; -d -y no pregunta)
-```
+Están todas, con cuándo usar cada una, en [Todas las opciones de `install/install_dvz`](#todas-las-opciones-de-installinstall_dvz) (sección 1).
 
 ### Desinstalar DVelázquez
 
@@ -434,7 +460,7 @@ Borra todo el programa y deja el PC con la configuración por defecto de Ubuntu.
 - **Desde la terminal**, con el instalador:
 
   ```bash
-  cd JSBach
+  cd DVelazquez
   git pull                              # el desinstalador más reciente
   sudo bash install/install_dvz -d      # o --uninstall
   ```
@@ -537,4 +563,5 @@ La versión instalada se ve en la barra superior de la web. Los cambios de cada 
   ```
 
 - La web va por **HTTPS** (solo TLS 1.2 y 1.3) con certificado autofirmado: el puerto 80 solo redirige y nunca pide la contraseña, así que usuario y contraseña viajan siempre cifrados. La clave privada está en `/etc/dvelazquez/tls/dvelazquez.key` (solo root) y se conserva al reinstalar.
+- **Firewall → Conexiones**: activa el **bloqueo automático** si el router da a Internet, y pon en **Confianza** tu red de administración para no quedarte fuera. Los bloqueos son solo IPv4.
 - **VPN** (GESTIÓN → VPN): el puerto UDP de WireGuard no contesta a quien no tenga una clave válida. Quien tenga el `.conf` o el QR de un cliente puede entrar: si se pierde un equipo, **desactiva o borra ese cliente**. Desde la VPN el puerto 1234 del servicio está siempre cerrado, y cada cliente solo llega a lo que le hayas marcado.

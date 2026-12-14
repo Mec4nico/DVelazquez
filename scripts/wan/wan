@@ -121,6 +121,8 @@ case "$OPCIO_1" in
 iniciar)
 	source "$DIR_WAN/wan_iniciar_aturar"
 	fnc_wan_iniciar $@
+	# El bloqueo automático del firewall mira la interfaz WAN: se pone al día
+	command nft list table inet dvelazquez >/dev/null 2>&1 && "$DIR_FIREWALL/firewall" aplicar >/dev/null 2>&1
 	;;
 aturar)
 	source "$DIR_WAN/wan_iniciar_aturar"
