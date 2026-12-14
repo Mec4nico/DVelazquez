@@ -262,7 +262,7 @@ n_vlans=$(cli lan configurar vlan mostrar | grep -c '|')
 comprova "editor de puerto: control U/T/— para cada VLAN ($n_vlans)" test "$(grep -c 'name="v_' <<< "$html")" -eq $((n_vlans * 3))
 for pg in main/main.cgi main/index-admin.cgi main/estat.cgi main/blanc.cgi wan/wan.cgi wan/wan-menu.cgi wan/wan-configurar.cgi \
 	enrutar/enrutar.cgi enrutar/enrutar-menu.cgi lan/lan.cgi lan/lan-menu.cgi lan/lan_configurar_vlan.cgi lan/lan_nova_vlan.cgi \
-	lan/lan_configurar_bridge.cgi lan/lan_bridge.cgi lan/lan_dhcp.cgi usuaris/usuaris-desinstalar.cgi debug/debug.cgi debug/debug-menu.cgi usuaris/usuaris-menu.cgi usuaris/usuaris-contrasenya.cgi usuaris/usuaris-gestio.cgi; do
+	lan/lan_configurar_bridge.cgi lan/lan_bridge.cgi lan/lan_dhcp.cgi usuaris/usuaris-desinstalar.cgi config/config.cgi debug/debug.cgi debug/debug-menu.cgi usuaris/usuaris-menu.cgi usuaris/usuaris-contrasenya.cgi usuaris/usuaris-gestio.cgi; do
 	codi=$(web_codi "$pg")
 	[ "$codi" = 200 ] && ok "página $pg (200)" || ko "página $pg ($codi)"
 done
@@ -442,6 +442,79 @@ comprova "reserva borrada" test -z "$(cli lan dhcp reserves)"
 comprova "DEBUG-LOG: registra el arranque del DHCP (systemd-run)" grep -q "systemd-run.*jsbach-dhcp" /var/log/jsbach/debug.log
 
 ######################################################################
+seccio "8c. Guardar Config (configuración de arranque)"
+######################################################################
+# La configuración guardada del router se aparta y se devuelve al final
+CONFIG_GUARDADA=/etc/jsbach/config
+COPIA_CONFIG=$(mktemp -d)
+[ -d "$CONFIG_GUARDADA" ] && cp -a "$CONFIG_GUARDADA" "$COPIA_CONFIG/usuari"
+espera_wan() { local i; for i in $(seq 1 15); do [ "$(cli wan estat | head -1)" = ACTIVAT ] && return 0; sleep 2; done; return 1; }
+vlans() { cli lan configurar vlan mostrar | cut -d'|' -f2 | sort -n | tr '\n' ' '; }
+
+comprova "servicio de arranque jsbach-arranque habilitado" test "$(systemctl is-enabled jsbach-arranque)" = enabled
+comprova "detener jsbach-arranque no mata los demonios que ha lanzado (KillMode=process)" test "$(systemctl show -p KillMode --value jsbach-arranque)" = process
+comprova "barra superior: botón Guardar Config a la izquierda del menú" bash -c "grep -q 'Guardar Config' <<< \"\$1\" && [ \$(grep -n 'id=\"desa-config\"' <<< \"\$1\" | head -1 | cut -d: -f1) -lt \$(grep -n 'class=\"compte-boto\"' <<< \"\$1\" | head -1 | cut -d: -f1) ]" _ "$(web main/index-admin.cgi)"
+comprova "config guardar" grep -q "^OK Configuración guardada" <<< "$(cli config guardar)"
+comprova "recién guardada: sin cambios pendientes" grep -qx 'canvis|0' <<< "$(cli config estat)"
+comprova "guarda qué módulos están en marcha" grep -qx 'moduls|wan=1 lan=1 enrutar=1' <<< "$(cli config estat)"
+comprova "carpeta guardada solo para root (700)" test "$(stat -c %a $CONFIG_GUARDADA)" = 700
+comprova "web: sin cambios, el botón no avisa" grep -q 'class="desa-config"' <<< "$(web main/index-admin.cgi)"
+cli lan configurar vlan guardar 40 Guardada 10.0.40.0/24 10.0.40.1/24 >/dev/null
+comprova "un cambio (VLAN 40) queda pendiente de guardar" grep -qx 'canvis|1' <<< "$(cli config estat)"
+comprova "web: el botón avisa de cambios sin guardar" grep -q 'class="desa-config pendent"' <<< "$(web main/index-admin.cgi)"
+comprova "panel: aviso de cambios sin guardar" grep -q "Hay cambios sin guardar" <<< "$(web main/estat.cgi)"
+r=$(curl -s -o /dev/null -w '%{http_code}' -b "$(sessio "$AUTH")" --data accio=guardar "$WEB/config/config.cgi")
+comprova "web: guardar sin origen rechazado (CSRF, 403)" test "$r" = 403
+r=$(web_post_html config/config.cgi "accio=guardar")
+comprova "web: Guardar Config" grep -q "^OK Configuración guardada" <<< "$r"
+comprova "web: guardada, el botón ya no avisa" grep -q 'class="desa-config"' <<< "$(web main/index-admin.cgi)"
+comprova_no "panel: sin aviso después de guardar" grep -q "Hay cambios sin guardar" <<< "$(web main/estat.cgi)"
+comprova "web: estado para el botón (GET)" grep -qx 'canvis|0' <<< "$(web config/config.cgi)"
+cli lan bridge configurar 0 200 >/dev/null; cli lan bridge configurar 0 300 >/dev/null
+comprova "deshacer un cambio no deja cambios pendientes" grep -qx 'canvis|0' <<< "$(cli config estat)"
+cli lan configurar vlan guardar 41 SinGuardar 10.0.41.0/24 10.0.41.1/24 >/dev/null
+cli lan bridge configurar 1 120 >/dev/null
+systemctl restart jsbach_srv; sleep 1
+comprova "reiniciar jsbach_srv no carga la configuración guardada (VLAN 41 sigue)" grep -q " 41 " <<< " $(vlans)"
+
+# Reinicio del PC: lo que hace jsbach-arranque.service al encender
+r=$(cli config arrencar)
+comprova "arranque: carga la configuración guardada" grep -q "^Cargando la configuración guardada" <<< "$r"
+comprova "arranque: el cambio sin guardar (VLAN 41) se pierde" bash -c "! grep -q ' 41 ' <<< \" \$1\"" _ "$(vlans)"
+comprova "arranque: el cambio guardado (VLAN 40) se mantiene" grep -q " 40 " <<< " $(vlans)"
+comprova "arranque: bridge.conf vuelve al guardado (300 s)" grep -qx 'BRIDGE_AGEING=300' /usr/local/JSBach/scripts/lan/bridge.conf
+comprova "arranque: LAN en marcha" test "$(cli lan estat | head -1)" = ACTIVAT
+comprova "arranque: ENRUTAR en marcha" test "$(cli enrutar estat | head -1)" = ACTIVAT
+comprova "arranque: WAN en marcha" espera_wan
+comprova "arranque: el DHCP vuelve a funcionar" systemctl is-active --quiet jsbach-dhcp
+comprova "arranque: pc1 llega a Internet" ping_pc pc1 203.0.113.1
+comprova "arranque: sin cambios pendientes" grep -qx 'canvis|0' <<< "$(cli config estat)"
+comprova "DEBUG-LOG: registra el arranque" grep -q "|REQ|.*|config arrencar" /var/log/jsbach/debug.log
+
+# Sin nada guardado: configuración por defecto
+cp -a "$CONFIG_GUARDADA" "$COPIA_CONFIG/proves"
+rm -rf "$CONFIG_GUARDADA"
+comprova "sin configuración guardada: guardada|0" grep -qx 'guardada|0' <<< "$(cli config estat)"
+comprova "panel: avisa de que no hay nada guardado" grep -q "No hay ninguna configuración guardada" <<< "$(web main/estat.cgi)"
+r=$(cli config arrencar)
+comprova "arranque sin guardar: configuración por defecto" grep -q "configuración por defecto" <<< "$r"
+comprova "por defecto: solo las VLANs Admin (1) y DMZ (2)" test "$(vlans)" = "1 2 "
+comprova "por defecto: wan.conf de fábrica" cmp -s /usr/local/JSBach/scripts/config/fabrica/wan.conf /usr/local/JSBach/scripts/wan/wan.conf
+comprova "por defecto: LAN parada" test "$(cli lan estat | head -1)" = DESACTIVAT
+comprova "por defecto: ENRUTAR parado" test "$(cli enrutar estat | head -1)" = DESACTIVAT
+comprova "por defecto: WAN parada (IPv6 activo)" test "$(cat /proc/sys/net/ipv6/conf/all/disable_ipv6)" = 0
+
+# Se vuelve a la configuración de las pruebas y después a la del router
+cp -a "$COPIA_CONFIG/proves" "$CONFIG_GUARDADA"
+cli config arrencar >/dev/null
+espera_wan
+comprova "se recupera la configuración guardada (VLAN 40 y LAN en marcha)" bash -c "grep -q ' 40 ' <<< \" \$1\" && [ \"\$(echo 'lan estat' | nc 127.0.0.1 1234 | head -1)\" = ACTIVAT ]" _ "$(vlans)"
+cli lan configurar vlan esborrar 40 >/dev/null
+rm -rf "$CONFIG_GUARDADA"
+[ -d "$COPIA_CONFIG/usuari" ] && cp -a "$COPIA_CONFIG/usuari" "$CONFIG_GUARDADA"
+rm -rf "$COPIA_CONFIG"
+
+######################################################################
 seccio "9. Reiniciar y detener"
 ######################################################################
 cli lan bridge configurar 0 120 >/dev/null
@@ -504,6 +577,7 @@ comprova "registro de la instalación" test -f /etc/jsbach/instalacio.conf
 pla=$(cli desinstalar pla)
 comprova "plan: detiene el router" grep -q '^router|' <<< "$pla"
 comprova "plan: borra $JSBACH" grep -qx "fitxers|$JSBACH" <<< "$pla"
+comprova "plan: borra también el servicio de arranque y la configuración guardada" grep -q "^servei|.*jsbach-arranque.*configuración guardada" <<< "$pla"
 comprova "plan: borra /etc/jsbach" grep -qx "fitxers|/etc/jsbach" <<< "$pla"
 comprova "CLI: frase incorrecta rechazada" grep -q "no es correcta" <<< "$(cli desinstalar confirmar si)"
 comprova "CLI: frase sin mayúscula rechazada" grep -q "no es correcta" <<< "$(cli desinstalar confirmar si estoy seguro de que deseo borrarlo)"

@@ -337,6 +337,16 @@ body.topbar { background: #fff; height: 56px; overflow: hidden; }
 .topnav button { height: 56px; border: 0; border-radius: 0; background: transparent; color: var(--text-2); padding: 0 14px; font-size: 13px; font-weight: 600; letter-spacing: .03em; border-bottom: 2px solid transparent; }
 .topnav button:hover { background: transparent; color: var(--text); }
 .topnav button.actiu { color: var(--primary); border-bottom-color: var(--primary); }
+.desa-config { display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 14px; border-radius: 999px; border: 1px solid var(--border-strong); background: #fff; color: var(--text-2); font-size: 13px; font-weight: 600; white-space: nowrap; }
+.desa-config:hover { background: var(--surface-2); color: var(--text); }
+.desa-config .punt { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); }
+.desa-config.pendent { border-color: var(--warn); color: #8a4b05; background: var(--warn-soft); }
+.desa-config.pendent .punt { background: var(--warn); }
+.desa-config.desat { border-color: var(--ok); color: var(--ok); background: var(--ok-soft); }
+.desa-config.error { border-color: var(--danger); color: var(--danger); background: var(--danger-soft); }
+.desa-config.error .punt { background: var(--danger); }
+.desa-config:disabled { cursor: default; }
+.topbar-inner > .desa-config { margin-right: -12px; }
 .compte-boto { display: flex; align-items: center; gap: 10px; height: 36px; padding: 0 6px 0 10px; border-radius: 999px; border: 1px solid var(--border-strong); background: #fff; }
 .compte-boto:hover { background: var(--surface-2); }
 .compte-boto .hamb { font-size: 16px; color: var(--text-2); line-height: 1; }

@@ -34,7 +34,7 @@ cat ../utils/styles.css
         <iframe src="/jsbach/main/index-admin.cgi" name="menu-general" class="header" scrolling="no"></iframe>
         <div class="main-content">
             <iframe src="/jsbach/main/blanc.cgi" name="menu" class="sidebar"></iframe>
-            <iframe src="/jsbach/main/estat.cgi" name="body" class="body-content"></iframe>
+            <iframe src="/jsbach/main/estat.cgi" name="body" class="body-content" onload="refrescaConfig()"></iframe>
         </div>
     </div>
 
@@ -53,6 +53,10 @@ cat ../utils/styles.css
     </div>
 
     <script>
+    // Cada vez que cambia la página del centro se actualiza el aviso de "Guardar Config"
+    function refrescaConfig(){
+        try { var h = window.frames['menu-general']; if (h && h.estatConfig) h.estatConfig(); } catch (e) {}
+    }
     function toggleCompte(){ document.documentElement.classList.toggle('compte-obert'); }
     function tancaCompte(){ document.documentElement.classList.remove('compte-obert'); }
     function obreCompte(pagina){

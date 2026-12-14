@@ -1,0 +1,220 @@
+#!/bin/bash
+
+######################################################################
+###  Configuración guardada (como la startup-config de un router)
+###
+###  Los cambios que se hacen en la web se aplican al momento (configuración
+###  en uso), pero solo sobreviven a un reinicio del PC si se pulsa
+###  "Guardar Config":
+###
+###    config guardar   copia la configuración en uso a $DIR_CONFIG_GUARDADA
+###                     (base de datos, wan.conf, bridge.conf y qué módulos
+###                     están en marcha)
+###    config estat     guardada|0/1, data|..., canvis|0/1, moduls|...
+###    config arrencar  lo ejecuta jsbach-arranque.service al encender el PC:
+###                     carga la configuración guardada (o la de fábrica si
+###                     no se ha guardado nunca) y arranca los módulos
+######################################################################
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/../utils/variables.conf"
+
+DIR_CONFIG="$DIR_SCRIPTS/config"
+DIR_CONFIG_GUARDADA="${DIR_CONFIG_GUARDADA:-/etc/jsbach/config}"
+DIR_FABRICA="$DIR_CONFIG/fabrica"
+
+# Ficheros de configuración (relativos a $DIR_SCRIPTS)
+CONFIG_FITXERS="wan/wan.conf lan/bridge.conf"
+# Orden de arranque (al parar, al revés)
+CONFIG_MODULS="wan lan enrutar"
+
+######################################################################
+###  Estado de los módulos (rápido: sin pings)
+###  Las lecturas usan "command" para no pasar por el DEBUG-LOG: la web
+###  consulta este estado cada vez que cambia de página
+######################################################################
+fnc_config_modul_actiu() {
+	case "$1" in
+	# "wan iniciar" desactiva el IPv6 y "wan aturar" lo vuelve a activar
+	wan) [ "$(cat /proc/sys/net/ipv6/conf/all/disable_ipv6 2>/dev/null)" = 1 ] ;;
+	lan) command ip link show br0 &>/dev/null ;;
+	enrutar) [ "$(command sysctl -n net.ipv4.ip_forward 2>/dev/null)" = 1 ] && \
+		command iptables -t nat -S POSTROUTING 2>/dev/null | grep -q -- '-j MASQUERADE' ;;
+	*) return 1 ;;
+	esac
+}
+
+# "wan=1 lan=1 enrutar=0"
+fnc_config_moduls() {
+	local m sortida=""
+	for m in $CONFIG_MODULS; do
+		fnc_config_modul_actiu "$m" && sortida+="$m=1 " || sortida+="$m=0 "
+	done
+	echo "${sortida% }"
+}
+
+######################################################################
+###  Huella de una configuración (para saber si hay cambios sin guardar)
+###    $1 base de datos, $2 módulos, resto: ficheros .conf
+###  De los .conf solo cuentan los valores (sin comentarios ni líneas vacías)
+######################################################################
+fnc_config_empremta() {
+	local bd="$1" moduls="$2" sql="" t f
+	shift 2
+	for t in $(command sqlite3 "$bd" "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"); do
+		sql+="SELECT '== $t'; SELECT * FROM \"$t\" ORDER BY 1, 2; "
+	done
+	{
+		command sqlite3 "$bd" "$sql"
+		for f in "$@"; do
+			echo "== $(basename "$f")"
+			grep -vE '^\s*(#|$)' "$f" 2>/dev/null | sed 's/\s*$//' | sort
+		done
+		echo "== moduls"
+		echo "$moduls"
+	} | sha256sum | cut -d' ' -f1
+}
+
+fnc_config_empremta_actual() {
+	local f fitxers=()
+	for f in $CONFIG_FITXERS; do fitxers+=("$DIR_SCRIPTS/$f"); done
+	fnc_config_empremta "$DIR_BD/$BD" "$(fnc_config_moduls)" "${fitxers[@]}"
+}
+
+fnc_config_empremta_guardada() {
+	local f fitxers=()
+	for f in $CONFIG_FITXERS; do fitxers+=("$1/$(basename "$f")"); done
+	fnc_config_empremta "$1/$BD" "$(cat "$1/moduls")" "${fitxers[@]}"
+}
+
+######################################################################
+###  Guardar
+######################################################################
+fnc_config_guardar() {
+	local tmp f moduls
+	mkdir -p "$(dirname "$DIR_CONFIG_GUARDADA")"
+	tmp=$(mktemp -d "$(dirname "$DIR_CONFIG_GUARDADA")/.config.XXXXXX")
+
+	# Copia coherente de la base de datos aunque se esté usando
+	if ! sqlite3 "$DIR_BD/$BD" ".backup '$tmp/$BD'"; then
+		rm -rf "$tmp"
+		echo "Error: no se ha podido copiar la base de datos"
+		exit 1
+	fi
+	for f in $CONFIG_FITXERS; do
+		cp "$DIR_SCRIPTS/$f" "$tmp/"
+	done
+
+	moduls=$(fnc_config_moduls)
+	echo "$moduls" > "$tmp/moduls"
+	date '+%Y-%m-%d %H:%M:%S' > "$tmp/data"
+	fnc_config_empremta_guardada "$tmp" > "$tmp/empremta"
+	chmod 700 "$tmp"; chmod 600 "$tmp"/*
+
+	# Se cambia de golpe: nunca queda una configuración guardada a medias
+	rm -rf "$DIR_CONFIG_GUARDADA.antiga"
+	[ -d "$DIR_CONFIG_GUARDADA" ] && mv "$DIR_CONFIG_GUARDADA" "$DIR_CONFIG_GUARDADA.antiga"
+	mv "$tmp" "$DIR_CONFIG_GUARDADA"
+	rm -rf "$DIR_CONFIG_GUARDADA.antiga"
+
+	echo "OK Configuración guardada: se cargará al reiniciar el router ($(fnc_config_text_moduls "$moduls"))"
+}
+
+# "wan=1 lan=0 enrutar=1" → "arrancan WAN y ENRUTAR"
+fnc_config_text_moduls() {
+	local m v llista=()
+	for m in $1; do
+		v=${m#*=}; m=${m%=*}
+		[ "$v" = 1 ] && llista+=("${m^^}")
+	done
+	if [ ${#llista[@]} -eq 0 ]; then
+		echo "sin arrancar ningún módulo"
+	else
+		local text="${llista[*]}"
+		echo "arrancan ${text// /, }"
+	fi
+}
+
+######################################################################
+###  Estado
+######################################################################
+fnc_config_estat() {
+	if [ -f "$DIR_CONFIG_GUARDADA/empremta" ]; then
+		echo "guardada|1"
+		echo "data|$(cat "$DIR_CONFIG_GUARDADA/data" 2>/dev/null)"
+		echo "moduls|$(cat "$DIR_CONFIG_GUARDADA/moduls" 2>/dev/null)"
+		if [ "$(fnc_config_empremta_actual)" = "$(cat "$DIR_CONFIG_GUARDADA/empremta")" ]; then
+			echo "canvis|0"
+		else
+			echo "canvis|1"
+		fi
+	else
+		echo "guardada|0"
+		echo "data|"
+		echo "moduls|"
+		echo "canvis|1"
+	fi
+}
+
+######################################################################
+###  Arrancar (al encender el PC)
+######################################################################
+fnc_config_arrencar() {
+	local m f moduls ordre_invers=""
+
+	# Normalmente no hay nada en marcha; si se ejecuta a mano, primero se para todo
+	for m in $CONFIG_MODULS; do ordre_invers="$m $ordre_invers"; done
+	for m in $ordre_invers; do
+		if fnc_config_modul_actiu "$m"; then
+			"$DIR_SCRIPTS/$m/$m" aturar >/dev/null 2>&1
+		fi
+	done
+
+	if [ -f "$DIR_CONFIG_GUARDADA/empremta" ] && [ -f "$DIR_CONFIG_GUARDADA/$BD" ]; then
+		echo "Cargando la configuración guardada el $(cat "$DIR_CONFIG_GUARDADA/data")"
+		install -m 600 "$DIR_CONFIG_GUARDADA/$BD" "$DIR_BD/$BD"
+		for f in $CONFIG_FITXERS; do
+			install -m 644 "$DIR_CONFIG_GUARDADA/$(basename "$f")" "$DIR_SCRIPTS/$f"
+		done
+		moduls=$(cat "$DIR_CONFIG_GUARDADA/moduls")
+	else
+		echo "No hay configuración guardada: se carga la configuración por defecto"
+		rm -f "$DIR_BD/$BD"
+		source "$DIR_BD/lan_bd"
+		fnc_lan_inici_bd
+		chmod 600 "$DIR_BD/$BD"
+		for f in $CONFIG_FITXERS; do
+			install -m 644 "$DIR_FABRICA/$(basename "$f")" "$DIR_SCRIPTS/$f"
+		done
+		moduls=""
+	fi
+
+	for m in $moduls; do
+		[ "${m#*=}" = 1 ] || continue
+		m=${m%=*}
+		echo "Iniciando ${m^^}..."
+		"$DIR_SCRIPTS/$m/$m" iniciar 2>&1 | grep -iE "error|ya está"
+	done
+	echo "OK Router arrancado ($(fnc_config_text_moduls "$moduls"))"
+}
+
+######################################################################
+###  MAIN
+######################################################################
+
+MSG="Error: opción desconocida, falta [ guardar | estat | arrencar ]"
+
+case "$1" in
+guardar)
+	fnc_config_guardar
+	;;
+estat)
+	fnc_config_estat
+	;;
+arrencar)
+	fnc_config_arrencar
+	;;
+*)
+	echo "$MSG"
+	;;
+esac

@@ -80,7 +80,7 @@ Al final debe salir:
 
 Apunta la **huella** (SHA-256 del certificado): sirve para comprobar en el navegador que el certificado es el de tu router.
 
-Apache y `jsbach_srv` quedan habilitados: **arrancan solos al encender el PC**.
+Apache y `jsbach_srv` quedan habilitados: **arrancan solos al encender el PC**. El router arranca con la configuración guardada con **Guardar Config** (paso 8b).
 
 ---
 
@@ -204,6 +204,33 @@ En **INICIO** (panel) las tres tarjetas deben estar en verde **Activo**.
 
 > Si cambias VLANs o puertos con la LAN ya activa, aparece **"Aplicar ahora"**: reinicia la LAN para aplicar los cambios.
 
+### Paso 8b — Guardar Config (para que sobreviva a un reinicio)
+
+Como en un router de verdad, hay dos configuraciones:
+
+- **En uso**: los cambios de la web se aplican al momento.
+- **Guardada**: la que se carga al **encender el PC**.
+
+Cuando el router funcione como quieres, pulsa **Guardar Config** (arriba a la derecha, a la izquierda del menú ☰). Guarda las VLANs, los puertos, la WAN, el bridge, el DHCP con sus reservas y **qué módulos están en marcha** (WAN, LAN, Enrutar).
+
+| El botón | Qué significa |
+|---|---|
+| Punto verde | Lo que está en uso es lo guardado. |
+| Naranja | **Hay cambios sin guardar**: si se reinicia el PC se pierden. El panel de INICIO también lo avisa. |
+
+Al encender el PC, el servicio `jsbach-arranque` hace esto:
+
+- **Si se ha guardado**: carga la configuración guardada y arranca WAN, LAN y Enrutar tal como estaban al guardar. Los cambios hechos después de guardar se pierden.
+- **Si no se ha guardado nunca**: carga la **configuración por defecto**, que tiene solo las VLANs Admin (1) y DMZ (2), la WAN en DHCP y el router parado.
+
+Los usuarios de la web, el certificado HTTPS y el DEBUG-LOG no forman parte de la configuración: no cambian al reiniciar.
+
+La configuración guardada está en `/etc/jsbach/config` (solo root). Por consola:
+
+- `config guardar`: guarda la configuración en uso.
+- `config estat`: dice si está guardada y si hay cambios pendientes.
+- `config arrencar`: hace a mano lo mismo que al encender el PC.
+
 ### Paso 9 — Conectar equipos
 
 Si has activado el **DHCP** en la VLAN (paso 7c), conecta el equipo y ya recibe IP, puerta de enlace y DNS. Si no, configúralo con IP fija de su VLAN. Ejemplo en la VLAN Admin:
@@ -222,11 +249,11 @@ Comprueba con `ping 10.0.1.1` (router) y `ping 8.8.8.8` (Internet).
 
 | Qué | Cómo |
 |---|---|
-| Tras reiniciar el PC | La web y el servicio arrancan solos. La configuración se conserva, pero **WAN, LAN y Enrutar hay que iniciarlos** (paso 8). |
+| Tras reiniciar el PC | Todo arranca solo con la configuración guardada (**Guardar Config**, paso 8b). Lo que no se guardó se pierde; si no se guardó nunca, arranca con la configuración por defecto. |
 | Parar el router | ENRUTAR → Detener, LAN → Detener, WAN → Detener (vuelve NetworkManager). |
 | Línea de comandos | `bash /usr/local/JSBach/system/client_jsbach` → `wan estat`, `lan estat`, `help`… |
 | Ver el log desde la consola | `sudo tail -f /var/log/jsbach/debug.log` |
-| Actualizar | `cd JSBach && git pull && sudo bash install/install_jsb` — se conservan la base de datos (VLANs y puertos), la WAN, el bridge y los usuarios. |
+| Actualizar | `cd JSBach && git pull && sudo bash install/install_jsb`. Se conservan la configuración en uso y la guardada (VLANs, puertos, WAN, bridge, DHCP) y los usuarios. Al actualizar desde una versión sin **Guardar Config**, la configuración actual queda guardada automáticamente. |
 
 ### Administrar desde otro equipo
 
@@ -246,7 +273,7 @@ sudo bash install/install_jsb -a    # solo paquetes apt
 sudo bash install/install_jsb -f    # solo copiar ficheros
 sudo bash install/install_jsb -w    # solo Apache
 sudo bash install/install_jsb -u    # solo usuario web inicial
-sudo bash install/install_jsb -s    # solo servicio jsbach_srv
+sudo bash install/install_jsb -s    # solo servicios jsbach_srv y jsbach-arranque
 sudo bash install/install_jsb -t    # regenerar el certificado HTTPS (p. ej. tras cambiar el nombre del PC)
 sudo bash install/install_jsb -d    # DESINSTALAR JSBach (pide la frase de confirmación; -d -y no pregunta)
 ```

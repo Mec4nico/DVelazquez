@@ -9,6 +9,17 @@ fnc_lan_carregar
 
 fnc_web_titol "Panel" "Resumen del estado del router"
 
+# Configuración guardada (botón "Guardar Config" de la barra superior)
+declare -A CONFIG=()
+while IFS='|' read -r clau valor; do
+	[ -n "$clau" ] && CONFIG[$clau]="$valor"
+done < <(fnc_jsbach config estat)
+if [ "${CONFIG[guardada]}" != "1" ]; then
+	echo "<div class=\"msg-avis\">No hay ninguna configuración guardada: si se reinicia el router arrancará con la configuración por defecto. Pulsa <b>Guardar Config</b> (arriba a la derecha) para conservar la actual.</div>"
+elif [ "${CONFIG[canvis]}" = "1" ]; then
+	echo "<div class=\"msg-avis\">Hay cambios sin guardar: si se reinicia el router se perderán y volverá la configuración guardada el $(fnc_web_html "${CONFIG[data]}"). Pulsa <b>Guardar Config</b> (arriba a la derecha) para conservarlos.</div>"
+fi
+
 estat_wan=$(fnc_jsbach wan estat | head -n 1)
 detall_enr=$(fnc_jsbach enrutar estat detall)
 estat_enr=$(head -n 1 <<< "$detall_enr")

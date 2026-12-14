@@ -13,6 +13,19 @@ Cada versión tiene su etiqueta git `v<versión>`. Las versiones publicadas ante
 
 ---
 
+## 0.8.0 — 2026-12-14 (beta)
+
+Guardar Config: configuración guardada y configuración en uso, como en un router.
+
+- Botón **Guardar Config** en la barra superior, a la izquierda del menú ☰. Guarda la configuración en uso en `/etc/jsbach/config`: VLANs, puertos, WAN, bridge, DHCP y reservas, y qué módulos están en marcha.
+- El botón se pone **naranja** si hay cambios sin guardar (se comprueba en cada cambio de página). El panel de INICIO también lo avisa.
+- Servicio nuevo **`jsbach-arranque`**: al encender el PC carga la configuración guardada y arranca WAN, LAN y Enrutar como estaban. Si no se ha guardado nunca, carga la **configuración por defecto** (VLANs Admin y DMZ, WAN en DHCP, router parado).
+- Reiniciar `jsbach_srv` o actualizar no carga nada: solo un reinicio del PC.
+- Al instalar esta versión sobre una anterior, la configuración actual se guarda sola para no perder nada.
+- CLI: `config guardar | estat | arrencar`. El estado solo compara valores (comentarios y orden de los `.conf` no cuentan) y no llena el DEBUG-LOG.
+- Ficheros de fábrica en `scripts/config/fabrica/`. El desinstalador borra también `jsbach-arranque` y la configuración guardada.
+- Pruebas: 301 (sección 8c: guardar desde la web y por CLI, CSRF, avisos, arranque con la configuración guardada y con la de fábrica, reinicio de `jsbach_srv`).
+
 ## 0.7.0 — 2026-12-13 (beta)
 
 JSBach pasa del catalán al español.

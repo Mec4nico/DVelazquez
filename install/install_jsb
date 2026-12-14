@@ -339,8 +339,11 @@ fnc_instala_servei() {
 	echo "✅ Activando JSBach..."
 
 	install -m 644 -o root -g root "$SERVICE_SOURCE" "$SERVICE_DEST"
+	# Arranque del router al encender el PC: solo se habilita, no se ejecuta
+	# ahora (cargaría la configuración guardada encima de la que está en uso)
+	install -m 644 -o root -g root "$ARRANQUE_SOURCE" "$ARRANQUE_DEST"
 	systemctl daemon-reload
-	systemctl enable -q jsbach_srv
+	systemctl enable -q jsbach_srv jsbach-arranque
 	systemctl restart jsbach_srv
 
 	sleep 1
@@ -350,6 +353,13 @@ fnc_instala_servei() {
 		echo "❌ Error: el servicio jsbach_srv no se ha podido iniciar"
 		systemctl status jsbach_srv --no-pager
 		exit 1
+	fi
+
+	# Primera instalación de esta versión: la configuración actual pasa a ser
+	# la guardada, para que una actualización no pierda nada al reiniciar
+	if [ ! -f "$CONFIG_GUARDADA/empremta" ]; then
+		echo "config guardar" | nc 127.0.0.1 1234 >/dev/null
+		echo "💾 Configuración actual guardada: se cargará al encender el PC (botón \"Guardar Config\" de la web)"
 	fi
 }
 
@@ -417,7 +427,7 @@ case "$OPCIO_1" in
 	echo "-f solo instala los ficheros"
 	echo "-a solo instala las aplicaciones con apt"
 	echo "-w solo configura el sitio web de Apache"
-	echo "-s solo instala y arranca el servicio jsbach_srv"
+	echo "-s solo instala los servicios jsbach_srv (lo arranca) y jsbach-arranque (al encender el PC)"
 	echo "-u solo configura la autenticación web (usuario inicial admin/admin)"
 	echo "-t regenera el certificado TLS autofirmado del HTTPS"
 	echo "-d desinstala JSBach y vuelve a la configuración por defecto de Ubuntu (-d -y: sin preguntar)"

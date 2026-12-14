@@ -1,0 +1,17 @@
+[Unit]
+Description=JSBach: carga la configuración guardada y arranca el router
+# Solo al encender el PC (no al reiniciar jsbach_srv): si no se ha pulsado
+# "Guardar Config", los cambios hechos desde el último guardado se pierden
+After=network.target NetworkManager.service systemd-networkd.service systemd-resolved.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/bash -c 'echo "config arrencar" | /usr/local/JSBach/system/jsbach_cli'
+TimeoutStartSec=180
+# Los demonios que arranca (dhcpcd de la WAN) no son del servicio: si se
+# detiene, deben seguir funcionando
+KillMode=process
+
+[Install]
+WantedBy=multi-user.target
