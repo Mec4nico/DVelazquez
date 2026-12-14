@@ -146,7 +146,7 @@ fnc_pla() {
 	esac
 	grep '^es-mante ' <<< "$paquets" | while read -r _ p m; do echo "es-mante|$p (lo necesita: $m)"; done
 	paquets=$(grep -v '^es-mante ' <<< "$paquets")
-	echo "router|Detiene Enrutar, LAN (y el servidor DHCP) y WAN: quita el NAT y el bridge br0, vuelve a activar el IPv6 y el NetworkManager"
+	echo "router|Detiene Enrutar, LAN (y el servidor DHCP) y WAN: quita el NAT y los bridges (br0...), vuelve a activar el IPv6 y el NetworkManager"
 	echo "servei|jsbach_srv y jsbach-arranque (se detienen y se borran), con la configuración guardada"
 	echo "web|Sitio jsbach de Apache, certificado HTTPS y clave de sesión"
 	for p in $paquets; do echo "paquet|$p"; done
@@ -186,7 +186,11 @@ fnc_atura_router() {
 		regla[0]="-D"
 		iptables -t nat "${regla[@]}" 2>/dev/null
 	done < <(iptables -t nat -S POSTROUTING 2>/dev/null | grep -- "--comment jsbach-nat")
-	ip link show br0 >/dev/null 2>&1 && ip link del br0
+	# Bridges de la LAN (br0 y los que haya creado "lan iniciar": br1, br2...)
+	for br in br0 $(cat /run/jsbach/bridges 2>/dev/null); do
+		[ -d "/sys/class/net/$br/bridge" ] && ip link del "$br"
+	done
+	rm -f /run/jsbach/bridges
 	[ -f "$DESTI_FINAL/scripts/wan/wan.conf" ] && \
 		wan_int=$(sed -n 's/^WAN_INT=["]\{0,1\}\([^"]*\)["]\{0,1\}$/\1/p' "$DESTI_FINAL/scripts/wan/wan.conf" | head -1)
 	if [ -n "$wan_int" ]; then

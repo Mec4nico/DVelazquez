@@ -97,11 +97,22 @@ fnc_web_peu() {
 }
 
 # Título de página. $1 título, $2 subtítulo (opcional)
+# Título de página. $1 título, $2 subtítulo, $3 tipo (fisic / bridge): etiqueta
+# de color que deja claro si la página trata de puertos físicos o de interfaces bridge
 fnc_web_titol() {
 	echo "<div class=\"page-head\">"
-	echo "  <h2>$(fnc_web_html "$1")</h2>"
+	echo "  <h2>$(fnc_web_html "$1")${3:+ $(fnc_web_tipus "$3")}</h2>"
 	[ -n "$2" ] && echo "  <p class=\"muted\">$(fnc_web_html "$2")</p>"
 	echo "</div>"
+}
+
+# Etiqueta de tipo: fisic = puertos físicos (conectores RJ45 del switch),
+# bridge = interfaces bridge (VLAN + IP del router, <bridge>.<vid>)
+fnc_web_tipus() {
+	case "$1" in
+	fisic) echo "<span class=\"tipus tipus-fisic\" title=\"Conectores físicos (RJ45) del router\">Puerto físico</span>" ;;
+	bridge) echo "<span class=\"tipus tipus-bridge\" title=\"Interfaces virtuales &lt;bridge&gt;.&lt;VLAN&gt; con la IP del router\">Interfaz bridge</span>" ;;
+	esac
 }
 
 fnc_web_ok() {

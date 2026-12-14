@@ -42,6 +42,11 @@ fnc_copia_fitxers() {
 			fi
 		done
 		rm -rf "$tmp"
+
+		# Ficheros de versiones anteriores que ya no existen
+		for f in $FITXERS_OBSOLETS; do
+			rm -rf "${DESTI_FINAL:?}/$f"
+		done
 	fi
 
 	# Saltos de línea de Windows (CRLF) si se ha editado desde Windows

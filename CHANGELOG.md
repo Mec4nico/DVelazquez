@@ -13,6 +13,21 @@ Cada versión tiene su etiqueta git `v<versión>`. Las versiones publicadas ante
 
 ---
 
+## 0.10.0 — 2026-12-14 (beta)
+
+Varios bridges e interfaces bridge independientes, y el Switch dentro del menú LAN.
+
+- **Interfaces bridge** `<bridge>.<VLAN>`: cada una tiene su nombre, bridge, VLAN, IP y CIDR, y sus puertos físicos. La misma VLAN puede repetirse en otro bridge (`br0.10` y `br1.10`) con otra red: a nivel 2 son redes separadas.
+- **Varios bridges**: al iniciar la LAN se crea un bridge por cada uno que se use (`br0` siempre). Cada puerto físico está en un solo bridge. Al detener la LAN se borran todos.
+- **Editor en LAN → Bridge**, debajo del esquema: una ficha por interfaz bridge para cambiar el nombre, el bridge (o crear uno nuevo), la VLAN, la IP/CIDR (la red se calcula sola) y los puertos físicos. Hay botones para añadir y borrar interfaces. El esquema dibuja un bloque por bridge.
+- Admin (`br0.1`) y DMZ (`br0.2`) siguen protegidas: no se borran ni cambian de VLAN o de bridge.
+- **Switch dentro de LAN**: desaparece la pestaña SWITCH. El menú LAN tiene tres secciones: **LAN** (Estado, VLANs, Bridge), **Switch** (Puertos, DHCP) y **Acciones**.
+- Etiquetas de color **Puerto físico** (verde) e **Interfaz bridge** (azul) en los títulos y en las tarjetas, para no confundir los conectores con las redes del router.
+- **DHCP por interfaz bridge** (`br1.10`...). La CLI sigue aceptando solo el VID (= `br0.<VID>`).
+- CLI nueva: `lan configurar vlan editar <interfaz|nova> <bridge> <vid> <nom> <ip/cidr>`. Además, `vlan guardar` acepta el bridge, y `bridge establir` acepta el bridge del puerto.
+- **Migración automática** de la base de datos de las versiones anteriores (la de uso y la guardada): todo queda en `br0` y la actualización no cuenta como cambio sin guardar.
+- Pruebas: sección 7d (migración, validaciones, crear y editar `br1` desde la web, aislamiento de la misma VLAN en dos bridges, DHCP en `br1.10`) y menú LAN con tres secciones.
+
 ## 0.9.0 — 2026-12-14 (beta)
 
 Pestaña SWITCH y bridge automático.

@@ -59,22 +59,22 @@ done
   </div>
   <div class="card">
     <div class="card-head"><span class="stat-label">LAN</span>$(fnc_web_badge "$estat_lan")</div>
-    <div class="stat-row"><span class="muted">VLANs</span><b>${#VLAN_VIDS[@]}</b></div>
-    <div class="stat-row"><span class="muted">Puertos LAN</span><b>$ports_lan</b></div>
+    <div class="stat-row"><span class="muted">VLANs</span><b>${#IF_LIST[@]}</b> <span class="muted">en ${#BRIDGES[@]} bridge(s)</span></div>
+    <div class="stat-row"><span class="muted">Puertos físicos LAN</span><b>$ports_lan</b></div>
     <div class="stat-row"><span class="muted">DHCP</span><a href="/jsbach/lan/lan_dhcp.cgi"><b>$(fnc_web_html "$txt_dhcp")</b></a></div>
   </div>
 </div>
 EOM
 
-echo "<div class=\"card\"><div class=\"card-head\"><h3>Puertos</h3><span class=\"muted\">Haz clic en un puerto para configurarlo</span></div>"
+echo "<div class=\"card card-fisic\"><div class=\"card-head\"><h3>Puertos físicos $(fnc_web_tipus fisic)</h3><span class=\"muted\">Haz clic en un puerto físico para configurarlo</span></div>"
 fnc_lan_frontal_resum
 fnc_lan_llegenda
 echo "</div>"
 
-echo "<div class=\"card\"><div class=\"card-head\"><h3>VLANs</h3><a class=\"btn btn-sm\" href=\"/jsbach/lan/lan_configurar_vlan.cgi\">Gestionar</a></div>"
-echo "<table><tr><th>Nombre</th><th>VID</th><th>Red</th><th>Puertos</th></tr>"
-for vid in "${VLAN_VIDS[@]}"; do
-	echo "<tr><td><b>$(fnc_web_html "${VLAN_NOM[$vid]}")</b></td><td>$vid</td><td class=\"mono\">$(fnc_web_html "${VLAN_XARXA[$vid]}")</td><td>$(fnc_lan_ports_mini "$vid")</td></tr>"
+echo "<div class=\"card card-bridge\"><div class=\"card-head\"><h3>VLANs $(fnc_web_tipus bridge)</h3><a class=\"btn btn-sm\" href=\"/jsbach/lan/lan_configurar_vlan.cgi\">Gestionar</a></div>"
+echo "<table><tr><th>Nombre</th><th>VID</th><th>Interfaz bridge</th><th>Red</th><th>Puertos físicos</th></tr>"
+for iface in "${IF_LIST[@]}"; do
+	echo "<tr><td><b>$(fnc_web_html "${IF_NOM[$iface]}")</b></td><td>${IF_VID[$iface]}</td><td class=\"mono\">$iface</td><td class=\"mono\">$(fnc_web_html "${IF_XARXA[$iface]}")</td><td>$(fnc_lan_ports_mini "$iface")</td></tr>"
 done
 echo "</table></div>"
 

@@ -11,19 +11,21 @@ ERROR=""
 
 if [ "$REQUEST_METHOD" = "POST" ]; then
 	fnc_web_llegir_post
-	vid=$(fnc_web_camp vid)
+	clau=$(fnc_web_camp iface)
+	[ -z "$clau" ] && clau=$(fnc_web_camp vid)
+	iface=$(fnc_lan_iface "$clau")
 
 	if ! fnc_web_mateix_origen; then
 		ERROR="Petición rechazada: origen no válido."
 	elif [ "$(fnc_web_camp accio)" = "esborrar" ]; then
-		if [[ "$vid" =~ ^[0-9]+$ ]] && [ "$vid" -le 2 ]; then
-			ERROR="Las VLANs 1 (Admin) y 2 (DMZ) están protegidas."
+		if [ "$iface" = "br0.1" ] || [ "$iface" = "br0.2" ]; then
+			ERROR="Las VLANs 1 (Admin) y 2 (DMZ) de br0 están protegidas."
 		else
-			resposta=$(fnc_jsbach lan configurar vlan esborrar "$vid")
+			resposta=$(fnc_jsbach lan configurar vlan esborrar "$iface")
 			if grep -qi "error" <<< "$resposta"; then
 				ERROR="$resposta"
 			else
-				fnc_web_redirigeix "lan_configurar_vlan.cgi?ok=esborrada&vid=$vid"
+				fnc_web_redirigeix "lan_configurar_vlan.cgi?ok=esborrada&iface=$iface"
 			fi
 		fi
 	fi
@@ -36,14 +38,14 @@ fi
 fnc_web_capcalera "VLANs"
 fnc_lan_carregar
 
-fnc_web_titol "VLANs" "Redes virtuales del bridge br0 y puertos que pertenecen a ellas"
+fnc_web_titol "VLANs" "Cada VLAN es una interfaz bridge <bridge>.<VID> (br0.10, br1.10...) con su red y los puertos físicos que la llevan" bridge
 
-vid_ok=$(fnc_web_get vid)
-[[ "$vid_ok" =~ ^[0-9]+$ ]] || vid_ok=""
+iface_ok=$(fnc_web_get iface)
+[[ "$iface_ok" =~ ^br[0-9]+\.[0-9]+$ ]] || iface_ok=""
 case "$(fnc_web_get ok)" in
-creada) fnc_web_ok "VLAN $vid_ok creada." ;;
-modificada) fnc_web_ok "VLAN $vid_ok guardada." ;;
-esborrada) fnc_web_ok "VLAN $vid_ok borrada." ;;
+creada) fnc_web_ok "VLAN $iface_ok creada." ;;
+modificada) fnc_web_ok "VLAN $iface_ok guardada." ;;
+esborrada) fnc_web_ok "VLAN $iface_ok borrada." ;;
 esac
 [ -n "$ERROR" ] && fnc_web_error "$ERROR"
 fnc_lan_avis_aplicar
@@ -55,20 +57,21 @@ fnc_lan_llegenda
 echo "</div>"
 
 echo "<table>"
-echo "<tr><th>Nombre</th><th>VID</th><th>Red</th><th>Puerta de enlace</th><th>Puertos</th><th></th></tr>"
+echo "<tr><th>Nombre</th><th>VID</th><th>Interfaz bridge</th><th>Red</th><th>Puerta de enlace</th><th>Puertos físicos</th><th></th></tr>"
 
-for vid in "${VLAN_VIDS[@]}"; do
+for iface in "${IF_LIST[@]}"; do
 	echo "<tr>"
-	echo "  <td><b>$(fnc_web_html "${VLAN_NOM[$vid]}")</b></td>"
-	echo "  <td>$vid</td>"
-	echo "  <td class=\"mono\">$(fnc_web_html "${VLAN_XARXA[$vid]}")</td>"
-	echo "  <td class=\"mono\">$(fnc_web_html "${VLAN_GW[$vid]}")</td>"
-	echo "  <td>$(fnc_lan_ports_mini "$vid")</td>"
+	echo "  <td><b>$(fnc_web_html "${IF_NOM[$iface]}")</b></td>"
+	echo "  <td>${IF_VID[$iface]}</td>"
+	echo "  <td class=\"mono\">$iface</td>"
+	echo "  <td class=\"mono\">$(fnc_web_html "${IF_XARXA[$iface]}")</td>"
+	echo "  <td class=\"mono\">$(fnc_web_html "${IF_GW[$iface]}")</td>"
+	echo "  <td>$(fnc_lan_ports_mini "$iface")</td>"
 	echo "  <td class=\"accions\">"
-	echo "    <a class=\"btn btn-sm\" href=\"lan_modificar_vlan.cgi?vid=$vid\">Modificar</a>"
-	if [ "$vid" -gt 2 ]; then
-		echo "    <form class=\"inline\" method=\"POST\" action=\"lan_configurar_vlan.cgi\" data-confirm=\"¿Borrar la VLAN $vid? También se quitará de todos los puertos.\">"
-		echo "      <input type=\"hidden\" name=\"accio\" value=\"esborrar\"><input type=\"hidden\" name=\"vid\" value=\"$vid\">"
+	echo "    <a class=\"btn btn-sm\" href=\"lan_modificar_vlan.cgi?iface=$iface\">Modificar</a>"
+	if [ "$iface" != "br0.1" ] && [ "$iface" != "br0.2" ]; then
+		echo "    <form class=\"inline\" method=\"POST\" action=\"lan_configurar_vlan.cgi\" data-confirm=\"¿Borrar la VLAN $iface? También se quitará de todos sus puertos.\">"
+		echo "      <input type=\"hidden\" name=\"accio\" value=\"esborrar\"><input type=\"hidden\" name=\"iface\" value=\"$iface\">"
 		echo "      <button class=\"btn-sm btn-danger\">Borrar</button>"
 		echo "    </form>"
 	else
@@ -78,7 +81,8 @@ for vid in "${VLAN_VIDS[@]}"; do
 	echo "</tr>"
 done
 
-[ ${#VLAN_VIDS[@]} -eq 0 ] && echo "<tr><td colspan=\"6\" class=\"muted\">No hay ninguna VLAN.</td></tr>"
+[ ${#IF_LIST[@]} -eq 0 ] && echo "<tr><td colspan=\"7\" class=\"muted\">No hay ninguna VLAN.</td></tr>"
 echo "</table>"
+echo "<p class=\"muted\">Para cambiar la VLAN o el bridge de una interfaz, o crear varias con la misma VLAN en bridges distintos, usa <a href=\"lan_bridge.cgi\">LAN → Bridge</a>.</p>"
 
 fnc_web_peu

@@ -78,7 +78,7 @@ fnc_destruir() {
 }
 
 fnc_estat() {
-	ip -br link show | grep -E "^(wan0|port[1-5]|br0)" || echo "(ningún puerto del laboratorio)"
+	ip -br link show | grep -E "^(wan0|port[1-5]|br[0-9])" || echo "(ningún puerto del laboratorio)"
 	echo "Namespaces: $(ip netns list | awk '{print $1}' | tr '\n' ' ')"
 }
 

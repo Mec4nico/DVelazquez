@@ -3,8 +3,8 @@
 JSBach convierte un PC con Ubuntu 24.04 y varias tarjetas de red en un router:
 
 - **WAN**: salida a Internet por DHCP o con IP fija.
-- **LAN**: bridge `br0` con todos los puertos físicos y una subinterfaz por VLAN (`br0.1`, `br0.2`...), cada una con su red.
-- **Switch**: qué VLANs lleva cada puerto (untagged / tagged) y el servidor DHCP.
+- **LAN**: bridges (`br0`, `br1`...) con **interfaces bridge** `<bridge>.<VLAN>` (`br0.1`, `br0.10`, `br1.10`...), cada una con su IP y su red. La misma VLAN puede repetirse en otro bridge con otra red y otros puertos.
+- **Switch** (dentro del menú LAN): los **puertos físicos** (a qué bridge pertenecen y qué VLANs llevan, untagged / tagged) y el servidor DHCP.
 - **Enrutar**: reenvío IPv4 y NAT de las VLANs hacia la WAN.
 - **Web** de administración por **HTTPS** con página de login y usuarios.
 - **DEBUG-LOG**: terminal en la web con todos los comandos que ejecuta el router.
@@ -117,13 +117,23 @@ Pestaña **LAN → VLANs**. Ya existen **Admin (1)** y **DMZ (2)** (están prote
   `—` (no pertenece) → **Untagged** (azul) → **Tagged** (azul claro) → `—`
 - **Modificar** en una VLAN existente abre la misma pantalla.
 
-### Paso 7 — Puertos (pestaña SWITCH)
+### Paso 7 — Puertos físicos (LAN → Switch → Puertos)
 
-Al pulsar **LAN → Iniciar**, JSBach lee **todos los puertos físicos** (menos el de la WAN) y los mete en el bridge `br0`. Cada VLAN es una subinterfaz `br0.<VID>` con su puerta de enlace: `br0.1` → `10.0.1.1/24`, `br0.2` → `10.0.2.1/24`... Por defecto, los puertos que no has configurado nunca van **untagged a la VLAN 1 (Admin)**, como en un switch recién sacado de la caja. El router funciona sin tocar nada más.
+El menú de la izquierda de **LAN** tiene tres secciones, cada una con su color:
+
+| Sección | Qué contiene | Etiqueta |
+|---|---|---|
+| **LAN** | Estado, VLANs y Bridge: las redes del router (**interfaces bridge**, con su IP) | azul · *Interfaz bridge* |
+| **Switch** | Puertos y DHCP: los conectores RJ45 (**puertos físicos**) | verde · *Puerto físico* |
+| **Acciones** | Iniciar, Detener, Reiniciar | |
+
+Cada página lleva en el título la etiqueta **Puerto físico** o **Interfaz bridge**, para que siempre se sepa qué se está configurando.
+
+Al pulsar **LAN → Iniciar**, JSBach lee **todos los puertos físicos** (menos el de la WAN) y mete cada uno en su bridge (`br0` si no lo has cambiado). Cada VLAN es una subinterfaz `br0.<VID>` con su puerta de enlace: `br0.1` → `10.0.1.1/24`, `br0.2` → `10.0.2.1/24`... Por defecto, los puertos que no has configurado nunca van **untagged a la VLAN 1 (Admin)**, como en un switch recién sacado de la caja. El router funciona sin tocar nada más.
 
 > Si la WAN no está configurada (paso 5), los puertos sin configurar **no** se añaden: así la tarjeta de Internet nunca acaba dentro de la LAN.
 
-Para cambiar lo que lleva cada puerto, ve a la pestaña **SWITCH → Puertos**: frontal con todos los puertos. Haz clic en un puerto (o en **Modificar**) para ver todas las VLANs de ese puerto y elegir para cada una **Untagged / Tagged / —**.
+Para cambiar lo que lleva cada puerto, ve a **LAN → Switch → Puertos**: frontal con todos los puertos físicos. Haz clic en un puerto (o en **Modificar**) para elegir su **bridge** y, para cada VLAN de ese bridge, **Untagged / Tagged / —**. Un puerto físico está en un solo bridge.
 
 - **Untagged (VLAN nativa)**: para un PC, impresora, etc. Solo puede haber **una** por puerto.
 - **Tagged**: para un switch gestionable, un punto de acceso o un servidor con VLANs (trunk).
@@ -140,15 +150,24 @@ Ejemplo de la PoC (6 tarjetas):
 | 5 | Wi-Fi invitados | Convidats untagged |
 | 6 | Libre | — |
 
-### Paso 7b — Bridge (opcional)
+### Paso 7b — Bridges e interfaces bridge
 
-Pestaña **LAN → Bridge**: esquema del bridge `br0` con las tres capas del router:
+Pestaña **LAN → Bridge**: un esquema por bridge (`br0`, `br1`...) con las tres capas del router:
 
-- **Arriba**: una interfaz por VLAN (`br0.<vid>`), la puerta de enlace de cada red.
-- **Centro**: el bridge `br0`, con su MAC y la configuración.
-- **Abajo**: los puertos, con su estado: **Forwarding** (verde, pasa tráfico), **Listening/Learning** (naranja, STP arrancando), **sin enlace** o **fuera del bridge** (si no tiene ninguna VLAN).
+- **Arriba**: sus **interfaces bridge** (`<bridge>.<vid>`), la puerta de enlace de cada red.
+- **Centro**: el bridge, con su MAC y la configuración.
+- **Abajo**: sus **puertos físicos**, con su estado: **Forwarding** (verde, pasa tráfico), **Listening/Learning** (naranja, STP arrancando), **sin enlace** o **fuera del bridge** (si no tiene ninguna VLAN).
 
-Desde ahí también puedes:
+**Debajo del esquema, el editor de interfaces bridge**: una ficha por interfaz (clic en una interfaz del esquema para abrirla) donde cambias:
+
+- **Nombre**, **bridge** (o **Nuevo bridge…** para crear `br1`, `br2`...), **VLAN ID**, **IP del router** y **CIDR** (la red se calcula sola).
+- Los **puertos físicos** que la llevan: clic → Untagged → Tagged. Si marcas un puerto de otro bridge, se mueve a este.
+- **+ Añadir interfaz bridge** crea una nueva; **Borrar** la quita de sus puertos y borra su DHCP.
+- Admin (`br0.1`) y DMZ (`br0.2`) están protegidas: se pueden cambiar el nombre, la IP y los puertos, pero no la VLAN ni el bridge.
+
+Ejemplo: la VLAN 10 en `br0` (`10.0.10.1/24`, puertos 2-3) y otra VLAN 10 en `br1` (`10.0.110.1/24`, puerto 5): son dos redes separadas aunque compartan el número de VLAN.
+
+Los cambios de interfaces se aplican al reiniciar la LAN. Desde esta página también puedes:
 
 - Activar **Spanning Tree (STP)** si conectas varios switches entre sí (evita bucles). Con STP, un puerto tarda unos 30 s en pasar tráfico al activarse.
 - Cambiar la **memoria de las MAC** (300 s por defecto).
@@ -158,11 +177,11 @@ Estos cambios se aplican al momento si la LAN está activa y se guardan en `scri
 
 ### Paso 7c — DHCP (opcional): repartir IPs
 
-Pestaña **SWITCH → DHCP**. Como en un router con switch gestionado, el DHCP es **por VLAN** (por red), no por cable:
+**LAN → Switch → DHCP**. Como en un router con switch gestionado, el DHCP es **por VLAN** (por interfaz bridge: un rango para `br0.10` y otro para `br1.10`), no por cable:
 
 - Cada puerto recibe las IPs de la VLAN que tiene **untagged** (PCs, impresoras...).
 - En un puerto **trunk**, cada VLAN **tagged** recibe las suyas (switch gestionable, punto de acceso con varias SSID).
-- Para que un puerto concreto reparta IPs de un rango: pon ese puerto *untagged* en una VLAN (SWITCH → Puertos) y activa el DHCP de esa VLAN. La tarjeta de cada VLAN dice qué puertos recibirán IP.
+- Para que un puerto concreto reparta IPs de un rango: pon ese puerto *untagged* en una VLAN (LAN → Switch → Puertos) y activa el DHCP de esa VLAN. La tarjeta de cada VLAN dice qué puertos recibirán IP.
 
 En cada VLAN:
 
@@ -202,7 +221,7 @@ Pestaña **DEBUG-LOG** (a la derecha de LAN): una terminal con todo lo que hace 
 
 1. **WAN → Iniciar**
    ⚠️ Para NetworkManager y desactiva IPv6: el PC pierde la red "normal" de Ubuntu y pasa a gestionarla JSBach.
-2. **LAN → Iniciar** — crea `br0` y sus subinterfaces `br0.<VID>`, y añade todos los puertos (los no configurados, a la VLAN 1).
+2. **LAN → Iniciar** — crea los bridges (`br0`, `br1`...) y sus interfaces `<bridge>.<VID>`, y añade cada puerto físico a su bridge (los no configurados, a `br0` en la VLAN 1).
 3. **ENRUTAR → Iniciar** — activa el reenvío IPv4 y el NAT (MASQUERADE) por la interfaz WAN.
    En **ENRUTAR → Estado** se ve el detalle: reenvío, NAT, interfaz de salida y conexiones traducidas.
 
@@ -303,7 +322,7 @@ Borra todo el programa y deja el PC con la configuración por defecto de Ubuntu.
 
 Qué hace:
 
-1. Para el router: quita el NAT y el bridge `br0`, `ip_forward=0`, vuelve a activar el IPv6 y **NetworkManager**.
+1. Para el router: quita el NAT y los bridges (`br0`...), `ip_forward=0`, vuelve a activar el IPv6 y **NetworkManager**.
 2. Para y borra el servicio `jsbach_srv`.
 3. Quita la web de Apache, el certificado, la clave de sesión y los logs.
 4. Borra `/usr/local/JSBach`, `/etc/jsbach` y `/var/log/jsbach`.

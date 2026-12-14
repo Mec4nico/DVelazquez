@@ -22,10 +22,10 @@ iniciar|aturar|reiniciar)
 *)
 	estat=$(fnc_jsbach lan estat)
 	fnc_lan_carregar
-	fnc_web_titol "LAN" "Bridge br0 con ${#VLAN_VIDS[@]} VLANs"
+	fnc_web_titol "LAN" "${#BRIDGES[@]} bridge(s) ($(IFS=,; echo "${BRIDGES[*]}" | sed 's/,/, /g')) con ${#IF_LIST[@]} VLANs"
 	fnc_web_resposta "$(head -n 1 <<< "$estat")"
 
-	echo "<div class=\"card\"><div class=\"card-head\"><h3>Puertos</h3><a class=\"btn btn-sm\" href=\"lan_configurar_bridge.cgi\">Configurar</a></div>"
+	echo "<div class=\"card card-fisic\"><div class=\"card-head\"><h3>Puertos físicos $(fnc_web_tipus fisic)</h3><a class=\"btn btn-sm\" href=\"lan_configurar_bridge.cgi\">Configurar</a></div>"
 	fnc_lan_frontal_resum
 	fnc_lan_llegenda
 	echo "</div>"

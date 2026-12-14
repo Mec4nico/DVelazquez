@@ -48,6 +48,47 @@ fnc_valida_nom_vlan() {
 	[[ "$1" =~ ^[A-Za-z0-9_.-]{1,32}$ ]]
 }
 
+# Nombre de bridge de la LAN: br0 ... br99
+fnc_valida_bridge() {
+	[[ "$1" =~ ^br(0|[1-9][0-9]?)$ ]]
+}
+
+# Interfaz de bridge: <bridge>.<vid> (br0.10, br1.10...)
+fnc_valida_iface_bridge() {
+	fnc_valida_bridge "${1%%.*}" && [[ "$1" == *.* ]] && fnc_valida_vid "${1#*.}"
+}
+
+# Clave de una interfaz de bridge: "br1.10" o solo el VID (= br0.<vid>, como antes)
+# Escribe el nombre de la interfaz o devuelve 1 si la clave no es válida
+fnc_iface_de_clau() {
+	if fnc_valida_vid "$1"; then
+		echo "br0.$1"
+	elif fnc_valida_iface_bridge "$1"; then
+		echo "$1"
+	else
+		return 1
+	fi
+}
+
+# Cálculos de direcciones IPv4
+fnc_ip2n() {
+	local IFS=.
+	# shellcheck disable=SC2086
+	set -- $1
+	echo $((($1 << 24) + ($2 << 16) + ($3 << 8) + $4))
+}
+
+fnc_n2ip() {
+	echo "$((($1 >> 24) & 255)).$((($1 >> 16) & 255)).$((($1 >> 8) & 255)).$(($1 & 255))"
+}
+
+# Red (CIDR) de una dirección con máscara: 10.0.10.1/24 -> 10.0.10.0/24
+fnc_xarxa_de() {
+	local ip="${1%/*}" prefix="${1#*/}" mascara
+	mascara=$(((0xFFFFFFFF << (32 - prefix)) & 0xFFFFFFFF))
+	echo "$(fnc_n2ip $(($(fnc_ip2n "$ip") & mascara)))/$prefix"
+}
+
 ######################################################################
 ###  Puertos físicos
 ######################################################################

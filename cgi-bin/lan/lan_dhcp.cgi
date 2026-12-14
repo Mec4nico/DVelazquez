@@ -1,8 +1,9 @@
 #!/bin/bash
 
-# Servidor DHCP de la LAN: un rango por VLAN (como en un router con switch
-# gestionado). Cada puerto recibe las direcciones de las VLANs que tiene: la untagged
-# (PCs, impresoras...) y las tagged (switch, punto de acceso...).
+# Servidor DHCP de la LAN: un rango por interfaz de bridge (br0.10, br1.10...),
+# como en un router con switch gestionado. Cada puerto recibe las direcciones de
+# las VLANs que tiene: la untagged (PCs, impresoras...) y las tagged (switch,
+# punto de acceso...).
 
 source ../../scripts/utils/web_lan
 
@@ -15,10 +16,12 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
 	else
 		case "$(fnc_web_camp accio)" in
 		desar)
-			vid=$(fnc_web_camp vid)
-			resposta=$(fnc_jsbach lan dhcp guardar "$vid" "$(fnc_web_camp actiu)" "$(fnc_web_camp inici)" \
+			iface=$(fnc_web_camp iface)
+			[ -z "$iface" ] && iface=$(fnc_web_camp vid)
+			iface=$(fnc_lan_iface "$iface")
+			resposta=$(fnc_jsbach lan dhcp guardar "$iface" "$(fnc_web_camp actiu)" "$(fnc_web_camp inici)" \
 				"$(fnc_web_camp fi)" "$(fnc_web_camp hores)" "$(fnc_web_camp dns | tr -d ' ')")
-			[[ "$resposta" == OK* ]] && fnc_web_redirigeix "lan_dhcp.cgi?ok=desat&vid=$vid#vlan-$vid" || ERROR="$resposta"
+			[[ "$resposta" == OK* ]] && fnc_web_redirigeix "lan_dhcp.cgi?ok=desat&iface=$iface#if-${iface//./_}" || ERROR="$resposta"
 			;;
 		reservar)
 			resposta=$(fnc_jsbach lan dhcp reservar "$(fnc_web_camp mac | tr -d ' ')" "$(fnc_web_camp ip | tr -d ' ')" "$(fnc_web_camp nom | tr -d ' ')")
@@ -38,9 +41,9 @@ fi
 fnc_lan_carregar
 
 declare -A D_ACTIU=() D_INICI=() D_FI=() D_HORES=() D_DNS=() ESTAT=()
-while IFS='|' read -r vid actiu inici fi hores dns; do
-	[ -n "$vid" ] || continue
-	D_ACTIU[$vid]="$actiu"; D_INICI[$vid]="$inici"; D_FI[$vid]="$fi"; D_HORES[$vid]="$hores"; D_DNS[$vid]="$dns"
+while IFS='|' read -r iface actiu inici fi hores dns; do
+	[ -n "$iface" ] || continue
+	D_ACTIU[$iface]="$actiu"; D_INICI[$iface]="$inici"; D_FI[$iface]="$fi"; D_HORES[$iface]="$hores"; D_DNS[$iface]="$dns"
 done < <(fnc_jsbach lan dhcp mostrar)
 while IFS='|' read -r clau valor; do
 	[ -n "$clau" ] && ESTAT[$clau]="$valor"
@@ -49,7 +52,7 @@ done < <(fnc_jsbach lan dhcp estat)
 declare -A RESERVA_IP=()
 mapfile -t RESERVES < <(fnc_jsbach lan dhcp reserves | grep '|')
 for r in "${RESERVES[@]}"; do
-	IFS='|' read -r mac ip nom vid <<< "$r"
+	IFS='|' read -r mac ip nom iface <<< "$r"
 	RESERVA_IP[$mac]="$ip"
 done
 mapfile -t CONCESSIONS < <(fnc_jsbach lan dhcp concessions | grep '|' | sort -t'|' -k2,2V)
@@ -71,11 +74,11 @@ fnc_dhcp_falta() {
 	fi
 }
 
-# Puertos que reciben la VLAN: "untagged" y "tagged" (números de puerto)
+# Puertos que reciben la interfaz: "untagged" y "tagged" (números de puerto)
 fnc_dhcp_ports_vlan() {
-	local vid="$1" p u="" t=""
+	local iface="$1" p u="" t=""
 	for p in "${PORT_IFACES[@]}"; do
-		case "$(fnc_lan_estat_port_vlan "$p" "$vid")" in
+		case "$(fnc_lan_estat_port_vlan "$p" "${iface#*.}" "${iface%%.*}")" in
 		U) u+="${u:+, }${PORT_NUM[$p]}" ;;
 		T) t+="${t:+, }${PORT_NUM[$p]}" ;;
 		esac
@@ -84,10 +87,10 @@ fnc_dhcp_ports_vlan() {
 }
 
 fnc_web_capcalera "DHCP"
-fnc_web_titol "Servidor DHCP" "Reparte direcciones IP a los equipos de cada VLAN"
+fnc_web_titol "Switch · Servidor DHCP" "Reparte IPs a los equipos conectados a los puertos físicos: un rango por cada interfaz bridge (VLAN)" bridge
 
 case "$(fnc_web_get ok)" in
-desat) fnc_web_ok "Configuración DHCP de la VLAN $(fnc_web_get vid) guardada$([ "$lan_activa" = 1 ] && echo " y aplicada")." ;;
+desat) fnc_web_ok "Configuración DHCP de $(fnc_web_get iface) guardada$([ "$lan_activa" = 1 ] && echo " y aplicada")." ;;
 reservat) fnc_web_ok "Reserva guardada: el equipo recibirá siempre esta IP (al renovar la concesión)." ;;
 alliberat) fnc_web_ok "Reserva borrada." ;;
 esac
@@ -105,35 +108,36 @@ else
 fi
 
 echo "<div class=\"card\"><div class=\"card-head\"><h3>Estado</h3>$badge</div>"
-echo "<div class=\"stat-row\"><span class=\"muted\">VLANs con DHCP</span><b>$n_vlans</b></div>"
+echo "<div class=\"stat-row\"><span class=\"muted\">Interfaces con DHCP</span><b>$n_vlans</b></div>"
 echo "<div class=\"stat-row\"><span class=\"muted\">Equipos con IP</span><b>${ESTAT[concessions]:-0}</b></div>"
 echo "<div class=\"stat-row\"><span class=\"muted\">Reservas (IP fija)</span><b>${ESTAT[reserves]:-0}</b></div>"
 if [ "$lan_activa" != "1" ]; then
 	echo "<div class=\"msg-avis\">La LAN está detenida: el servidor DHCP arrancará al iniciarla."
 	echo " <a class=\"btn btn-sm\" href=\"/jsbach/lan/lan.cgi?comand=iniciar\">Iniciar la LAN</a></div>"
 elif [ "$n_vlans" -gt 0 ] && [ "${ESTAT[actiu]}" != "1" ]; then
-	echo "<div class=\"msg-avis\">Hay VLANs con DHCP activado pero el servidor no está en marcha (¿se creó la VLAN con la LAN activa?)."
+	echo "<div class=\"msg-avis\">Hay interfaces con DHCP activado pero el servidor no está en marcha (¿se creó la interfaz con la LAN activa?)."
 	echo " <a class=\"btn btn-sm\" href=\"/jsbach/lan/lan.cgi?comand=reiniciar\">Reiniciar la LAN</a></div>"
 fi
-echo "<p class=\"muted\">Como en un router con switch gestionado, el DHCP es <b>por VLAN</b>: cada puerto recibe las direcciones de la VLAN que tiene como <b>untagged</b> (PCs, impresoras...), y en un puerto <b>trunk</b> cada VLAN tagged recibe las suyas (switch, punto de acceso). Para dar DHCP a un puerto, asígnale la VLAN en <a href=\"lan_configurar_bridge.cgi\">Switch → Puertos</a>.</p>"
+echo "<p class=\"muted\">Como en un router con switch gestionado, el DHCP es <b>por VLAN</b> (cada interfaz <span class=\"mono\">&lt;bridge&gt;.&lt;VID&gt;</span> tiene su red y su rango): cada puerto recibe las direcciones de la VLAN que tiene como <b>untagged</b> (PCs, impresoras...), y en un puerto <b>trunk</b> cada VLAN tagged recibe las suyas (switch, punto de acceso). Para dar DHCP a un puerto, asígnale la VLAN en <a href=\"lan_configurar_bridge.cgi\">LAN → Switch → Puertos</a>.</p>"
 echo "</div>"
 
 ######################################################################
 ###  Una tarjeta por VLAN
 ######################################################################
-for vid in "${VLAN_VIDS[@]}"; do
-	actiu="${D_ACTIU[$vid]:-0}"
-	IFS='|' read -r ports_u ports_t <<< "$(fnc_dhcp_ports_vlan "$vid")"
-	gw="${VLAN_GW[$vid]%/*}"
+for iface in "${IF_LIST[@]}"; do
+	vid="${iface//./_}"
+	actiu="${D_ACTIU[$iface]:-0}"
+	IFS='|' read -r ports_u ports_t <<< "$(fnc_dhcp_ports_vlan "$iface")"
+	gw="${IF_GW[$iface]%/*}"
 	[ "$actiu" = "1" ] && chip="<span class=\"badge badge-ok\">DHCP activo</span>" || chip="<span class=\"badge badge-off\">DHCP desactivado</span>"
 	on=""; off=" checked"
 	[ "$actiu" = "1" ] && { on=" checked"; off=""; }
 
-	echo "<div class=\"card\" id=\"vlan-$vid\"><div class=\"card-head\"><h3>$(fnc_web_html "${VLAN_NOM[$vid]}") <span class=\"muted\">· VLAN $vid · <span class=\"mono\">$(fnc_web_html "${VLAN_XARXA[$vid]}")</span></span></h3>$chip</div>"
+	echo "<div class=\"card\" id=\"if-$vid\"><div class=\"card-head\"><h3>$(fnc_web_html "${IF_NOM[$iface]}") <span class=\"muted\">· VLAN ${IF_VID[$iface]} · <span class=\"mono\">$iface · $(fnc_web_html "${IF_XARXA[$iface]}")</span></span></h3>$chip</div>"
 
-	echo "<div class=\"dhcp-ports\">$(fnc_lan_ports_mini "$vid")<span>"
+	echo "<div class=\"dhcp-ports\">$(fnc_lan_ports_mini "$iface")<span>"
 	if [ -z "$ports_u$ports_t" ]; then
-		echo "<span class=\"muted\">Ningún puerto tiene esta VLAN: asígnala en <a href=\"lan_configurar_bridge.cgi\">Switch → Puertos</a>.</span>"
+		echo "<span class=\"muted\">Ningún puerto tiene esta VLAN: asígnala en <a href=\"lan_configurar_bridge.cgi\">LAN → Switch → Puertos</a> o en <a href=\"lan_bridge.cgi\">LAN → Bridge</a>.</span>"
 	else
 		[ -n "$ports_u" ] && echo "Reciben IP los puertos <b>$ports_u</b> (untagged)"
 		[ -n "$ports_u" ] && [ -n "$ports_t" ] && echo " · "
@@ -144,18 +148,18 @@ for vid in "${VLAN_VIDS[@]}"; do
 	hores_opts=""
 	for h in 1 4 8 12 24 48 168; do
 		case $h in 168) txt="7 días" ;; 48) txt="2 días" ;; 24) txt="1 día" ;; *) txt="$h h" ;; esac
-		[ "$h" = "${D_HORES[$vid]}" ] && sel=" selected" || sel=""
+		[ "$h" = "${D_HORES[$iface]}" ] && sel=" selected" || sel=""
 		hores_opts+="<option value=\"$h\"$sel>$txt</option>"
 	done
 	# Duración personalizada (guardada desde el CLI)
-	if [[ ! " 1 4 8 12 24 48 168 " == *" ${D_HORES[$vid]} "* ]]; then
-		hores_opts+="<option value=\"${D_HORES[$vid]}\" selected>${D_HORES[$vid]} h</option>"
+	if [[ ! " 1 4 8 12 24 48 168 " == *" ${D_HORES[$iface]} "* ]]; then
+		hores_opts+="<option value=\"${D_HORES[$iface]}\" selected>${D_HORES[$iface]} h</option>"
 	fi
 
 	cat <<EOM
 <form method="post" action="lan_dhcp.cgi">
 <input type="hidden" name="accio" value="desar">
-<input type="hidden" name="vid" value="$vid">
+<input type="hidden" name="iface" value="$iface">
 <div class="form-grid">
   <label>Servidor DHCP</label>
   <div class="seg">
@@ -164,15 +168,15 @@ for vid in "${VLAN_VIDS[@]}"; do
   </div>
   <label for="i$vid">Rango de direcciones</label>
   <div class="rang">
-    <input type="text" id="i$vid" name="inici" required pattern="$PATRO_IP" value="$(fnc_web_html "${D_INICI[$vid]}")" class="mono">
+    <input type="text" id="i$vid" name="inici" required pattern="$PATRO_IP" value="$(fnc_web_html "${D_INICI[$iface]}")" class="mono">
     <span class="muted">hasta</span>
-    <input type="text" name="fi" required pattern="$PATRO_IP" value="$(fnc_web_html "${D_FI[$vid]}")" class="mono" aria-label="Última dirección">
+    <input type="text" name="fi" required pattern="$PATRO_IP" value="$(fnc_web_html "${D_FI[$iface]}")" class="mono" aria-label="Última dirección">
   </div>
-  <div class="hint">Direcciones que se repartirán, dentro de <span class="mono">$(fnc_web_html "${VLAN_XARXA[$vid]}")</span>. Deja fuera del rango las IPs fijas (servidores, impresoras) y la puerta de enlace.</div>
+  <div class="hint">Direcciones que se repartirán, dentro de <span class="mono">$(fnc_web_html "${IF_XARXA[$iface]}")</span>. Deja fuera del rango las IPs fijas (servidores, impresoras) y la puerta de enlace.</div>
   <label for="h$vid">Duración de la concesión</label>
   <select id="h$vid" name="hores">$hores_opts</select>
   <label for="n$vid">Servidores DNS</label>
-  <input type="text" id="n$vid" name="dns" required value="$(fnc_web_html "${D_DNS[$vid]}")" class="mono" pattern="[0-9., ]{7,50}">
+  <input type="text" id="n$vid" name="dns" required value="$(fnc_web_html "${D_DNS[$iface]}")" class="mono" pattern="[0-9., ]{7,50}">
   <div class="hint">Separados por comas. Puerta de enlace que recibirán los equipos: <span class="mono">$(fnc_web_html "$gw")</span> (la del router en esta VLAN).</div>
 </div>
 <div class="form-actions"><button type="submit">Guardar</button></div>
@@ -180,7 +184,7 @@ for vid in "${VLAN_VIDS[@]}"; do
 </div>
 EOM
 done
-[ ${#VLAN_VIDS[@]} -eq 0 ] && echo "<div class=\"card\"><p class=\"muted\">No hay ninguna VLAN. Crea una en <a href=\"lan_configurar_vlan.cgi\">LAN → VLANs</a>.</p></div>"
+[ ${#IF_LIST[@]} -eq 0 ] && echo "<div class=\"card\"><p class=\"muted\">No hay ninguna VLAN. Crea una en <a href=\"lan_configurar_vlan.cgi\">LAN → VLANs</a>.</p></div>"
 
 ######################################################################
 ###  Equipos con IP (concesiones)
@@ -191,10 +195,10 @@ if [ ${#CONCESSIONS[@]} -eq 0 ]; then
 else
 	echo "<table><thead><tr><th>Equipo</th><th>IP</th><th>MAC</th><th>VLAN</th><th>Puerto</th><th>Caduca</th><th></th></tr></thead><tbody>"
 	for c in "${CONCESSIONS[@]}"; do
-		IFS='|' read -r mac ip nom caduca vid port <<< "$c"
+		IFS='|' read -r mac ip nom caduca iface port <<< "$c"
 		nom_net=$(tr -cd 'A-Za-z0-9-' <<< "$nom" | cut -c1-63)
 		echo "<tr><td><b>$(fnc_web_html "${nom:-—}")</b></td><td class=\"mono\">$(fnc_web_html "$ip")</td><td class=\"mono\">$(fnc_web_html "$mac")</td>"
-		echo "<td><span class=\"chip\">$(fnc_web_html "$(fnc_lan_nom_vlan "$vid")")</span></td>"
+		echo "<td><span class=\"chip\">$(fnc_web_html "$(fnc_lan_nom_iface "$iface")")</span></td>"
 		if [ -n "$port" ]; then
 			echo "<td><b>${PORT_NUM[$port]:-?}</b> <span class=\"muted mono\">$(fnc_web_html "$port")</span></td>"
 		else
@@ -220,9 +224,9 @@ echo "<p class=\"muted\">El equipo con esta MAC recibe siempre la misma IP. Pued
 if [ ${#RESERVES[@]} -gt 0 ]; then
 	echo "<table><thead><tr><th>Equipo</th><th>MAC</th><th>IP</th><th>VLAN</th><th></th></tr></thead><tbody>"
 	for r in "${RESERVES[@]}"; do
-		IFS='|' read -r mac ip nom vid <<< "$r"
+		IFS='|' read -r mac ip nom iface <<< "$r"
 		echo "<tr><td><b>$(fnc_web_html "${nom:-—}")</b></td><td class=\"mono\">$(fnc_web_html "$mac")</td><td class=\"mono\">$(fnc_web_html "$ip")</td>"
-		echo "<td><span class=\"chip\">$(fnc_web_html "$(fnc_lan_nom_vlan "$vid")")</span></td><td class=\"accions\">"
+		echo "<td><span class=\"chip\">$(fnc_web_html "$(fnc_lan_nom_iface "$iface")")</span></td><td class=\"accions\">"
 		echo "<form class=\"inline\" method=\"post\" action=\"lan_dhcp.cgi\" data-confirm=\"¿Borrar la reserva de $(fnc_web_html "$ip")?\"><input type=\"hidden\" name=\"accio\" value=\"alliberar\"><input type=\"hidden\" name=\"mac\" value=\"$(fnc_web_html "$mac")\"><button class=\"btn-sm btn-danger\" type=\"submit\">Borrar</button></form>"
 		echo "</td></tr>"
 	done

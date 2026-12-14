@@ -1,37 +1,53 @@
 #!/bin/bash
 
+######################################################################
+###  Base de datos de la LAN
+###
+###  lan           red y puerta de enlace de cada interfaz (if_lan = <bridge>.<vid>)
+###  vlan          interfaz de bridge: nombre, VID y bridge (br0, br1...). La
+###                misma VLAN puede repetirse en bridges distintos (otra red,
+###                otros puertos): UNIQUE(bridge, vid)
+###  bridge_ports  cada puerto físico: bridge al que pertenece, VLAN nativa
+###                (untag) y VLANs etiquetadas (tags) de ese bridge
+###  dhcp          un rango por interfaz (br0.10, br1.10...)
+###  dhcp_reserva  IP fija por MAC
+######################################################################
 
 fnc_lan_inici_bd() {
 	#echo fnc_lan_inici_bd
-		
+
 	######################################################################
-	# Creación de tablas
+	# Creación de tablas (y versión del esquema de las bases de datos antiguas)
 	######################################################################
-	
-	sqlite3 "$DIR_BD/$BD" "
+
+	local esquema
+	esquema=$(sqlite3 "$DIR_BD/$BD" "
 	PRAGMA foreign_keys=ON;
 
 	CREATE TABLE IF NOT EXISTS lan (
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
 		ip_xarxa TEXT NOT NULL UNIQUE,
 		ip_gateway TEXT NOT NULL,
-		if_lan TEXT NOT NULL UNIQUE);	
-	
+		if_lan TEXT NOT NULL UNIQUE);
+
 	CREATE TABLE IF NOT EXISTS vlan (
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
-		vid INTEGER NOT NULL UNIQUE,
+		vid INTEGER NOT NULL,
 		nom TEXT NOT NULL,
 		lan_id INTEGER NOT NULL UNIQUE,
+		bridge TEXT NOT NULL DEFAULT 'br0',
+		UNIQUE(bridge, vid),
 		FOREIGN KEY(lan_id) REFERENCES lan(id) ON DELETE CASCADE);
 
 	CREATE TABLE IF NOT EXISTS bridge_ports (
-		interface TEXT PRIMARY KEY, 
-		vlan_untag INTEGER DEFAULT '0', 
-		vlans_tag TEXT DEFAULT '0');
+		interface TEXT PRIMARY KEY,
+		vlan_untag INTEGER DEFAULT '0',
+		vlans_tag TEXT DEFAULT '0',
+		bridge TEXT NOT NULL DEFAULT 'br0');
 
-	-- Servidor DHCP: un rango por VLAN (Switch → DHCP)
+	-- Servidor DHCP: un rango por interfaz de bridge (LAN → Switch → DHCP)
 	CREATE TABLE IF NOT EXISTS dhcp (
-		vid INTEGER PRIMARY KEY,
+		iface TEXT PRIMARY KEY,
 		actiu INTEGER NOT NULL DEFAULT 0,
 		inici TEXT NOT NULL,
 		fi TEXT NOT NULL,
@@ -43,27 +59,72 @@ fnc_lan_inici_bd() {
 		mac TEXT PRIMARY KEY,
 		ip TEXT NOT NULL UNIQUE,
 		nom TEXT DEFAULT '');
-		
-		
-		
+
 	BEGIN;
-		INSERT OR IGNORE INTO lan (ip_xarxa,ip_gateway,if_lan) 
+		INSERT OR IGNORE INTO lan (ip_xarxa,ip_gateway,if_lan)
 		VALUES ('10.0.1.0/24','10.0.1.1/24','br0.1');
 
 		INSERT OR IGNORE INTO vlan (vid, nom,lan_id)
 		SELECT 1, 'Admin', id
 		FROM lan
-		WHERE ip_xarxa='10.0.1.0/24';
-		
-		INSERT OR IGNORE INTO lan (ip_xarxa,ip_gateway,if_lan) 
+		WHERE if_lan='br0.1';
+
+		INSERT OR IGNORE INTO lan (ip_xarxa,ip_gateway,if_lan)
 		VALUES ('10.0.2.0/24','10.0.2.1/24','br0.2');
 
 		INSERT OR IGNORE INTO vlan (vid, nom,lan_id)
 		SELECT 2, 'DMZ', id
 		FROM lan
-		WHERE ip_xarxa='10.0.2.0/24';
+		WHERE if_lan='br0.2';
 	COMMIT;
 
-	"
+	SELECT (SELECT COUNT(*) FROM pragma_table_info('vlan') WHERE name='bridge')
+		|| (SELECT COUNT(*) FROM pragma_table_info('bridge_ports') WHERE name='bridge')
+		|| (SELECT COUNT(*) FROM pragma_table_info('dhcp') WHERE name='iface');
+	")
+
+	[ "$esquema" = "111" ] || fnc_lan_migra_bd "$esquema"
 }
 
+# Bases de datos de versiones anteriores (todo en br0): se añade el bridge
+fnc_lan_migra_bd() {
+	local esquema="$1"
+
+	if [ "${esquema:0:1}" = "0" ]; then
+		# vlan: el VID deja de ser único (UNIQUE(bridge, vid))
+		sqlite3 "$DIR_BD/$BD" "
+		PRAGMA foreign_keys=OFF;
+		BEGIN;
+		CREATE TABLE vlan_nova (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			vid INTEGER NOT NULL,
+			nom TEXT NOT NULL,
+			lan_id INTEGER NOT NULL UNIQUE,
+			bridge TEXT NOT NULL DEFAULT 'br0',
+			UNIQUE(bridge, vid),
+			FOREIGN KEY(lan_id) REFERENCES lan(id) ON DELETE CASCADE);
+		INSERT INTO vlan_nova (id, vid, nom, lan_id, bridge) SELECT id, vid, nom, lan_id, 'br0' FROM vlan;
+		DROP TABLE vlan;
+		ALTER TABLE vlan_nova RENAME TO vlan;
+		COMMIT;"
+	fi
+	if [ "${esquema:1:1}" = "0" ]; then
+		sqlite3 "$DIR_BD/$BD" "ALTER TABLE bridge_ports ADD COLUMN bridge TEXT NOT NULL DEFAULT 'br0';"
+	fi
+	if [ "${esquema:2:1}" = "0" ]; then
+		# dhcp: de un rango por VID a un rango por interfaz
+		sqlite3 "$DIR_BD/$BD" "
+		BEGIN;
+		CREATE TABLE dhcp_nova (
+			iface TEXT PRIMARY KEY,
+			actiu INTEGER NOT NULL DEFAULT 0,
+			inici TEXT NOT NULL,
+			fi TEXT NOT NULL,
+			hores INTEGER NOT NULL DEFAULT 12,
+			dns TEXT NOT NULL DEFAULT '1.1.1.1,8.8.8.8');
+		INSERT INTO dhcp_nova (iface, actiu, inici, fi, hores, dns) SELECT 'br0.' || vid, actiu, inici, fi, hores, dns FROM dhcp;
+		DROP TABLE dhcp;
+		ALTER TABLE dhcp_nova RENAME TO dhcp;
+		COMMIT;"
+	fi
+}

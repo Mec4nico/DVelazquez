@@ -15,6 +15,8 @@
   --primary: #006fff;
   --primary-hover: #005ce0;
   --primary-soft: #e8f1ff;
+  --fisic: #0f766e;
+  --fisic-soft: #e3f4f1;
   --ok: #18a058;
   --ok-soft: #e7f6ee;
   --danger: #e5484d;
@@ -166,7 +168,7 @@ a.port:hover, button.port:hover { background: rgba(255,255,255,.7); border-color
 .legend i.is-W { background: var(--warn-soft); border: 1px dashed var(--warn); }
 
 /* ==================================================================
-   Esquema del bridge (LAN → Bridge): VLANs → br0 → puertos
+   Esquema de los bridges (LAN → Bridge): interfaces → brN → puertos
    ================================================================== */
 .topo { display: flex; flex-direction: column; padding: 18px 16px; margin-bottom: 14px; background: var(--surface-2); border: 1px solid var(--border-soft); border-radius: 10px; }
 .topo-etiqueta { font-size: 11px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; text-align: center; margin-bottom: 10px; }
@@ -200,6 +202,46 @@ a.port:hover, button.port:hover { background: rgba(255,255,255,.7); border-color
 .legend i.is-F { background: var(--ok-soft); border-color: var(--ok); }
 .legend i.is-B { background: var(--warn-soft); border-color: var(--warn); }
 .legend i.is-O { background: transparent; border: 1px dashed var(--border-strong); }
+.topo-if.is-sel { border-color: var(--primary); box-shadow: 0 0 0 3px rgba(0,111,255,.18); }
+.topo-fora { padding: 12px 16px; }
+.topo-fora .topo-etiqueta { margin-bottom: 6px; }
+.topo > .muted, .topo-fila > .muted { font-size: 12.5px; align-self: center; }
+
+/* Etiquetas de tipo: puerto físico / interfaz bridge */
+.tipus { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 9px; border-radius: 999px; font-size: 11px; font-weight: 700;
+  letter-spacing: .04em; text-transform: uppercase; vertical-align: middle; white-space: nowrap; }
+.tipus::before { content: ""; width: 8px; height: 8px; border-radius: 2px; background: currentColor; }
+.tipus-fisic { background: var(--fisic-soft); color: var(--fisic); border: 1px solid #a7dcd4; }
+.tipus-bridge { background: var(--primary-soft); color: var(--primary); border: 1px solid #b9d4ff; }
+.tipus-bridge::before { border-radius: 50%; }
+.page-head h2 .tipus { margin-left: 8px; }
+.card-head h3 .tipus, h3 .tipus { margin-left: 6px; }
+.topo-etiqueta .tipus { font-size: 10px; height: 18px; margin-left: 4px; }
+.card.card-fisic { border-top: 3px solid var(--fisic); }
+.card.card-bridge { border-top: 3px solid var(--primary); }
+.topo-etiqueta-baix { margin: 10px 0 0; }
+.card-fisic .faceplate, .form-iface .faceplate, .topo-fora .topo-fila { border-color: #a7dcd4; }
+.form-iface .faceplate { background: linear-gradient(#f3faf9, #e3f1ee); }
+
+/* Editor de interfaces de bridge (LAN → Bridge) */
+[hidden] { display: none !important; }
+.if-ed { border: 1px solid var(--border); border-radius: var(--radius-sm); margin-bottom: 10px; background: var(--surface); }
+.if-ed > summary { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 14px; padding: 10px 14px; cursor: pointer; list-style: none; font-size: 13px; }
+.if-ed > summary::-webkit-details-marker { display: none; }
+.if-ed > summary::before { content: "▸"; color: var(--muted); width: 10px; }
+.if-ed[open] > summary::before { content: "▾"; }
+.if-ed[open] > summary { border-bottom: 1px solid var(--border-soft); background: var(--surface-2); }
+.if-ed > summary:hover { background: var(--surface-2); }
+.if-ed-nom { font-weight: 600; min-width: 110px; }
+.if-ed-nova { color: var(--primary); font-weight: 600; }
+.if-ed > form { padding: 14px 16px 16px; }
+.if-ed .form-grid { margin-bottom: 14px; }
+.if-ed-ports { margin: 4px 0 10px; padding-top: 12px; border-top: 1px dashed var(--border); font-size: 13px; }
+.camp-bridge { display: flex; gap: 8px; }
+.camp-bridge select { flex: 1; }
+.camp-bridge .bridge-nou { width: 90px; flex: 0 0 90px; }
+.camp-ip .camp-cidr { flex: 0 0 72px; }
+.form-actions button + button { margin-left: 6px; }
 
 /* ==================================================================
    DEBUG-LOG: pseudo terminal
@@ -372,4 +414,14 @@ body.sidebar { background: #fff; padding: 16px 12px; min-height: 100vh; }
 .nav-item.actiu { background: var(--primary-soft); color: var(--primary); box-shadow: inset 3px 0 0 var(--primary); }
 .nav-item .ico { width: 18px; text-align: center; opacity: .8; }
 .nav-sep { height: 1px; background: var(--border); margin: 12px 10px; }
+/* Secciones del menú LAN: LAN (interfaces bridge) / Switch (puertos físicos) / Acciones */
+.nav-grup { margin: 0 0 6px; padding: 6px 4px 8px; border-radius: 8px; border: 1px solid var(--border-soft); border-left: 3px solid var(--border-strong); }
+.nav-grup + .nav-grup, .nav-grup + .nav-title { margin-top: 14px; }
+.nav-grup .nav-title { margin: 2px 0 2px; padding: 0 8px; border: 0; }
+.nav-sub { font-size: 11.5px; color: var(--muted); padding: 0 8px 6px; }
+.nav-grup-bridge { border-left-color: var(--primary); background: #f7faff; }
+.nav-grup-bridge .nav-title { color: var(--primary); }
+.nav-grup-fisic { border-left-color: var(--fisic); background: #f4fbfa; }
+.nav-grup-fisic .nav-title { color: var(--fisic); }
+.nav-grup-fisic .nav-item.actiu { background: var(--fisic-soft); color: var(--fisic); box-shadow: inset 3px 0 0 var(--fisic); }
 </style>

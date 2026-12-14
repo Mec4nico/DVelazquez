@@ -62,7 +62,10 @@ ping_pc() { pc "$1" ping -c 2 -W 1 -i 0.3 "$2"; }
 dhcp_pc() {
 	rm -f /var/lib/dhcpcd/"$2"*.lease*
 	pc "$1" ip -4 addr flush dev "$2"
-	timeout 25 ip netns exec "$1" dhcpcd -1 -4 -t 12 -c /bin/true -L "$2" >/dev/null 2>&1
+	# /run/dhcpcd propio (ip netns exec da un espacio de montajes nuevo): si en la
+	# máquina hay un dhcpcd para una interfaz con el mismo nombre (eth0), el del PC
+	# le mandaría la orden a él en lugar de pedir la dirección
+	timeout 25 ip netns exec "$1" sh -c 'mount -t tmpfs tmpfs /run/dhcpcd && exec dhcpcd -1 -4 -t 12 -c /bin/true -L "$0"' "$2" >/dev/null 2>&1
 	pc "$1" ip -4 -br addr show dev "$2" | awk '{print $3}'
 }
 
@@ -70,7 +73,7 @@ dhcp_pc() {
 estat_port() {
 	local fila untag tags
 	fila=$(cli lan configurar bridge mostrar ports | grep "^$1|")
-	IFS='|' read -r _ _ _ _ untag tags <<< "$fila"
+	IFS='|' read -r _ _ _ _ untag tags _ <<< "$fila"
 	if [ "$untag" = "$2" ]; then echo U
 	elif [[ ",$tags," == *",$2,"* ]]; then echo T
 	else echo N; fi
@@ -207,18 +210,18 @@ for p in port1 port2 port3 port4 port5; do cli lan configurar bridge establir "$
 # Crear VLAN 10 con port4 untagged y port3 tagged (selector gráfico: campos p_<port>)
 r=$(web_post lan/lan_nova_vlan.cgi "accio=desar&nom=Convidats&vid=10&ip_xarxa=10.0.10.0%2F24&ip_gateway=10.0.10.1%2F24&p_port1=N&p_port2=N&p_port3=T&p_port4=U&p_port5=N")
 comprova "crear VLAN 10 redirige a la lista (303)" grep -q "^303 .*ok=creada" <<< "$r"
-comprova "VLAN 10 guardada" grep -q "^Convidats|10|10.0.10.0/24|10.0.10.1/24$" <<< "$(cli lan configurar vlan mostrar)"
+comprova "VLAN 10 guardada" grep -q "^Convidats|10|10.0.10.0/24|10.0.10.1/24|br0$" <<< "$(cli lan configurar vlan mostrar)"
 comprova "port4 untagged en la VLAN 10" test "$(estat_port port4 10)" = U
 comprova "port3 tagged en la VLAN 10" test "$(estat_port port3 10)" = T
 
 # Errores de formulario
 r=$(web_post_html lan/lan_nova_vlan.cgi "accio=desar&nom=Dup&vid=10&ip_xarxa=10.0.11.0%2F24&ip_gateway=10.0.11.1%2F24")
-comprova "VID duplicado: mensaje de error" grep -q "Ya existe una VLAN con el VID 10" <<< "$r"
-r=$(web_post_html lan/lan_nova_vlan.cgi "accio=desar&nom=Dup&vid=11&ip_xarxa=10.0.10.0%2F24&ip_gateway=10.0.10.1%2F24")
-comprova "red duplicada: mensaje de error" grep -q "ya están en uso" <<< "$r"
-comprova "red duplicada: la VLAN 11 no se crea" bash -c "! echo 'lan configurar vlan mostrar' | nc 127.0.0.1 1234 | grep -q '|11|'"
+comprova "VID duplicado: mensaje de error" grep -q "Ya existe la VLAN 10 en br0" <<< "$r"
+r=$(web_post_html lan/lan_nova_vlan.cgi "accio=desar&nom=Dup&vid=3901&ip_xarxa=10.0.10.0%2F24&ip_gateway=10.0.10.1%2F24")
+comprova "red duplicada: mensaje de error" grep -q "ya la usa br0.10" <<< "$r"
+comprova "red duplicada: la VLAN 3901 no se crea" bash -c "! echo 'lan configurar vlan mostrar' | nc 127.0.0.1 1234 | grep -q '|3901|'"
 r=$(web_post_html lan/lan_modificar_vlan.cgi "accio=desar&vid=10&nom=Convidats&ip_xarxa=10.0.1.0%2F24&ip_gateway=10.0.10.1%2F24")
-comprova "modificar con red de otra VLAN: error" grep -q "ya las usa otra VLAN" <<< "$r"
+comprova "modificar con red de otra VLAN: error" grep -q "ya la usa br0.1" <<< "$r"
 
 # Modificar VLAN 1 (Admin) y 2 (DMZ): port1 untagged en la 1, port2 y port5 untagged en la 2, port3 trunk
 r=$(web_post lan/lan_modificar_vlan.cgi "accio=desar&vid=1&nom=Admin&ip_xarxa=10.0.1.0%2F24&ip_gateway=10.0.1.1%2F24&p_port1=U&p_port2=N&p_port3=T&p_port4=N&p_port5=N")
@@ -227,7 +230,7 @@ r=$(web_post lan/lan_modificar_vlan.cgi "accio=desar&vid=2&nom=DMZ&ip_xarxa=10.0
 comprova "modificar VLAN 2 (303)" grep -q "^303" <<< "$r"
 comprova "port1 = U en VLAN 1" test "$(estat_port port1 1)" = U
 comprova "port2 = U en VLAN 2" test "$(estat_port port2 2)" = U
-comprova "port3 = trunk tagged 1,2,10" grep -q "^port3|lan|.*|0|1,2,10$" <<< "$(cli lan configurar bridge mostrar ports)"
+comprova "port3 = trunk tagged 1,2,10" grep -q "^port3|lan|.*|0|1,2,10|br0$" <<< "$(cli lan configurar bridge mostrar ports)"
 
 # Untagged en otra VLAN sustituye la nativa anterior
 web_post lan/lan_modificar_vlan.cgi "accio=desar&vid=10&nom=Convidats&ip_xarxa=10.0.10.0%2F24&ip_gateway=10.0.10.1%2F24&p_port3=T&p_port4=U&p_port5=U&p_port1=N&p_port2=N" >/dev/null
@@ -236,9 +239,9 @@ comprova "port5 pasa a nativa VLAN 10 (antes 2)" test "$(estat_port port5 10)/$(
 # Editor de puerto: port5 -> nativa 2, tagged 10
 r=$(web_post lan/lan_modificar_bridge.cgi "interface=port5&v_1=N&v_2=U&v_10=T")
 comprova "editor de puerto guarda (303)" grep -q "^303 .*ok=port" <<< "$r"
-comprova "port5: nativa 2, tagged 10" grep -q "^port5|lan|.*|2|10$" <<< "$(cli lan configurar bridge mostrar ports)"
+comprova "port5: nativa 2, tagged 10" grep -q "^port5|lan|.*|2|10|br0$" <<< "$(cli lan configurar bridge mostrar ports)"
 r=$(web_post lan/lan_modificar_bridge.cgi "interface=port5&v_1=U&v_2=U&v_10=N")
-comprova "dos untagged: solo la primera es nativa" grep -q "^port5|lan|.*|1|2$" <<< "$(cli lan configurar bridge mostrar ports)"
+comprova "dos untagged: solo la primera es nativa" grep -q "^port5|lan|.*|1|2|br0$" <<< "$(cli lan configurar bridge mostrar ports)"
 web_post lan/lan_modificar_bridge.cgi "interface=port5&v_1=N&v_2=U&v_10=T" >/dev/null
 comprova "editor de puerto: la WAN no se puede editar" grep -q "no es un puerto LAN" <<< "$(web 'lan/lan_modificar_bridge.cgi?interface=wan0')"
 
@@ -262,7 +265,7 @@ n_vlans=$(cli lan configurar vlan mostrar | grep -c '|')
 comprova "editor de puerto: control U/T/— para cada VLAN ($n_vlans)" test "$(grep -c 'name="v_' <<< "$html")" -eq $((n_vlans * 3))
 for pg in main/main.cgi main/index-admin.cgi main/estat.cgi main/blanc.cgi wan/wan.cgi wan/wan-menu.cgi wan/wan-configurar.cgi \
 	enrutar/enrutar.cgi enrutar/enrutar-menu.cgi lan/lan.cgi lan/lan-menu.cgi lan/lan_configurar_vlan.cgi lan/lan_nova_vlan.cgi \
-	lan/lan_configurar_bridge.cgi lan/lan_bridge.cgi lan/lan_dhcp.cgi usuaris/usuaris-desinstalar.cgi config/config.cgi switch/switch-menu.cgi debug/debug.cgi debug/debug-menu.cgi usuaris/usuaris-menu.cgi usuaris/usuaris-contrasenya.cgi usuaris/usuaris-gestio.cgi; do
+	lan/lan_configurar_bridge.cgi lan/lan_bridge.cgi lan/lan_dhcp.cgi usuaris/usuaris-desinstalar.cgi config/config.cgi debug/debug.cgi debug/debug-menu.cgi usuaris/usuaris-menu.cgi usuaris/usuaris-contrasenya.cgi usuaris/usuaris-gestio.cgi; do
 	codi=$(web_codi "$pg")
 	[ "$codi" = 200 ] && ok "página $pg (200)" || ko "página $pg ($codi)"
 done
@@ -359,34 +362,130 @@ comprova "web: vaciar tabla MAC (303)" grep -q "^303 .*ok=buidat" <<< "$r"
 comprova "tabla MAC vaciada: pc1 ya no está" bash -c "! grep -q '$mac_pc1' <<< \"$(cli lan bridge fdb)\""
 
 ######################################################################
-seccio "7c. Bridge automático y menús LAN / SWITCH"
+seccio "7c. Bridge automático y menú LAN (LAN / Switch / Acciones)"
 ######################################################################
 barra=$(web main/index-admin.cgi)
-comprova "barra superior: pestaña SWITCH entre LAN y DEBUG-LOG" bash -c "grep -q \">LAN</button>.*\" <<< \"\$1\" && [ \$(grep -n '>LAN<' <<< \"\$1\" | cut -d: -f1) -lt \$(grep -n '>SWITCH<' <<< \"\$1\" | cut -d: -f1) ] && [ \$(grep -n '>SWITCH<' <<< \"\$1\" | cut -d: -f1) -lt \$(grep -n '>DEBUG-LOG<' <<< \"\$1\" | cut -d: -f1) ]" _ "$barra"
+comprova_no "barra superior: ya no hay pestaña SWITCH (está dentro de LAN)" bash -c "grep -qE '>SWITCH<|switchMenu' <<< \"\$1\"" _ "$barra"
+comprova "barra superior: pestaña LAN" grep -q ">LAN</button>" <<< "$barra"
 menu_lan=$(web lan/lan-menu.cgi)
-comprova "menú LAN: VLANs y Bridge" bash -c "grep -q 'lan_configurar_vlan.cgi' <<< \"\$1\" && grep -q 'lan_bridge.cgi' <<< \"\$1\"" _ "$menu_lan"
-comprova_no "menú LAN: ya no tiene Puertos ni DHCP" bash -c "grep -qE 'lan_configurar_bridge.cgi|lan_dhcp.cgi' <<< \"\$1\"" _ "$menu_lan"
-menu_sw=$(web switch/switch-menu.cgi)
-comprova "menú SWITCH: Puertos y DHCP" bash -c "grep -q 'lan_configurar_bridge.cgi' <<< \"\$1\" && grep -q 'lan_dhcp.cgi' <<< \"\$1\"" _ "$menu_sw"
-comprova "la pestaña SWITCH abre Puertos" grep -q "switchMenu.*{" <<< "$(tr -d '\n' <<< "$barra" | grep -o "function switchMenu(){[^}]*}" | grep lan_configurar_bridge.cgi)"
+comprova "menú LAN: secciones LAN, Switch y Acciones, en este orden" test "$(grep -o 'nav-title">[^<]*' <<< "$menu_lan" | cut -d'>' -f2 | tr '\n' ' ')" = "LAN Switch Acciones "
+comprova "menú LAN: sección LAN con Estado, VLANs y Bridge" bash -c "tr -d '\n' <<< \"\$1\" | grep -qE 'nav-grup-bridge.*>LAN<.*lan.cgi\?comand=estat.*lan_configurar_vlan.cgi.*lan_bridge.cgi.*nav-grup-fisic'" _ "$menu_lan"
+comprova "menú LAN: sección Switch (puertos físicos) con Puertos y DHCP justo después de Bridge" bash -c "tr -d '\n' <<< \"\$1\" | grep -qE 'lan_bridge.cgi.*nav-grup-fisic.*>Switch<.*lan_configurar_bridge.cgi.*lan_dhcp.cgi.*>Acciones<.*comand=iniciar.*comand=aturar.*comand=reiniciar'" _ "$menu_lan"
+comprova "páginas de puertos físicos y de interfaces bridge marcadas" bash -c "grep -q 'tipus-fisic' <<< \"\$1\" && grep -q 'tipus-bridge' <<< \"\$2\"" _ "$(web lan/lan_configurar_bridge.cgi)" "$(web lan/lan_bridge.cgi)"
 
 # Un puerto que no se ha configurado nunca entra en el bridge en la VLAN 1
 fila4=$(sqlite3 "$JSBACH/scripts/bd/jsbach.db" "SELECT vlan_untag, vlans_tag FROM bridge_ports WHERE interface='port4'")
 sqlite3 "$JSBACH/scripts/bd/jsbach.db" "DELETE FROM bridge_ports WHERE interface='port4'"
-comprova "puerto sin configurar: VLAN 1 untagged por defecto" grep -q "^port4|lan|.*|1|0$" <<< "$(cli lan configurar bridge mostrar ports)"
+comprova "puerto sin configurar: VLAN 1 untagged por defecto" grep -q "^port4|lan|.*|1|0|br0$" <<< "$(cli lan configurar bridge mostrar ports)"
 cli lan reiniciar >/dev/null 2>&1
 comprova "al iniciar la LAN el puerto sin configurar entra en br0" bash -c "ip link show port4 | grep -q 'master br0'"
 comprova "... sin etiquetar en la VLAN 1 (PVID)" bash -c "bridge vlan show dev port4 | grep -qE '\s1 PVID Egress Untagged'"
 comprova "la VLAN 1 es la subinterfaz br0.1 con su puerta de enlace" bash -c "ip -4 addr show dev br0.1 | grep -q '10.0.1.1/24'"
 # Sacado del bridge a propósito (sin ninguna VLAN): se queda fuera
 cli lan configurar bridge establir port4 0 0 >/dev/null
-comprova "puerto sin VLANs: se guarda como 0|0" grep -q "^port4|lan|.*|0|0$" <<< "$(cli lan configurar bridge mostrar ports)"
+comprova "puerto sin VLANs: se guarda como 0|0" grep -q "^port4|lan|.*|0|0|br0$" <<< "$(cli lan configurar bridge mostrar ports)"
 cli lan reiniciar >/dev/null 2>&1
 comprova "puerto sin VLANs: fuera del bridge" bash -c "! ip link show port4 | grep -q 'master br0'"
 IFS='|' read -r u4 t4 <<< "$fila4"
 cli lan configurar bridge establir port4 "${u4:-0}" "${t4:-0}" >/dev/null
 cli lan reiniciar >/dev/null 2>&1
 comprova "port4 vuelve a su configuración (pc4 llega a 10.0.10.1)" ping_pc pc4 10.0.10.1
+
+######################################################################
+seccio "7d. Varios bridges: interfaces de bridge independientes (LAN → Bridge)"
+######################################################################
+BDJ="$JSBACH/scripts/bd/jsbach.db"
+fila4=$(sqlite3 "$BDJ" "SELECT vlan_untag, vlans_tag, bridge FROM bridge_ports WHERE interface='port4'")
+cli lan configurar vlan esborrar br1.10 >/dev/null 2>&1
+cli lan configurar vlan esborrar br1.20 >/dev/null 2>&1
+
+# Migración de una base de datos de una versión anterior (sin bridge, DHCP por VID)
+dir_mig=$(mktemp -d)
+sqlite3 "$dir_mig/vella.db" "
+CREATE TABLE lan (id INTEGER PRIMARY KEY AUTOINCREMENT, ip_xarxa TEXT NOT NULL UNIQUE, ip_gateway TEXT NOT NULL, if_lan TEXT NOT NULL UNIQUE);
+CREATE TABLE vlan (id INTEGER PRIMARY KEY AUTOINCREMENT, vid INTEGER NOT NULL UNIQUE, nom TEXT NOT NULL, lan_id INTEGER NOT NULL UNIQUE, FOREIGN KEY(lan_id) REFERENCES lan(id) ON DELETE CASCADE);
+CREATE TABLE bridge_ports (interface TEXT PRIMARY KEY, vlan_untag INTEGER DEFAULT '0', vlans_tag TEXT DEFAULT '0');
+CREATE TABLE dhcp (vid INTEGER PRIMARY KEY, actiu INTEGER NOT NULL DEFAULT 0, inici TEXT NOT NULL, fi TEXT NOT NULL, hores INTEGER NOT NULL DEFAULT 12, dns TEXT NOT NULL DEFAULT '1.1.1.1,8.8.8.8');
+INSERT INTO lan VALUES (1,'10.0.1.0/24','10.0.1.1/24','br0.1'),(2,'10.0.2.0/24','10.0.2.1/24','br0.2'),(3,'10.0.10.0/24','10.0.10.1/24','br0.10');
+INSERT INTO vlan VALUES (1,1,'Admin',1),(2,2,'DMZ',2),(3,10,'Convidats',3);
+INSERT INTO bridge_ports VALUES ('port4',10,'0');
+INSERT INTO dhcp VALUES (10,1,'10.0.10.100','10.0.10.150',12,'1.1.1.1');"
+DIR_BD="$dir_mig" BD=vella.db bash -c "source '$JSBACH/scripts/bd/lan_bd'; fnc_lan_inici_bd; fnc_lan_inici_bd"
+comprova "migración: las VLANs quedan en br0" test "$(sqlite3 "$dir_mig/vella.db" 'SELECT group_concat(bridge || "." || vid) FROM vlan ORDER BY vid')" = "br0.1,br0.2,br0.10"
+comprova "migración: el puerto queda en br0" test "$(sqlite3 "$dir_mig/vella.db" "SELECT vlan_untag || '|' || bridge FROM bridge_ports")" = "10|br0"
+comprova "migración: el DHCP pasa a ir por interfaz (br0.10)" test "$(sqlite3 "$dir_mig/vella.db" 'SELECT iface || "|" || inici FROM dhcp')" = "br0.10|10.0.10.100"
+comprova "migración: ya se puede repetir la VLAN 10 en br1" sqlite3 "$dir_mig/vella.db" "INSERT INTO lan (ip_xarxa, ip_gateway, if_lan) VALUES ('10.0.110.0/24','10.0.110.1/24','br1.10'); INSERT INTO vlan (vid, nom, lan_id, bridge) SELECT 10, 'Otra', id, 'br1' FROM lan WHERE if_lan='br1.10';"
+rm -rf "$dir_mig"
+
+# Validaciones de la CLI
+comprova "editar: la VLAN 10 ya está en br0" grep -q "ya está en br0" <<< "$(cli lan configurar vlan editar nova br0 10 Lab 10.0.99.1/24)"
+comprova "editar: bridge 'brX' rechazado" grep -q "bridge no válido" <<< "$(cli lan configurar vlan editar nova brX 10 Lab 10.0.99.1/24)"
+comprova "editar: IP de red (10.0.110.0/24) rechazada" grep -q "dirección de red" <<< "$(cli lan configurar vlan editar nova br1 10 Lab 10.0.110.0/24)"
+comprova "editar: CIDR /31 rechazado" grep -q "CIDR" <<< "$(cli lan configurar vlan editar nova br1 10 Lab 10.0.110.1/31)"
+comprova "editar: red de otra interfaz rechazada" grep -q "ya la usa br0.1" <<< "$(cli lan configurar vlan editar nova br1 10 Lab 10.0.1.5/24)"
+comprova "editar: Admin (br0.1) no puede cambiar de bridge" grep -q "protegida" <<< "$(cli lan configurar vlan editar br0.1 br1 1 Admin 10.0.1.1/24)"
+comprova "borrar: Admin (br0.1) protegida" grep -q "protegida" <<< "$(cli lan configurar vlan esborrar br0.1)"
+comprova "interfaz con inyección rechazada" grep -q "VID no válido" <<< "$(cli "lan configurar vlan esborrar br1.10';DROP")"
+
+# Web: crear br1.10 (misma VLAN 10 que br0, otra red) con port4 untagged en un bridge nuevo
+r=$(web_post lan/lan_bridge.cgi "accio=iface_desar&iface=&nom=Lab&bridge=nou&bridge_nou=br1&vid=10&ip=10.0.110.1&cidr=24&p_port1=N&p_port2=N&p_port3=N&p_port4=U&p_port5=N")
+comprova "web: crear interfaz br1.10 (303)" grep -q "^303 .*ok=iface" <<< "$r"
+comprova "br1.10 guardada (red calculada 10.0.110.0/24)" grep -qx "Lab|10|10.0.110.0/24|10.0.110.1/24|br1" <<< "$(cli lan configurar vlan mostrar)"
+comprova "la VLAN 10 de br0 sigue igual" grep -qx "Convidats|10|10.0.10.0/24|10.0.10.1/24|br0" <<< "$(cli lan configurar vlan mostrar)"
+comprova "port4 se mueve a br1 (untagged 10)" grep -q "^port4|lan|.*|10|0|br1$" <<< "$(cli lan configurar bridge mostrar ports)"
+r=$(web_post_html lan/lan_bridge.cgi "accio=iface_desar&iface=&nom=Dup&bridge=br1&vid=10&ip=10.0.111.1&cidr=24")
+comprova "web: repetir br1.10 da error y deja el editor abierto" bash -c "grep -q 'ya está en br1' <<< \"\$1\" && grep -q '<details class=\"if-ed\" id=\"ed-nova\" open>' <<< \"\$1\"" _ "$r"
+cli lan dhcp guardar br1.10 1 10.0.110.100 10.0.110.110 1 1.1.1.1 >/dev/null
+cli lan reiniciar >/dev/null 2>&1
+comprova "lan iniciar: crea br1 con vlan_filtering" test "$(cat /sys/class/net/br1/bridge/vlan_filtering 2>/dev/null)" = 1
+comprova "lan iniciar: br1.10 con 10.0.110.1/24" bash -c "ip -4 addr show dev br1.10 | grep -q '10.0.110.1/24'"
+comprova "lan iniciar: port4 en br1 (no en br0)" bash -c "ip link show port4 | grep -q 'master br1'"
+comprova "lan iniciar: port4 sin etiquetar en la VLAN 10 de br1" bash -c "bridge vlan show dev port4 | grep -qE '\s10 PVID Egress Untagged'"
+comprova "bridge estat: lista los dos bridges" grep -qx "bridges|br0,br1" <<< "$(cli lan bridge estat)"
+comprova "bridge interficies: br1.10" grep -q "^br1.10|10|10.0.110.1/24|" <<< "$(cli lan bridge interficies)"
+comprova "DHCP: sirve también en br1.10" grep -qx "interface=br1.10" /run/jsbach/dhcp.conf
+# Misma VLAN 10, otro bridge: a nivel 2 son redes distintas
+pc pc4 ip -4 addr flush dev eth0
+pc pc4 ip addr add 10.0.10.41/24 dev eth0
+comprova_no "aislamiento: pc4 (VLAN 10 de br1) NO ve a pc3 (VLAN 10 de br0)" ping_pc pc4 10.0.10.30
+ip4b=$(dhcp_pc pc4 eth0)
+comprova "pc4 (br1, VLAN 10) recibe IP de 10.0.110.100-110 ($ip4b)" grep -qE '^10\.0\.110\.1(0[0-9]|10)/24$' <<< "$ip4b"
+comprova "pc4 llega a su puerta de enlace en br1 (10.0.110.1)" ping_pc pc4 10.0.110.1
+html=$(web lan/lan_bridge.cgi)
+comprova "página Bridge: un esquema por bridge (br0 y br1)" bash -c "grep -q 'id=\"topo-br0\"' <<< \"\$1\" && grep -q 'id=\"topo-br1\"' <<< \"\$1\" && test \$(grep -c 'class=\"topo-bus\"' <<< \"\$1\") -eq 2" _ "$html"
+n_if=$(cli lan configurar vlan mostrar | grep -c '|')
+comprova "página Bridge: un editor por interfaz ($n_if) y el de añadir" bash -c "test \$(grep -c '<details class=\"if-ed\"' <<< \"\$1\") -eq \$((\$2 + 1)) && grep -q 'Añadir interfaz bridge' <<< \"\$1\"" _ "$html" "$n_if"
+comprova "página Bridge: Admin protegida (sin selector de bridge)" bash -c "! grep -q 'id=\"br-br0_1\"' <<< \"\$1\" && grep -q 'id=\"br-br1_10\"' <<< \"\$1\"" _ "$html"
+comprova "Switch → Puertos: columna Bridge con br1" grep -q '<td class="mono">br1</td>' <<< "$(web lan/lan_configurar_bridge.cgi)"
+comprova "editor de puerto: selector de bridge" grep -q 'data-filtra-bridge' <<< "$(web lan/lan_modificar_bridge.cgi?interface=port4)"
+comprova "DHCP: tarjeta de br1.10" grep -q 'id="if-br1_10"' <<< "$(web lan/lan_dhcp.cgi)"
+
+# Web: editar br1.10 -> VLAN 20, IP 10.0.120.1/25 (se renombra con su DHCP)
+r=$(web_post lan/lan_bridge.cgi "accio=iface_desar&iface=br1.10&nom=Lab2&bridge=br1&vid=20&ip=10.0.120.1&cidr=25&p_port1=N&p_port2=N&p_port3=N&p_port4=U&p_port5=N")
+comprova "web: editar br1.10 -> br1.20 (303)" grep -q "^303 .*ok=iface&iface=br1.20" <<< "$r"
+comprova "br1.20: nombre, VLAN, IP y CIDR nuevos" grep -qx "Lab2|20|10.0.120.0/25|10.0.120.1/25|br1" <<< "$(cli lan configurar vlan mostrar)"
+comprova "port4: untagged en la VLAN 20 de br1" grep -q "^port4|lan|.*|20|0|br1$" <<< "$(cli lan configurar bridge mostrar ports)"
+comprova "el DHCP pasa a br1.20 con un rango que cabe en la red nueva" grep -qE "^br1\.20\|1\|10\.0\.120\." <<< "$(cli lan dhcp mostrar)"
+# Marcar el puerto en una interfaz de br0 lo devuelve a br0
+cli lan configurar vlan ports br0.10 port4:U >/dev/null
+comprova "vlan ports br0.10 port4:U devuelve port4 a br0" grep -q "^port4|lan|.*|10|0|br0$" <<< "$(cli lan configurar bridge mostrar ports)"
+r=$(web_post lan/lan_bridge.cgi "accio=iface_esborrar&iface=br1.20")
+comprova "web: borrar br1.20 (303)" grep -q "^303 .*ok=esborrada" <<< "$r"
+comprova "borrar br1.20 borra su DHCP" test -z "$(sqlite3 "$BDJ" "SELECT iface FROM dhcp WHERE iface LIKE 'br1.%'")"
+cli lan reiniciar >/dev/null 2>&1
+comprova "sin interfaces ni puertos, br1 ya no se crea" bash -c "! ip link show br1 2>/dev/null"
+
+# Se deja port4 como estaba
+IFS='|' read -r u4 t4 b4 <<< "$fila4"
+if [ -n "$fila4" ]; then
+	cli lan configurar bridge establir port4 "${u4:-0}" "${t4:-0}" "${b4:-br0}" >/dev/null
+else
+	sqlite3 "$BDJ" "DELETE FROM bridge_ports WHERE interface='port4'"
+fi
+pc pc4 ip -4 addr flush dev eth0
+pc pc4 ip addr add 10.0.10.40/24 dev eth0; pc pc4 ip route replace default via 10.0.10.1
+cli lan reiniciar >/dev/null 2>&1
+comprova "port4 vuelve a br0 (pc4 llega a 10.0.10.1)" ping_pc pc4 10.0.10.1
 
 ######################################################################
 seccio "8. Enrutamiento y NAT"
@@ -414,10 +513,10 @@ pc pc5 ip -4 addr flush dev eth0
 sqlite3 "$JSBACH/scripts/bd/jsbach.db" "DELETE FROM dhcp; DELETE FROM dhcp_reserva;"
 cli lan dhcp aplicar >/dev/null
 pg=$(web lan/lan_dhcp.cgi)
-comprova "página DHCP: una tarjeta por VLAN (1, 2, 10)" bash -c "grep -q 'id=\"vlan-1\"' <<< \"\$1\" && grep -q 'id=\"vlan-2\"' <<< \"\$1\" && grep -q 'id=\"vlan-10\"' <<< \"\$1\"" _ "$pg"
+comprova "página DHCP: una tarjeta por VLAN (1, 2, 10)" bash -c "grep -q 'id=\"if-br0_1\"' <<< \"\$1\" && grep -q 'id=\"if-br0_2\"' <<< \"\$1\" && grep -q 'id=\"if-br0_10\"' <<< \"\$1\"" _ "$pg"
 comprova "página DHCP: dice qué puertos reciben IP (VLAN 2: puertos 3 y 6 del frontal)" grep -q 'Reciben IP los puertos <b>3, 6</b> (untagged)' <<< "$pg"
-comprova "menú SWITCH con la entrada DHCP" grep -q 'lan_dhcp.cgi' <<< "$(web switch/switch-menu.cgi)"
-comprova "rango por defecto .100 - .200" grep -qx '2|0|10.0.2.100|10.0.2.200|12|1.1.1.1,8.8.8.8' <<< "$(cli lan dhcp mostrar)"
+comprova "menú LAN (sección Switch) con la entrada DHCP" grep -q 'lan_dhcp.cgi' <<< "$(web lan/lan-menu.cgi)"
+comprova "rango por defecto .100 - .200" grep -qx 'br0.2|0|10.0.2.100|10.0.2.200|12|1.1.1.1,8.8.8.8' <<< "$(cli lan dhcp mostrar)"
 comprova "sin ninguna VLAN activada no hay servidor" bash -c "! systemctl is-active --quiet jsbach-dhcp"
 comprova "rango fuera de la red rechazado" grep -q "dentro de la red" <<< "$(cli lan dhcp guardar 2 1 10.0.3.100 10.0.3.150 12 1.1.1.1)"
 comprova "rango con la puerta de enlace rechazado" grep -q "puerta de enlace" <<< "$(cli lan dhcp guardar 2 1 10.0.2.1 10.0.2.50 12 1.1.1.1)"
@@ -445,7 +544,7 @@ ip5t=$(dhcp_pc pc5 eth0.10)
 comprova "pc5 por la VLAN 10 tagged (trunk) recibe 10.0.10.200-210 ($ip5t)" grep -qE '^10\.0\.10\.2(0[0-9]|10)/24$' <<< "$ip5t"
 M5=$(pc pc5 cat /sys/class/net/eth0/address)
 conc=$(cli lan dhcp concessions)
-comprova "concesiones: pc5 en port5, VLAN 2" grep -q "^$M5|${ip5%/*}||[0-9]*|2|port5$" <<< "$conc"
+comprova "concesiones: pc5 en port5, interfaz br0.2" grep -q "^$M5|${ip5%/*}||[0-9]*|br0.2|port5$" <<< "$conc"
 comprova "web: lista el equipo con el botón Fijar IP" bash -c "grep -q '$M5' <<< \"\$1\" && grep -q 'Fijar IP' <<< \"\$1\"" _ "$(web lan/lan_dhcp.cgi)"
 comprova "reserva: IP de la puerta de enlace rechazada" grep -q "puerta de enlace" <<< "$(cli lan dhcp reservar 02:00:00:00:00:01 10.0.2.1)"
 comprova "reserva: IP de ninguna VLAN rechazada" grep -q "no pertenece a ninguna VLAN" <<< "$(cli lan dhcp reservar 02:00:00:00:00:01 192.168.50.5)"
@@ -460,7 +559,7 @@ cli lan configurar vlan guardar 31 Temp 10.0.31.0/24 10.0.31.1/24 >/dev/null
 cli lan dhcp guardar 31 1 10.0.31.100 10.0.31.110 12 1.1.1.1 >/dev/null
 comprova "VLAN nueva (sin interfaz hasta reiniciar): el servidor sigue activo" systemctl is-active --quiet jsbach-dhcp
 cli lan configurar vlan esborrar 31 >/dev/null
-comprova "borrar la VLAN borra su DHCP" test -z "$(sqlite3 "$JSBACH/scripts/bd/jsbach.db" 'SELECT vid FROM dhcp WHERE vid=31')"
+comprova "borrar la VLAN borra su DHCP" test -z "$(sqlite3 "$JSBACH/scripts/bd/jsbach.db" "SELECT iface FROM dhcp WHERE iface='br0.31'")"
 cli lan reiniciar >/dev/null 2>&1
 comprova "lan reiniciar: el DHCP vuelve a arrancar" systemctl is-active --quiet jsbach-dhcp
 systemctl restart jsbach_srv; sleep 1

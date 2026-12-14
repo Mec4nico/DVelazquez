@@ -1,29 +1,33 @@
 #!/bin/bash
 
 ######################################################################
-###  Configurar Guardar
+###  Interfaces de bridge (VLANs)
+###
+###  Cada interfaz es <bridge>.<vid> (br0.10, br1.10...): una VLAN de un
+###  bridge con su red y su puerta de enlace. La misma VLAN puede estar en
+###  varios bridges (con otra red y otros puertos). Las órdenes aceptan la
+###  interfaz o solo el VID (= br0.<vid>, como en las versiones anteriores).
 ######################################################################
 
-fnc_lan_config_vlan_guardar() {
-	#echo fnc_lan_config_vlan_guardar
-	
-	MSG="Error: son cuatro argumentos: vid nom ip_xarxa ip_gateway"
+# Interfaces protegidas: Admin y DMZ del bridge principal (no se borran ni
+# cambian de VLAN o de bridge; el nombre, la red y los puertos sí)
+LAN_IFACES_PROTEGIDES="br0.1 br0.2"
 
-	# Comprobamos que haya al menos un argumento
-	if [ $# -lt 4 ]; then
-		echo "$MSG"
-		exit 1
-	fi
-	
-	vid=$1
-	nom=$2
-	ip_xarxa=$3
-	ip_gateway=$4
+fnc_lan_iface_protegida() {
+	[[ " $LAN_IFACES_PROTEGIDES " == *" $1 "* ]]
+}
 
-	if ! fnc_valida_vid "$vid"; then
-		echo "Error: VID no válido. Debe ser un número entre 1 y 4094"
-		exit 1
-	fi
+# ¿Existe la interfaz? (fila en vlan)
+fnc_lan_iface_existeix() {
+	[ -n "$(sqlite3 "$DIR_BD/$BD" "SELECT id FROM vlan WHERE bridge='${1%%.*}' AND vid=${1#*.};")" ]
+}
+
+# Mensaje de error de una clave de interfaz no válida
+LAN_ERR_CLAU="Error: VID no válido. Debe ser un número entre 1 y 4094 (o una interfaz como br1.10)"
+
+# Valida nombre, red y puerta de enlace. Sale con error si algo falla
+fnc_lan_valida_xarxa() {
+	local nom="$1" ip_xarxa="$2" ip_gateway="$3"
 	if ! fnc_valida_nom_vlan "$nom"; then
 		echo "Error: nombre no válido. Letras, cifras, _ . - (máximo 32, sin espacios)"
 		exit 1
@@ -36,157 +40,272 @@ fnc_lan_config_vlan_guardar() {
 		echo "Error: IP de puerta de enlace no válida. Formato: 10.0.10.1/24"
 		exit 1
 	fi
-	
-	sqlite3 "$DIR_BD/$BD" "
-	PRAGMA foreign_keys=ON;
-	
-	INSERT OR IGNORE INTO lan (ip_xarxa,ip_gateway,if_lan) 
-	VALUES ('$ip_xarxa','$ip_gateway','br0.$vid');
-
-	INSERT OR IGNORE INTO vlan (vid, nom,lan_id)
-	SELECT $vid, '$nom', id
-	FROM lan
-	WHERE ip_xarxa='$ip_xarxa';
-	"
 }
 
-fnc_lan_config_vlan_esborrar() {
-	#echo fnc_lan_config_vlan_esborrar
-	
-	MSG="Error: un argumento: vid "
+# ¿Usa otra interfaz (distinta de $2) esta red? Escribe cuál
+fnc_lan_xarxa_ocupada() {
+	sqlite3 "$DIR_BD/$BD" "SELECT if_lan FROM lan WHERE ip_xarxa='$1' AND if_lan <> '$2';"
+}
 
-	# Comprobamos que haya al menos un argumento
-	if [ $# -lt 1 ]; then
-		echo "$MSG"
+######################################################################
+###  Guardar (crear)
+######################################################################
+
+# guardar <vid> <nom> <ip_xarxa> <ip_gateway> [bridge]
+fnc_lan_config_vlan_guardar() {
+	if [ $# -lt 4 ]; then
+		echo "Error: son cuatro argumentos: vid nom ip_xarxa ip_gateway [bridge]"
 		exit 1
 	fi
 
-	if ! fnc_valida_vid "$1"; then
+	local vid="$1" nom="$2" ip_xarxa="$3" ip_gateway="$4" bridge="${5:-br0}" iface ocupada
+
+	if ! fnc_valida_vid "$vid"; then
 		echo "Error: VID no válido. Debe ser un número entre 1 y 4094"
 		exit 1
 	fi
-	
+	if ! fnc_valida_bridge "$bridge"; then
+		echo "Error: bridge no válido. Debe ser br0 ... br99"
+		exit 1
+	fi
+	fnc_lan_valida_xarxa "$nom" "$ip_xarxa" "$ip_gateway"
+	iface="$bridge.$vid"
+
+	if fnc_lan_iface_existeix "$iface"; then
+		echo "Error: la VLAN $vid ya está en $bridge ($iface): elige otro bridge (p. ej. br1) para repetirla"
+		exit 1
+	fi
+	ocupada=$(fnc_lan_xarxa_ocupada "$ip_xarxa" "$iface")
+	if [ -n "$ocupada" ]; then
+		echo "Error: la red $ip_xarxa ya la usa $ocupada"
+		exit 1
+	fi
+
+	sqlite3 "$DIR_BD/$BD" "
+	PRAGMA foreign_keys=ON;
+	BEGIN;
+	DELETE FROM lan WHERE if_lan='$iface';
+	INSERT INTO lan (ip_xarxa, ip_gateway, if_lan) VALUES ('$ip_xarxa', '$ip_gateway', '$iface');
+	INSERT INTO vlan (vid, nom, lan_id, bridge) SELECT $vid, '$nom', id, '$bridge' FROM lan WHERE if_lan='$iface';
+	COMMIT;"
+	echo "OK interfaz $iface ($nom) creada: $ip_gateway"
+}
+
+######################################################################
+###  Borrar
+######################################################################
+
+# esborrar <vid|interfaz>
+fnc_lan_config_vlan_esborrar() {
+	if [ $# -lt 1 ]; then
+		echo "Error: un argumento: vid o interfaz (br1.10)"
+		exit 1
+	fi
+
+	local iface bridge vid port
+	iface=$(fnc_iface_de_clau "$1") || { echo "$LAN_ERR_CLAU"; exit 1; }
+	bridge="${iface%%.*}"
+	vid="${iface#*.}"
+
+	if fnc_lan_iface_protegida "$iface"; then
+		echo "Error: $iface (Admin / DMZ) está protegida: no se puede borrar"
+		exit 1
+	fi
+
 	sqlite3 "$DIR_BD/$BD" "
 	PRAGMA foreign_keys = ON;
-	
-	DELETE FROM lan
-	WHERE id = (
-	    SELECT lan_id
-	    FROM vlan
-	    WHERE vid = '$1');
-	"
+	DELETE FROM lan WHERE if_lan='$iface' OR id = (SELECT lan_id FROM vlan WHERE bridge='$bridge' AND vid=$vid);"
 
 	# Y su configuración DHCP
 	source "$DIR_LAN/lan_dhcp"
-	fnc_dhcp_esborra_vlan "$1"
+	fnc_dhcp_esborra_vlan "$iface"
 
-	# La VLAN desaparece también de los puertos del bridge
+	# La VLAN desaparece también de los puertos de ese bridge
 	source "$DIR_LAN/lan_config_bridge"
-	local iface
-	for iface in $(sqlite3 "$DIR_BD/$BD" "SELECT interface FROM bridge_ports;"); do
-		fnc_lan_port_vlan_estat "$iface" "$1" N
+	for port in $(sqlite3 "$DIR_BD/$BD" "SELECT interface FROM bridge_ports WHERE bridge='$bridge';"); do
+		fnc_lan_port_vlan_estat "$port" "$vid" N "$bridge"
 	done
+	echo "OK interfaz $iface borrada"
 }
 
+######################################################################
+###  Modificar (nombre y red)
+######################################################################
+
+# modificar <vid|interfaz> <nom> <ip_xarxa> <ip_gateway>
 fnc_lan_config_vlan_modificar() {
-	#echo fnc_lan_config_vlan_modificar
-	
-	MSG="Error: son cuatro argumentos: vid nom ip_xarxa ip_gateway"
-
-	# Comprobamos que haya al menos un argumento
 	if [ $# -lt 4 ]; then
-		echo "$MSG"
+		echo "Error: son cuatro argumentos: vid nom ip_xarxa ip_gateway"
 		exit 1
 	fi
-	
-	vid=$1
-	nom=$2
-	ip_xarxa=$3
-	ip_gateway=$4
 
-	if ! fnc_valida_vid "$vid"; then
-		echo "Error: VID no válido. Debe ser un número entre 1 y 4094"
+	local iface nom="$2" ip_xarxa="$3" ip_gateway="$4" ocupada
+	iface=$(fnc_iface_de_clau "$1") || { echo "$LAN_ERR_CLAU"; exit 1; }
+	fnc_lan_valida_xarxa "$nom" "$ip_xarxa" "$ip_gateway"
+
+	if ! fnc_lan_iface_existeix "$iface"; then
+		echo "Error: la interfaz $iface no existe"
 		exit 1
 	fi
-	if ! fnc_valida_nom_vlan "$nom"; then
-		echo "Error: nombre no válido. Letras, cifras, _ . - (máximo 32, sin espacios)"
+	ocupada=$(fnc_lan_xarxa_ocupada "$ip_xarxa" "$iface")
+	if [ -n "$ocupada" ]; then
+		echo "Error: la red $ip_xarxa ya la usa $ocupada"
 		exit 1
 	fi
-	if ! fnc_valida_ip_cidr "$ip_xarxa"; then
-		echo "Error: IP de red no válida. Formato: 10.0.10.0/24"
-		exit 1
-	fi
-	if ! fnc_valida_ip_cidr "$ip_gateway"; then
-		echo "Error: IP de puerta de enlace no válida. Formato: 10.0.10.1/24"
-		exit 1
-	fi
-	
+
 	sqlite3 "$DIR_BD/$BD" "
 	PRAGMA foreign_keys = ON;
-	
-	UPDATE vlan
-	SET nom='$nom'
-	WHERE vid='$vid';
-
-	UPDATE lan
-	SET ip_xarxa='$ip_xarxa', ip_gateway='$ip_gateway'
-	WHERE id = ( SELECT lan_id
-			FROM vlan
-			WHERE vid='$vid');
-	"
+	UPDATE vlan SET nom='$nom' WHERE bridge='${iface%%.*}' AND vid=${iface#*.};
+	UPDATE lan SET ip_xarxa='$ip_xarxa', ip_gateway='$ip_gateway'
+	WHERE id = (SELECT lan_id FROM vlan WHERE bridge='${iface%%.*}' AND vid=${iface#*.});"
 
 	# Si la red ha cambiado, el rango DHCP debe seguir cabiendo en ella
 	source "$DIR_LAN/lan_dhcp"
-	fnc_dhcp_revisa_vlan "$vid"
-}
-
-fnc_lan_config_vlan_mostrar() {
-	#echo fnc_lan_config_vlan_mostrar
-	
-	sqlite3 "$DIR_BD/$BD" "
-	SELECT vlan.nom, vlan.vid, lan.ip_xarxa, lan.ip_gateway
-	FROM vlan JOIN lan ON vlan.lan_id = lan.id;
-	"
+	fnc_dhcp_revisa_vlan "$iface"
+	echo "OK interfaz $iface guardada"
 }
 
 ######################################################################
-###  Puertos de una VLAN (interfaz gráfica)
+###  Editar (editor de LAN → Bridge): crear o cambiarlo todo
 ######################################################################
 
-# vid interfaz:estado ...   (estado: U untagged, T tagged, N ninguna)
-fnc_lan_config_vlan_ports() {
-	MSG="Error: argumentos: vid interfaz:U|T|N ..."
-
-	if [ $# -lt 2 ]; then
-		echo "$MSG"
+# editar <interfaz|nova> <bridge> <vid> <nom> <ip/cidr>
+#   La red se calcula a partir de la IP y la máscara. Si cambian el bridge o
+#   la VLAN, la interfaz se renombra (con su DHCP) y sale de los puertos del
+#   bridge anterior: los puertos se asignan después con "vlan ports".
+fnc_lan_config_vlan_editar() {
+	if [ $# -lt 5 ]; then
+		echo "Error: son cinco argumentos: interfaz|nova bridge vid nom ip/cidr"
 		exit 1
 	fi
 
-	local vid="$1" parell iface estat
-	shift
+	local antiga="$1" bridge="$2" vid="$3" nom="$4" ip_gateway="$5" iface ip_xarxa ocupada port
+	local bridge_ant vid_ant
 
+	if ! fnc_valida_bridge "$bridge"; then
+		echo "Error: bridge no válido. Debe ser br0 ... br99"
+		exit 1
+	fi
 	if ! fnc_valida_vid "$vid"; then
 		echo "Error: VID no válido. Debe ser un número entre 1 y 4094"
 		exit 1
 	fi
+	if ! fnc_valida_ip_cidr "$ip_gateway"; then
+		echo "Error: IP o CIDR no válidos. Formato: 10.0.10.1 y 24"
+		exit 1
+	fi
+	if [ "${ip_gateway#*/}" -lt 8 ] || [ "${ip_gateway#*/}" -gt 30 ]; then
+		echo "Error: el CIDR debe estar entre /8 y /30"
+		exit 1
+	fi
+	ip_xarxa=$(fnc_xarxa_de "$ip_gateway")
+	if [ "${ip_gateway%/*}" = "${ip_xarxa%/*}" ]; then
+		echo "Error: ${ip_gateway%/*} es la dirección de red de $ip_xarxa: usa otra IP (p. ej. la .1)"
+		exit 1
+	fi
+	fnc_lan_valida_xarxa "$nom" "$ip_xarxa" "$ip_gateway"
+	iface="$bridge.$vid"
+
+	if [ "$antiga" = "nova" ]; then
+		fnc_lan_config_vlan_guardar "$vid" "$nom" "$ip_xarxa" "$ip_gateway" "$bridge"
+		return
+	fi
+
+	antiga=$(fnc_iface_de_clau "$antiga") || { echo "$LAN_ERR_CLAU"; exit 1; }
+	if ! fnc_lan_iface_existeix "$antiga"; then
+		echo "Error: la interfaz $antiga no existe"
+		exit 1
+	fi
+	if [ "$antiga" != "$iface" ]; then
+		if fnc_lan_iface_protegida "$antiga"; then
+			echo "Error: $antiga (Admin / DMZ) está protegida: no puede cambiar de VLAN ni de bridge"
+			exit 1
+		fi
+		if fnc_lan_iface_existeix "$iface"; then
+			echo "Error: la VLAN $vid ya está en $bridge ($iface): elige otro bridge o VLAN"
+			exit 1
+		fi
+	fi
+	ocupada=$(fnc_lan_xarxa_ocupada "$ip_xarxa" "$antiga")
+	if [ -n "$ocupada" ]; then
+		echo "Error: la red $ip_xarxa ya la usa $ocupada"
+		exit 1
+	fi
+
+	bridge_ant="${antiga%%.*}"
+	vid_ant="${antiga#*.}"
+	sqlite3 "$DIR_BD/$BD" "
+	PRAGMA foreign_keys = ON;
+	BEGIN;
+	UPDATE lan SET ip_xarxa='$ip_xarxa', ip_gateway='$ip_gateway', if_lan='$iface'
+	WHERE id = (SELECT lan_id FROM vlan WHERE bridge='$bridge_ant' AND vid=$vid_ant);
+	UPDATE vlan SET nom='$nom', bridge='$bridge', vid=$vid WHERE bridge='$bridge_ant' AND vid=$vid_ant;
+	UPDATE dhcp SET iface='$iface' WHERE iface='$antiga';
+	COMMIT;"
+
+	if [ "$antiga" != "$iface" ]; then
+		source "$DIR_LAN/lan_config_bridge"
+		for port in $(sqlite3 "$DIR_BD/$BD" "SELECT interface FROM bridge_ports WHERE bridge='$bridge_ant';"); do
+			fnc_lan_port_vlan_estat "$port" "$vid_ant" N "$bridge_ant"
+		done
+	fi
+
+	# El aviso del DHCP (si lo hay) va después del OK
+	local avis
+	source "$DIR_LAN/lan_dhcp"
+	avis=$(fnc_dhcp_revisa_vlan "$iface")
+	echo "OK interfaz $iface ($nom) guardada: $ip_gateway"
+	[ -n "$avis" ] && echo "$avis"
+	return 0
+}
+
+######################################################################
+###  Mostrar
+######################################################################
+
+# nom|vid|ip_xarxa|ip_gateway|bridge de cada interfaz (por bridge y VID)
+fnc_lan_config_vlan_mostrar() {
+	sqlite3 "$DIR_BD/$BD" "
+	SELECT vlan.nom, vlan.vid, lan.ip_xarxa, lan.ip_gateway, vlan.bridge
+	FROM vlan JOIN lan ON vlan.lan_id = lan.id
+	ORDER BY CAST(substr(vlan.bridge, 3) AS INTEGER), vlan.vid;
+	"
+}
+
+######################################################################
+###  Puertos de una interfaz (interfaz gráfica)
+######################################################################
+
+# ports <vid|interfaz> puerto:U|T|N ...   (U untagged, T tagged, N ninguna)
+# Un puerto pertenece a un solo bridge: si se marca U o T un puerto de otro
+# bridge, el puerto se mueve (y pierde las VLANs del bridge anterior)
+fnc_lan_config_vlan_ports() {
+	if [ $# -lt 2 ]; then
+		echo "Error: argumentos: vid|interfaz puerto:U|T|N ..."
+		exit 1
+	fi
+
+	local iface parell port estat
+	iface=$(fnc_iface_de_clau "$1") || { echo "$LAN_ERR_CLAU"; exit 1; }
+	shift
 
 	# Primero se valida todo y después se aplica (o todo o nada)
 	for parell in "$@"; do
-		iface="${parell%%:*}"
+		port="${parell%%:*}"
 		estat="${parell#*:}"
-		if ! fnc_es_port_lan "$iface"; then
-			echo "Error: $iface no es un puerto LAN físico"
+		if ! fnc_es_port_lan "$port"; then
+			echo "Error: $port no es un puerto LAN físico"
 			exit 1
 		fi
 		if [[ ! "$estat" =~ ^[UTN]$ ]]; then
-			echo "Error: estado no válido para $iface (U, T o N)"
+			echo "Error: estado no válido para $port (U, T o N)"
 			exit 1
 		fi
 	done
 
 	source "$DIR_LAN/lan_config_bridge"
 	for parell in "$@"; do
-		fnc_lan_port_vlan_estat "${parell%%:*}" "$vid" "${parell#*:}"
+		fnc_lan_port_vlan_estat "${parell%%:*}" "${iface#*.}" "${parell#*:}" "${iface%%.*}"
 	done
-	echo "OK VLAN $vid: $*"
+	echo "OK $iface: $*"
 }

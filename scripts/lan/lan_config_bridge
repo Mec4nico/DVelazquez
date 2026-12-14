@@ -148,29 +148,30 @@ fnc_lan_config_bridge_mostrar_interfaces() {
 ######################################################################
 
 # Como un switch de fábrica: los puertos LAN que no se han configurado nunca
-# (sin fila en bridge_ports) entran en el bridge sin etiquetar en la VLAN 1
+# (sin fila en bridge_ports) entran en el bridge br0 sin etiquetar en la VLAN 1
 # (Admin). Un puerto sacado del bridge a propósito se guarda como 0|0.
 PORT_VLAN_DEFECTE=1
+PORT_BRIDGE_DEFECTE=br0
 
 # ¿Se ha configurado alguna vez el puerto? (tiene fila en bridge_ports)
 fnc_lan_port_configurat() {
 	[ "$(sqlite3 "$DIR_BD/$BD" "SELECT COUNT(*) FROM bridge_ports WHERE interface='$1';")" != "0" ]
 }
 
-# Configuración de un puerto LAN: "untag|tags"
+# Configuración de un puerto LAN: "untag|tags|bridge"
 fnc_lan_port_config() {
 	local fila
-	fila=$(sqlite3 "$DIR_BD/$BD" "SELECT vlan_untag, vlans_tag FROM bridge_ports WHERE interface='$1';")
+	fila=$(sqlite3 "$DIR_BD/$BD" "SELECT vlan_untag, vlans_tag, bridge FROM bridge_ports WHERE interface='$1';")
 	if [ -n "$fila" ]; then
 		echo "$fila"
 	else
-		echo "$PORT_VLAN_DEFECTE|0"
+		echo "$PORT_VLAN_DEFECTE|0|$PORT_BRIDGE_DEFECTE"
 	fi
 }
 
-# Una línea por puerto físico: interfaz|rol(wan/lan)|estado|velocidad|untag|tags
+# Una línea por puerto físico: interfaz|rol(wan/lan)|estado|velocidad|untag|tags|bridge
 fnc_lan_config_bridge_mostrar_ports() {
-	local wan iface rol estat vel fila untag tags
+	local wan iface rol estat vel untag tags bridge
 
 	wan=$(fnc_interface_wan)
 
@@ -185,25 +186,26 @@ fnc_lan_config_bridge_mostrar_ports() {
 
 		untag=0
 		tags=0
+		bridge=""
 		if [ "$rol" = "lan" ]; then
-			IFS='|' read -r untag tags <<< "$(fnc_lan_port_config "$iface")"
+			IFS='|' read -r untag tags bridge <<< "$(fnc_lan_port_config "$iface")"
 		fi
 
-		echo "$iface|$rol|${estat:-unknown}|$vel|${untag:-0}|${tags:-0}"
+		echo "$iface|$rol|${estat:-unknown}|$vel|${untag:-0}|${tags:-0}|$bridge"
 	done
 }
 
 # Guarda la configuración de un puerto. Sin ninguna VLAN (0|0) queda fuera del
 # bridge: se guarda igualmente, porque sin fila volvería a la VLAN por defecto
 fnc_lan_port_desar() {
-	local iface="$1" untag="$2" tags="$3"
+	local iface="$1" untag="$2" tags="$3" bridge="${4:-$PORT_BRIDGE_DEFECTE}"
 
 	[ -z "$untag" ] && untag=0
 	[ -z "$tags" ] && tags=0
 
 	sqlite3 "$DIR_BD/$BD" "
-	INSERT OR REPLACE INTO bridge_ports (interface, vlan_untag, vlans_tag)
-	VALUES ('$iface', '$untag', '$tags');"
+	INSERT OR REPLACE INTO bridge_ports (interface, vlan_untag, vlans_tag, bridge)
+	VALUES ('$iface', '$untag', '$tags', '$bridge');"
 }
 
 # Lista de VIDs normalizada: ordenada, sin repetidos ni 0. Vacía -> 0
@@ -213,16 +215,16 @@ fnc_lan_normalitza_tags() {
 	echo "${llista:-0}"
 }
 
-# Establece la configuración completa de un puerto: interfaz untag tags
+# Establece la configuración completa de un puerto: interfaz untag tags [bridge]
 fnc_lan_config_bridge_establir() {
-	MSG="Error: son tres argumentos: interfaz untag tags"
+	MSG="Error: son tres argumentos: interfaz untag tags [bridge]"
 
 	if [ $# -lt 3 ]; then
 		echo "$MSG"
 		exit 1
 	fi
 
-	local iface="$1" untag="$2" tags="$3"
+	local iface="$1" untag="$2" tags="$3" bridge="${4:-}"
 
 	if ! fnc_es_port_lan "$iface"; then
 		echo "Error: $iface no es un puerto LAN físico"
@@ -236,21 +238,37 @@ fnc_lan_config_bridge_establir() {
 		echo "Error: VLANs tag no válidas. Debe ser 0 (ninguna) o VIDs 1-4094 separados por comas (p. ej. 10,20)"
 		exit 1
 	fi
+	if [ -n "$bridge" ] && ! fnc_valida_bridge "$bridge"; then
+		echo "Error: bridge no válido. Debe ser br0 ... br99"
+		exit 1
+	fi
+	# Sin bridge: se queda en el que tenía
+	[ -z "$bridge" ] && bridge=$(fnc_lan_port_config "$iface" | cut -d'|' -f3)
 
 	# Una VLAN no puede ser a la vez untagged y tagged en el mismo puerto
 	tags=$(fnc_lan_normalitza_tags "$(echo "$tags" | tr ',' '\n' | grep -vx -- "$untag" | paste -sd, -)")
 
-	fnc_lan_port_desar "$iface" "$untag" "$tags"
-	echo "OK $iface untag=$untag tags=$tags"
+	fnc_lan_port_desar "$iface" "$untag" "$tags" "$bridge"
+	echo "OK $iface untag=$untag tags=$tags bridge=$bridge"
 }
 
-# Cambia la pertenencia de un puerto a una VLAN: U (untagged), T (tagged), N (ninguna)
+# Cambia la pertenencia de un puerto a la VLAN $2 del bridge $4 (br0 por
+# defecto): U (untagged), T (tagged), N (ninguna). Un puerto está en un solo
+# bridge: marcarlo U o T en otro bridge lo mueve allí sin VLANs anteriores
 fnc_lan_port_vlan_estat() {
-	local iface="$1" vid="$2" estat="$3" fila untag tags
+	local iface="$1" vid="$2" estat="$3" bridge="${4:-$PORT_BRIDGE_DEFECTE}" untag tags br_port
 
-	IFS='|' read -r untag tags <<< "$(fnc_lan_port_config "$iface")"
+	IFS='|' read -r untag tags br_port <<< "$(fnc_lan_port_config "$iface")"
 	untag=${untag:-0}
 	tags=${tags:-0}
+	br_port=${br_port:-$PORT_BRIDGE_DEFECTE}
+
+	if [ "$br_port" != "$bridge" ]; then
+		# El puerto es de otro bridge: quitarle esta VLAN no cambia nada
+		[ "$estat" = "N" ] && return 0
+		untag=0
+		tags=0
+	fi
 
 	# Quitamos la VLAN de la lista de tagged y, si era la nativa, también
 	tags=$(echo "$tags" | tr ',' '\n' | grep -vx -- "$vid" | paste -sd, -)
@@ -265,5 +283,5 @@ fnc_lan_port_vlan_estat() {
 		;;
 	esac
 
-	fnc_lan_port_desar "$iface" "$untag" "$(fnc_lan_normalitza_tags "$tags")"
+	fnc_lan_port_desar "$iface" "$untag" "$(fnc_lan_normalitza_tags "$tags")" "$bridge"
 }

@@ -6,27 +6,34 @@
 
 source "$(dirname "${BASH_SOURCE[0]}")/web_comu"
 
-# Carga VLANs y puertos del servicio jsbach_srv en variables globales:
-#   VLAN_VIDS (ordenados), VLAN_NOM[vid], VLAN_XARXA[vid], VLAN_GW[vid]
-#   PORT_IFACES (orden físico), PORT_ROL/ESTAT/VEL/UNTAG/TAGS/NUM[iface]
+# Carga las interfaces de bridge (VLANs) y los puertos del servicio jsbach_srv:
+#   IF_LIST (interfaces <bridge>.<vid> por bridge y VID)
+#   IF_NOM/IF_VID/IF_BR/IF_XARXA/IF_GW[interfaz]
+#   BRIDGES (br0 primero), BR_IFACES[bridge] (sus interfaces separadas por espacios)
+#   PORT_IFACES (orden físico), PORT_ROL/ESTAT/VEL/UNTAG/TAGS/BR/NUM[puerto]
 fnc_lan_carregar() {
-	local nom vid xarxa gw iface rol estat vel untag tags n=0
+	local nom vid xarxa gw br iface rol estat vel untag tags n=0
 
-	declare -gA VLAN_NOM=() VLAN_XARXA=() VLAN_GW=()
-	declare -gA PORT_ROL=() PORT_ESTAT=() PORT_VEL=() PORT_UNTAG=() PORT_TAGS=() PORT_NUM=()
-	VLAN_VIDS=()
+	declare -gA IF_NOM=() IF_VID=() IF_BR=() IF_XARXA=() IF_GW=() BR_IFACES=()
+	declare -gA PORT_ROL=() PORT_ESTAT=() PORT_VEL=() PORT_UNTAG=() PORT_TAGS=() PORT_BR=() PORT_NUM=()
+	IF_LIST=()
+	BRIDGES=()
 	PORT_IFACES=()
 
-	while IFS='|' read -r nom vid xarxa gw; do
+	while IFS='|' read -r nom vid xarxa gw br; do
 		[[ "$vid" =~ ^[0-9]+$ ]] || continue
-		VLAN_VIDS+=("$vid")
-		VLAN_NOM[$vid]="$nom"
-		VLAN_XARXA[$vid]="$xarxa"
-		VLAN_GW[$vid]="$gw"
+		br="${br:-br0}"
+		iface="$br.$vid"
+		IF_LIST+=("$iface")
+		IF_NOM[$iface]="$nom"
+		IF_VID[$iface]="$vid"
+		IF_BR[$iface]="$br"
+		IF_XARXA[$iface]="$xarxa"
+		IF_GW[$iface]="$gw"
+		BR_IFACES[$br]+="${BR_IFACES[$br]:+ }$iface"
 	done < <(fnc_jsbach lan configurar vlan mostrar)
-	mapfile -t VLAN_VIDS < <(printf '%s\n' "${VLAN_VIDS[@]}" | grep . | sort -n)
 
-	while IFS='|' read -r iface rol estat vel untag tags; do
+	while IFS='|' read -r iface rol estat vel untag tags br; do
 		[ -n "$iface" ] && [ -n "$rol" ] || continue
 		n=$((n + 1))
 		PORT_IFACES+=("$iface")
@@ -36,25 +43,55 @@ fnc_lan_carregar() {
 		PORT_VEL[$iface]="$vel"
 		PORT_UNTAG[$iface]="${untag:-0}"
 		PORT_TAGS[$iface]="${tags:-0}"
+		PORT_BR[$iface]="${br:-br0}"
 	done < <(fnc_jsbach lan configurar bridge mostrar ports)
+
+	mapfile -t BRIDGES < <( {
+		echo br0
+		printf '%s\n' "${IF_BR[@]}"
+		for iface in "${PORT_IFACES[@]}"; do
+			[ "${PORT_ROL[$iface]}" = "lan" ] && fnc_lan_port_te_vlans "$iface" && echo "${PORT_BR[$iface]}"
+		done
+	} | grep -E '^br[0-9]+$' | sort -u -V )
 }
 
-# Nombre legible de una VLAN: "Admin (1)" o "VLAN 30"
+# ¿Tiene el puerto alguna VLAN? (si no, está fuera de los bridges)
+fnc_lan_port_te_vlans() {
+	[ "${PORT_UNTAG[$1]}" != "0" ] || [ "${PORT_TAGS[$1]}" != "0" ]
+}
+
+# Interfaz a partir de una clave: br1.10, o solo el VID (= br0.<vid>)
+fnc_lan_iface() {
+	[[ "$1" == *.* ]] && echo "$1" || echo "br0.$1"
+}
+
+# Nombre legible de una VLAN de un bridge ($2, br0 por defecto):
+#   "Admin (1)" en br0, "Invitados (br1.10)" en otro bridge, o "VLAN 30"
 fnc_lan_nom_vlan() {
-	if [ -n "${VLAN_NOM[$1]}" ]; then
-		echo "${VLAN_NOM[$1]} ($1)"
+	local br="${2:-br0}" iface="${2:-br0}.$1"
+	if [ -n "${IF_NOM[$iface]}" ]; then
+		[ "$br" = "br0" ] && echo "${IF_NOM[$iface]} ($1)" || echo "${IF_NOM[$iface]} ($iface)"
 	else
 		echo "VLAN $1"
 	fi
 }
 
-# Estado de un puerto respecto a una VLAN: U / T / N, o W si es la WAN
+# Nombre legible de una interfaz: br1.10 -> "Invitados (br1.10)"
+fnc_lan_nom_iface() {
+	[ -n "$1" ] || { echo "—"; return; }
+	fnc_lan_nom_vlan "${1#*.}" "${1%%.*}"
+}
+
+# Estado de un puerto respecto a la VLAN $2 del bridge $3 (br0 por defecto):
+# U / T / N, o W si es la WAN. Un puerto de otro bridge es N
 fnc_lan_estat_port_vlan() {
-	local iface="$1" vid="$2"
-	if [ "${PORT_ROL[$iface]}" = "wan" ]; then
+	local port="$1" vid="$2" br="${3:-br0}"
+	if [ "${PORT_ROL[$port]}" = "wan" ]; then
 		echo W
+	elif [ "${PORT_BR[$port]}" != "$br" ]; then
+		echo N
 	else
-		fnc_web_port_estat_vlan "${PORT_UNTAG[$iface]}" "${PORT_TAGS[$iface]}" "$vid"
+		fnc_web_port_estat_vlan "${PORT_UNTAG[$port]}" "${PORT_TAGS[$port]}" "$vid"
 	fi
 }
 
@@ -73,17 +110,19 @@ fnc_lan_estat_port() {
 }
 
 # Texto corto de un puerto: nombre de la VLAN nativa (+nT si también tiene tagged), Trunk o —
+# (con el bridge delante si no es br0)
 fnc_lan_text_port() {
-	local iface="$1" text n
+	local iface="$1" text n br="${PORT_BR[$1]}" pre=""
+	[ "$br" != "br0" ] && pre="$br · "
 	case "$(fnc_lan_estat_port "$iface")" in
 	W) echo "WAN" ;;
-	U) text="${VLAN_NOM[${PORT_UNTAG[$iface]}]:-VLAN ${PORT_UNTAG[$iface]}}"
+	U) text="${IF_NOM[$br.${PORT_UNTAG[$iface]}]:-VLAN ${PORT_UNTAG[$iface]}}"
 	   if [ "${PORT_TAGS[$iface]}" != "0" ]; then
 		n=$(tr ',' '\n' <<< "${PORT_TAGS[$iface]}" | grep -c .)
 		text+=" +${n}T"
 	   fi
-	   echo "$text" ;;
-	T) echo "Trunk" ;;
+	   echo "$pre$text" ;;
+	T) echo "${pre}Trunk" ;;
 	*) echo "—" ;;
 	esac
 }
@@ -112,13 +151,17 @@ fnc_lan_port() {
 	echo "</$tag>"
 }
 
-# Mini frontal (tablas): un cuadrito por puerto con el estado para la VLAN $1
+# Mini frontal (tablas): un cuadrito por puerto con el estado para la interfaz $1
+# (br1.10, o solo el VID = br0.<vid>)
 fnc_lan_ports_mini() {
-	local vid="$1" iface estat
+	local clau port estat br vid
+	clau=$(fnc_lan_iface "$1")
+	br="${clau%%.*}"
+	vid="${clau#*.}"
 	echo -n "<span class=\"ports-mini\">"
-	for iface in "${PORT_IFACES[@]}"; do
-		estat=$(fnc_lan_estat_port_vlan "$iface" "$vid")
-		echo -n "<span class=\"is-$estat\" title=\"${PORT_NUM[$iface]} · $(fnc_web_html "$iface"): $(fnc_web_text_estat "$estat")\"></span>"
+	for port in "${PORT_IFACES[@]}"; do
+		estat=$(fnc_lan_estat_port_vlan "$port" "$vid" "$br")
+		echo -n "<span class=\"is-$estat\" title=\"${PORT_NUM[$port]} · $(fnc_web_html "$port"): $(fnc_web_text_estat "$estat")\"></span>"
 	done
 	echo "</span>"
 }
@@ -172,69 +215,125 @@ PATRO_IP="(${PATRO_OCTET}\\.){3}${PATRO_OCTET}"
 PATRO_NOM='[A-Za-z0-9_.\-]{1,32}'
 
 ######################################################################
+###  Selector gráfico de puertos de una interfaz (U / T / —)
+######################################################################
+
+# Frontal editable: clic en un puerto -> — / Untagged / Tagged
+#   $1 interfaz (vacía si es nueva)  $2 bridge actual de la interfaz
+# Los puertos de otro bridge salen como "—": si se marcan, se mueven a este
+fnc_lan_selector_ports() {
+	local iface="$1" br="$2" vid="" port estat natiu
+	[ -n "$iface" ] && vid="${iface#*.}"
+
+	fnc_lan_llegenda
+	echo "  <div class=\"faceplate\" data-editor=\"vlan\" data-vid=\"$vid\" data-bridge=\"$br\">"
+	for port in "${PORT_IFACES[@]}"; do
+		if [ "${PORT_ROL[$port]}" = "wan" ]; then
+			fnc_lan_port div "$port" W "WAN"
+			continue
+		fi
+		if [ -n "$vid" ]; then
+			estat=$(fnc_lan_estat_port_vlan "$port" "$vid" "$br")
+		else
+			estat=N
+		fi
+		natiu=""
+		[ "${PORT_UNTAG[$port]}" != "0" ] && natiu="${PORT_UNTAG[$port]}"
+		fnc_lan_port button "$port" "$estat" "" "data-natiu=\"$natiu\" data-pbridge=\"${PORT_BR[$port]}\" data-actiu=\"$(fnc_lan_port_te_vlans "$port" && echo 1 || echo 0)\" aria-label=\"$(fnc_web_html "$port")\"" "amb-nota"
+	done
+	echo "  </div>"
+	for port in "${PORT_IFACES[@]}"; do
+		[ "${PORT_ROL[$port]}" = "wan" ] && continue
+		if [ -n "$vid" ]; then
+			estat=$(fnc_lan_estat_port_vlan "$port" "$vid" "$br")
+		else
+			estat=N
+		fi
+		echo "  <input type=\"hidden\" name=\"p_$(fnc_web_html "$port")\" value=\"$estat\">"
+	done
+	echo "  <div class=\"toolbar\" style=\"margin:0\">"
+	echo "    <button type=\"button\" class=\"btn-sm\" data-tots=\"T\">Todos tagged</button>"
+	echo "    <button type=\"button\" class=\"btn-sm\" data-tots=\"N\">Ningún puerto</button>"
+	echo "    <span class=\"spacer\"></span><span class=\"muted resum-ports\"></span>"
+	echo "  </div>"
+}
+
+# Opciones de un <select> de bridge: los que hay + "Nuevo bridge"
+#   $1 bridge seleccionado
+fnc_lan_opcions_bridge() {
+	local sel="$1" br marcat
+	for br in "${BRIDGES[@]}"; do
+		marcat=""
+		[ "$br" = "$sel" ] && marcat=" selected"
+		echo "<option value=\"$br\"$marcat>$br</option>"
+	done
+	echo "<option value=\"nou\">Nuevo bridge…</option>"
+}
+
+# Primer bridge libre (br1, br2...)
+fnc_lan_bridge_lliure() {
+	local n=1
+	while [[ " ${BRIDGES[*]} " == *" br$n "* ]]; do
+		n=$((n + 1))
+	done
+	echo "br$n"
+}
+
+# Bridge elegido en un formulario (select "bridge" o, si es "nou", el campo "bridge_nou")
+fnc_lan_bridge_form() {
+	local br
+	br=$(fnc_web_camp bridge)
+	[ "$br" = "nou" ] && br=$(fnc_web_camp bridge_nou | tr -d ' ')
+	echo "$br"
+}
+
+######################################################################
 ###  Formulario de VLAN con selector gráfico de puertos
 ######################################################################
 
-# $1 nova|modificar  $2 vid  $3 nombre  $4 red  $5 puerta de enlace  $6 acción del form
+# $1 nova|modificar  $2 interfaz (modificar) o VID (nova)  $3 nombre  $4 red
+# $5 puerta de enlace  $6 acción del form  $7 bridge (nova)
 fnc_lan_form_vlan() {
-	local mode="$1" vid="$2" nom="$3" xarxa="$4" gw="$5" accio="$6" iface estat natiu
+	local mode="$1" clau="$2" nom="$3" xarxa="$4" gw="$5" accio="$6" br="${7:-br0}" iface="" vid="$2"
 
-	echo "<form method=\"POST\" action=\"$accio\" autocomplete=\"off\">"
+	if [ "$mode" != "nova" ]; then
+		iface="$clau"
+		vid="${iface#*.}"
+		br="${iface%%.*}"
+	fi
+
+	echo "<form method=\"POST\" action=\"$accio\" autocomplete=\"off\" class=\"form-iface\">"
 	echo "<input type=\"hidden\" name=\"accio\" value=\"desar\">"
 
 	# --- Datos de la red ---
-	echo "<div class=\"card\"><h3>Red</h3><div class=\"form-grid\">"
+	echo "<div class=\"card card-bridge\"><h3>Red de la interfaz bridge $(fnc_web_tipus bridge)</h3><div class=\"form-grid\">"
 	echo "  <label for=\"nom\">Nombre</label>"
 	echo "  <input type=\"text\" id=\"nom\" name=\"nom\" value=\"$(fnc_web_html "$nom")\" required maxlength=\"32\" pattern=\"$PATRO_NOM\" placeholder=\"Invitados\">"
 	echo "  <span class=\"hint\">Letras, cifras, _ . - (sin espacios)</span>"
-	echo "  <label for=\"vid\">VLAN ID</label>"
 	if [ "$mode" = "nova" ]; then
+		echo "  <label for=\"bridge\">Bridge</label>"
+		echo "  <div class=\"camp-bridge\"><select id=\"bridge\" name=\"bridge\">$(fnc_lan_opcions_bridge "$br")</select>"
+		echo "  <input type=\"text\" name=\"bridge_nou\" value=\"$(fnc_lan_bridge_lliure)\" pattern=\"br[0-9]{1,2}\" class=\"mono bridge-nou\" aria-label=\"Nombre del bridge nuevo\" hidden></div>"
+		echo "  <span class=\"hint\">La misma VLAN puede repetirse en otro bridge (otra red, otros puertos)</span>"
+		echo "  <label for=\"vid\">VLAN ID</label>"
 		echo "  <input type=\"number\" id=\"vid\" name=\"vid\" value=\"$(fnc_web_html "$vid")\" required min=\"1\" max=\"4094\" placeholder=\"10\">"
 		echo "  <span class=\"hint\">Entre 1 y 4094</span>"
 	else
-		echo "  <div><b>$vid</b> <span class=\"muted\">· no se puede cambiar</span><input type=\"hidden\" name=\"vid\" value=\"$vid\"></div>"
+		echo "  <label>Interfaz bridge</label>"
+		echo "  <div><b class=\"mono\">$(fnc_web_html "$iface")</b> <span class=\"muted\">· bridge $br, VLAN $vid (se cambian en LAN → Bridge)</span><input type=\"hidden\" name=\"iface\" value=\"$(fnc_web_html "$iface")\"><input type=\"hidden\" name=\"bridge\" value=\"$br\"></div>"
 	fi
 	echo "  <label for=\"ip_xarxa\">Red (CIDR)</label>"
 	echo "  <input type=\"text\" id=\"ip_xarxa\" name=\"ip_xarxa\" value=\"$(fnc_web_html "$xarxa")\" required pattern=\"$PATRO_CIDR\" placeholder=\"10.0.10.0/24\">"
 	echo "  <label for=\"ip_gateway\">Puerta de enlace (CIDR)</label>"
 	echo "  <input type=\"text\" id=\"ip_gateway\" name=\"ip_gateway\" value=\"$(fnc_web_html "$gw")\" required pattern=\"$PATRO_CIDR\" placeholder=\"10.0.10.1/24\">"
-	echo "  <span class=\"hint\">Dirección del router en la VLAN (subinterfaz br0.&lt;vid&gt;)</span>"
+	echo "  <span class=\"hint\">Dirección del router en la VLAN (subinterfaz &lt;bridge&gt;.&lt;vid&gt;)</span>"
 	echo "</div></div>"
 
 	# --- Puertos ---
-	echo "<div class=\"card\">"
-	echo "  <div class=\"card-head\"><h3>Puertos</h3><span class=\"muted\" id=\"resum-ports\"></span></div>"
-	echo "  <p class=\"muted\">Haz clic en cada puerto para cambiar su estado: <b>—</b> → <b>Untagged</b> → <b>Tagged</b>. Un puerto solo puede tener una VLAN untagged (nativa).</p>"
-	fnc_lan_llegenda
-	echo "  <div class=\"faceplate\" data-editor=\"vlan\" data-vid=\"$vid\">"
-	for iface in "${PORT_IFACES[@]}"; do
-		if [ "${PORT_ROL[$iface]}" = "wan" ]; then
-			fnc_lan_port div "$iface" W "WAN"
-			continue
-		fi
-		if [ -n "$vid" ]; then
-			estat=$(fnc_lan_estat_port_vlan "$iface" "$vid")
-		else
-			estat=N
-		fi
-		natiu=""
-		[ "${PORT_UNTAG[$iface]}" != "0" ] && natiu="${PORT_UNTAG[$iface]}"
-		fnc_lan_port button "$iface" "$estat" "" "data-natiu=\"$natiu\" aria-label=\"$(fnc_web_html "$iface")\"" "amb-nota"
-	done
-	echo "  </div>"
-	for iface in "${PORT_IFACES[@]}"; do
-		[ "${PORT_ROL[$iface]}" = "wan" ] && continue
-		if [ -n "$vid" ]; then
-			estat=$(fnc_lan_estat_port_vlan "$iface" "$vid")
-		else
-			estat=N
-		fi
-		echo "  <input type=\"hidden\" id=\"p_$(fnc_web_html "$iface")\" name=\"p_$(fnc_web_html "$iface")\" value=\"$estat\">"
-	done
-	echo "  <div class=\"toolbar\" style=\"margin:0\">"
-	echo "    <button type=\"button\" class=\"btn-sm\" data-tots=\"T\">Todos tagged</button>"
-	echo "    <button type=\"button\" class=\"btn-sm\" data-tots=\"N\">Ningún puerto</button>"
-	echo "  </div>"
+	echo "<div class=\"card card-fisic\">"
+	echo "  <div class=\"card-head\"><h3>Puertos físicos que llevan la VLAN $(fnc_web_tipus fisic)</h3></div>"
+	echo "  <p class=\"muted\">Haz clic en cada puerto físico para cambiar su estado: <b>—</b> → <b>Untagged</b> → <b>Tagged</b>. Un puerto físico solo puede tener una VLAN untagged (nativa) y está en un solo bridge.</p>"
+	fnc_lan_selector_ports "$iface" "$br"
 	echo "</div>"
 
 	echo "<div class=\"form-actions\">"
@@ -244,15 +343,15 @@ fnc_lan_form_vlan() {
 	echo "</form>"
 }
 
-# Guarda los puertos de la VLAN $1 a partir de los campos p_<interfaz> del POST
+# Guarda los puertos de la interfaz $1 a partir de los campos p_<puerto> del POST
 fnc_lan_desar_ports_vlan() {
-	local vid="$1" iface estat args=()
-	for iface in "${PORT_IFACES[@]}"; do
-		[ "${PORT_ROL[$iface]}" = "wan" ] && continue
-		estat=$(fnc_web_camp "p_$iface")
+	local iface="$1" port estat args=()
+	for port in "${PORT_IFACES[@]}"; do
+		[ "${PORT_ROL[$port]}" = "wan" ] && continue
+		estat=$(fnc_web_camp "p_$port")
 		[[ "$estat" =~ ^[UTN]$ ]] || continue
-		args+=("$iface:$estat")
+		args+=("$port:$estat")
 	done
 	[ ${#args[@]} -eq 0 ] && return 0
-	fnc_jsbach lan configurar vlan ports "$vid" "${args[@]}"
+	fnc_jsbach lan configurar vlan ports "$iface" "${args[@]}"
 }

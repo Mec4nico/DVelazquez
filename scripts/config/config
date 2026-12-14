@@ -88,6 +88,27 @@ fnc_config_empremta_guardada() {
 }
 
 ######################################################################
+###  Bases de datos de versiones anteriores
+###  Se ponen al día (lan_bd) antes de compararlas: si no, la migración
+###  contaría como un cambio sin guardar. Devuelve 0 si se ha migrado
+######################################################################
+fnc_config_al_dia() {
+	local dir="$1" esquema
+	[ -f "$dir/$BD" ] || return 1
+	esquema=$(command sqlite3 "$dir/$BD" "SELECT (SELECT COUNT(*) FROM pragma_table_info('vlan') WHERE name='bridge')
+		|| (SELECT COUNT(*) FROM pragma_table_info('bridge_ports') WHERE name='bridge')
+		|| (SELECT COUNT(*) FROM pragma_table_info('dhcp') WHERE name='iface');" 2>/dev/null)
+	[ "$esquema" = "111" ] && return 1
+	(
+		lan_bd="$DIR_BD/lan_bd"
+		DIR_BD="$dir"
+		source "$lan_bd"
+		fnc_lan_inici_bd
+	) >/dev/null 2>&1
+	return 0
+}
+
+######################################################################
 ###  Guardar
 ######################################################################
 fnc_config_guardar() {
@@ -139,6 +160,10 @@ fnc_config_text_moduls() {
 ###  Estado
 ######################################################################
 fnc_config_estat() {
+	fnc_config_al_dia "$DIR_BD"
+	if fnc_config_al_dia "$DIR_CONFIG_GUARDADA" && [ -f "$DIR_CONFIG_GUARDADA/empremta" ]; then
+		fnc_config_empremta_guardada "$DIR_CONFIG_GUARDADA" > "$DIR_CONFIG_GUARDADA/empremta"
+	fi
 	if [ -f "$DIR_CONFIG_GUARDADA/empremta" ]; then
 		echo "guardada|1"
 		echo "data|$(cat "$DIR_CONFIG_GUARDADA/data" 2>/dev/null)"

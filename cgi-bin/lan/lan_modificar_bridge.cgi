@@ -21,27 +21,37 @@ if [ -z "${PORT_NUM[$iface]}" ] || [ "${PORT_ROL[$iface]}" != "lan" ]; then
 	exit 0
 fi
 
-# VLANs que se muestran: las definidas + las que el puerto tenga sin definir
-mapfile -t VIDS_PORT < <( {
-	printf '%s\n' "${VLAN_VIDS[@]}"
-	[ "${PORT_UNTAG[$iface]}" != "0" ] && echo "${PORT_UNTAG[$iface]}"
-	[ "${PORT_TAGS[$iface]}" != "0" ] && tr ',' '\n' <<< "${PORT_TAGS[$iface]}"
-} | grep -E '^[0-9]+$' | sort -n -u )
+br_port="${PORT_BR[$iface]}"
+
+# Filas de la tabla: "bridge.vid" de las interfaces definidas + las VLANs que
+# el puerto tenga sin interfaz definida (en su bridge)
+mapfile -t FILES < <( {
+	printf '%s\n' "${IF_LIST[@]}"
+	[ "${PORT_UNTAG[$iface]}" != "0" ] && echo "$br_port.${PORT_UNTAG[$iface]}"
+	[ "${PORT_TAGS[$iface]}" != "0" ] && tr ',' '\n' <<< "${PORT_TAGS[$iface]}" | sed "s/^/$br_port./"
+} | grep -E '^br[0-9]+\.[0-9]+$' | sort -t. -k1.3,1n -k2,2n -u )
 
 if [ "$REQUEST_METHOD" = "POST" ]; then
 	if ! fnc_web_mateix_origen; then
 		ERROR="Petición rechazada: origen no válido."
 	else
+		bridge=$(fnc_web_camp bridge)
+		[ -z "$bridge" ] && bridge="$br_port"
 		untag=0
 		tags=()
-		for vid in "${VIDS_PORT[@]}"; do
-			case "$(fnc_web_camp "v_$vid")" in
+		for fila in "${FILES[@]}"; do
+			[ "${fila%%.*}" = "$bridge" ] || continue
+			vid="${fila#*.}"
+			valor=$(fnc_web_camp "v_${fila//./_}")
+			# Formularios antiguos: v_<vid> (bridge br0)
+			[ -z "$valor" ] && [ "$bridge" = "br0" ] && valor=$(fnc_web_camp "v_$vid")
+			case "$valor" in
 			U) [ "$untag" = "0" ] && untag="$vid" || tags+=("$vid") ;;
 			T) tags+=("$vid") ;;
 			esac
 		done
 		llista=$(IFS=,; echo "${tags[*]}")
-		resposta=$(fnc_jsbach lan configurar bridge establir "$iface" "$untag" "${llista:-0}")
+		resposta=$(fnc_jsbach lan configurar bridge establir "$iface" "$untag" "${llista:-0}" "$bridge")
 		if grep -qi "error" <<< "$resposta"; then
 			ERROR="$resposta"
 		else
@@ -50,12 +60,12 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
 	fi
 fi
 
-fnc_web_capcalera "Puerto $iface"
-fnc_web_titol "Puerto ${PORT_NUM[$iface]} · $iface" "Elige la VLAN nativa (untagged) y las VLANs etiquetadas (tagged) del puerto"
+fnc_web_capcalera "Puerto físico $iface"
+fnc_web_titol "Puerto físico ${PORT_NUM[$iface]} · $iface" "Elige a qué bridge pertenece este conector y qué VLANs (interfaces bridge) lleva: la nativa (untagged) y las etiquetadas (tagged)" fisic
 [ -n "$ERROR" ] && fnc_web_error "$ERROR"
 
 # Frontal: el puerto seleccionado resaltado; los demás llevan a su editor
-echo "<div class=\"card\">"
+echo "<div class=\"card card-fisic\">"
 echo "<div class=\"faceplate\">"
 for p in "${PORT_IFACES[@]}"; do
 	estat=$(fnc_lan_estat_port "$p")
@@ -73,31 +83,49 @@ echo "</div>"
 
 echo "<form method=\"POST\" action=\"lan_modificar_bridge.cgi\">"
 echo "<input type=\"hidden\" name=\"interface\" value=\"$(fnc_web_html "$iface")\">"
+echo "<div class=\"card card-fisic\"><h3>Bridge del puerto físico</h3><div class=\"form-grid\">"
+echo "  <label for=\"bridge\">Bridge</label>"
+echo "  <select id=\"bridge\" name=\"bridge\" data-filtra-bridge>"
+for br in "${BRIDGES[@]}"; do
+	[ "$br" = "$br_port" ] && sel=" selected" || sel=""
+	echo "    <option value=\"$br\"$sel>$br</option>"
+done
+echo "  </select>"
+echo "  <span class=\"hint\">Un puerto está en un solo bridge: al cambiarlo pierde las VLANs del anterior. Para crear un bridge nuevo, añade una interfaz en <a href=\"lan_bridge.cgi\">LAN → Bridge</a>.</span>"
+echo "</div></div>"
+echo "<h3>VLANs que lleva el puerto $(fnc_web_tipus bridge)</h3>"
 echo "<table data-editor=\"port\">"
-echo "<tr><th>VLAN</th><th>VID</th><th>Red</th><th>Pertenencia</th></tr>"
-for vid in "${VIDS_PORT[@]}"; do
-	estat=$(fnc_web_port_estat_vlan "${PORT_UNTAG[$iface]}" "${PORT_TAGS[$iface]}" "$vid")
-	nom_vlan=$(fnc_web_html "$(fnc_lan_nom_vlan "$vid")")
-	echo "<tr>"
-	if [ -n "${VLAN_NOM[$vid]}" ]; then
-		echo "  <td><b>$(fnc_web_html "${VLAN_NOM[$vid]}")</b></td>"
-		echo "  <td>$vid</td><td class=\"mono\">$(fnc_web_html "${VLAN_XARXA[$vid]}")</td>"
+echo "<tr><th>VLAN</th><th>VID</th><th>Interfaz bridge</th><th>Red</th><th>Pertenencia</th></tr>"
+for fila in "${FILES[@]}"; do
+	br="${fila%%.*}"
+	vid="${fila#*.}"
+	if [ "$br" = "$br_port" ]; then
+		estat=$(fnc_web_port_estat_vlan "${PORT_UNTAG[$iface]}" "${PORT_TAGS[$iface]}" "$vid")
 	else
-		echo "  <td><b>VLAN $vid</b> <span class=\"chip\">sin red</span></td><td>$vid</td><td class=\"muted\">—</td>"
+		estat=N
+	fi
+	nom_vlan=$(fnc_web_html "$(fnc_lan_nom_vlan "$vid" "$br")")
+	camp="v_${fila//./_}"
+	echo "<tr data-bridge=\"$br\">"
+	if [ -n "${IF_NOM[$fila]}" ]; then
+		echo "  <td><b>$(fnc_web_html "${IF_NOM[$fila]}")</b></td>"
+		echo "  <td>$vid</td><td class=\"mono\">$fila</td><td class=\"mono\">$(fnc_web_html "${IF_XARXA[$fila]}")</td>"
+	else
+		echo "  <td><b>VLAN $vid</b> <span class=\"chip\">sin red</span></td><td>$vid</td><td class=\"mono\">$fila</td><td class=\"muted\">—</td>"
 	fi
 	echo "  <td><div class=\"seg\" role=\"radiogroup\" aria-label=\"$nom_vlan\">"
 	for opcio in U T N; do
 		marcat=""
 		[ "$estat" = "$opcio" ] && marcat=" checked"
-		echo "    <input type=\"radio\" id=\"v_${vid}_$opcio\" name=\"v_$vid\" value=\"$opcio\" data-nom=\"$nom_vlan\"$marcat><label class=\"seg-$opcio\" for=\"v_${vid}_$opcio\">$(fnc_web_text_estat "$opcio")</label>"
+		echo "    <input type=\"radio\" id=\"${camp}_$opcio\" name=\"$camp\" value=\"$opcio\" data-nom=\"$nom_vlan\"$marcat><label class=\"seg-$opcio\" for=\"${camp}_$opcio\">$(fnc_web_text_estat "$opcio")</label>"
 	done
 	echo "  </div></td>"
 	echo "</tr>"
 done
-[ ${#VIDS_PORT[@]} -eq 0 ] && echo "<tr><td colspan=\"4\" class=\"muted\">No hay ninguna VLAN definida.</td></tr>"
+[ ${#FILES[@]} -eq 0 ] && echo "<tr><td colspan=\"5\" class=\"muted\">No hay ninguna VLAN definida.</td></tr>"
 echo "</table>"
 echo "<div class=\"form-actions\">"
-echo "  <button type=\"submit\">Guardar puerto</button>"
+echo "  <button type=\"submit\">Guardar puerto físico</button>"
 echo "  <a class=\"btn\" href=\"lan_configurar_bridge.cgi\">Cancelar</a>"
 echo "</div>"
 echo "</form>"

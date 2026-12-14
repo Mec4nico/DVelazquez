@@ -12,25 +12,32 @@ fnc_lan_iniciar() {
 	fi
 
 	###########################
-	###  Vlans
+	###  Bridges e interfaces
 	###########################
 
+	# Un bridge por cada nombre usado (br0 siempre: Admin y DMZ están en él)
 	# STP y tiempo de memoria de las MAC guardados en bridge.conf (LAN → Bridge)
 	source "$DIR_LAN/lan_bridge"
 	fnc_bridge_llegir_conf
-	ip l a name br0 type bridge vlan_filtering 1 stp_state "$BRIDGE_STP" ageing_time $((BRIDGE_AGEING * 100))
-	ip l s dev br0 up
+	local br
+	mkdir -p "$(dirname "$BRIDGE_LLISTA")"
+	: > "$BRIDGE_LLISTA"
+	for br in $(fnc_bridge_noms_bd); do
+		ip l a name "$br" type bridge vlan_filtering 1 stp_state "$BRIDGE_STP" ageing_time $((BRIDGE_AGEING * 100))
+		ip l s dev "$br" up
+		echo "$br" >> "$BRIDGE_LLISTA"
+	done
 
 	sqlite3 "$DIR_BD/$BD" "
-	SELECT vlan.vid, lan.ip_gateway, lan.if_lan
+	SELECT vlan.vid, lan.ip_gateway, lan.if_lan, vlan.bridge
 	FROM vlan JOIN lan ON vlan.lan_id = lan.id;
-	"| while IFS='|' read -r vid ip_gateway if_lan; do
-		ip l a l br0 name "$if_lan" type vlan id "$vid"
-		# El bridge (br0) debe ser miembro TAGGED de la VLAN para que la
-		# subinterfaz br0.<vid> reciba el tráfico. Por defecto la VLAN 1
+	"| while IFS='|' read -r vid ip_gateway if_lan br; do
+		ip l a l "$br" name "$if_lan" type vlan id "$vid"
+		# El bridge debe ser miembro TAGGED de la VLAN para que la
+		# subinterfaz <bridge>.<vid> reciba el tráfico. Por defecto la VLAN 1
 		# está como PVID untagged: se borra y se vuelve a añadir.
-		bridge vlan del dev br0 vid "$vid" self 2>/dev/null
-		bridge vlan add dev br0 vid "$vid" self
+		bridge vlan del dev "$br" vid "$vid" self 2>/dev/null
+		bridge vlan add dev "$br" vid "$vid" self
 		ip a a "$ip_gateway" dev "$if_lan"
 		ip l s dev "$if_lan" up
 	done
@@ -39,11 +46,11 @@ fnc_lan_iniciar() {
 	###  Tag Untag
 	###########################
 
-	# Se leen todos los puertos físicos (menos la WAN) y todos entran en el
-	# bridge. Los que no se han configurado nunca, sin etiquetar en la VLAN 1
-	# (Admin); los que se han dejado sin ninguna VLAN (0|0), fuera.
+	# Se leen todos los puertos físicos (menos la WAN) y cada uno entra en su
+	# bridge. Los que no se han configurado nunca, en br0 sin etiquetar en la
+	# VLAN 1 (Admin); los que se han dejado sin ninguna VLAN (0|0), fuera.
 	source "$DIR_LAN/lan_config_bridge"
-	local ports_lan interface vlan_untag vlans_tag wan wan_ok=1
+	local ports_lan interface vlan_untag vlans_tag br_port wan wan_ok=1
 	ports_lan=$(fnc_ports_lan)
 
 	# Si la WAN no está configurada (o su interfaz no existe), no se sabe cuál
@@ -62,9 +69,9 @@ fnc_lan_iniciar() {
 
 	for interface in $ports_lan; do
 		[ "$wan_ok" = 1 ] || fnc_lan_port_configurat "$interface" || continue
-		IFS='|' read -r vlan_untag vlans_tag <<< "$(fnc_lan_port_config "$interface")"
+		IFS='|' read -r vlan_untag vlans_tag br_port <<< "$(fnc_lan_port_config "$interface")"
 		[ "$vlan_untag" = "0" ] && [ "$vlans_tag" = "0" ] && continue
-		ip l s "$interface" master br0
+		ip l s "$interface" master "$br_port"
 		ip l s dev "$interface" up
 		bridge vlan del dev "$interface" vid 1 pvid untagged
 		if [ "$vlan_untag" != "0" ]; then
@@ -81,7 +88,7 @@ fnc_lan_iniciar() {
 	###  DHCP
 	###########################
 
-	# Servidor DHCP en las VLANs que lo tienen activado (Switch → DHCP)
+	# Servidor DHCP en las VLANs que lo tienen activado (LAN → Switch → DHCP)
 	source "$DIR_LAN/lan_dhcp"
 	fnc_dhcp_aplicar
 }
@@ -97,11 +104,16 @@ fnc_lan_aturar() {
 		exit 1
 	fi
 
-	# Primero el DHCP (sirve a las interfaces br0.<vid>)
+	# Primero el DHCP (sirve a las interfaces <bridge>.<vid>)
 	source "$DIR_LAN/lan_dhcp"
 	fnc_dhcp_aturar
 
-	# Al borrar el bridge se borran también las subinterfaces br0.<vid>
-	# y los puertos quedan liberados
-	ip l d name br0 type bridge
+	# Al borrar cada bridge se borran también sus subinterfaces y los puertos
+	# quedan liberados
+	source "$DIR_LAN/lan_bridge"
+	local br
+	for br in $(fnc_bridge_actius); do
+		ip l d name "$br" type bridge
+	done
+	rm -f "$BRIDGE_LLISTA"
 }

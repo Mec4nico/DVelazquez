@@ -40,7 +40,7 @@ fnc_lan_configurar() {
 
 fnc_lan_config_vlan() {
 	#echo fnc_lan_config_vlan
-	MSG="Error: opción desconocida, falta [ guardar | esborrar | modificar | mostrar | ports ]"
+	MSG="Error: opción desconocida, falta [ guardar | esborrar | modificar | editar | mostrar | ports ]"
 
 	# Comprobamos que haya al menos un argumento
 	if [ $# -lt 1 ]; then
@@ -63,6 +63,10 @@ fnc_lan_config_vlan() {
 	modificar)
 		source "$DIR_LAN/lan_config_vlan"
 		fnc_lan_config_vlan_modificar $@
+		;;
+	editar)
+		source "$DIR_LAN/lan_config_vlan"
+		fnc_lan_config_vlan_editar "$@"
 		;;
 	mostrar)
 		source "$DIR_LAN/lan_config_vlan"

@@ -4,17 +4,19 @@
 ###  Servidor DHCP de la LAN (dnsmasq, solo DHCP: sin DNS)
 ######################################################################
 #
-# Como en un router con switch gestionado, el DHCP es por red (VLAN): cada
-# VLAN puede repartir direcciones de un rango. Un puerto recibe las direcciones de su
-# VLAN untagged; en un puerto trunk, cada VLAN tagged recibe las suyas.
+# Como en un router con switch gestionado, el DHCP es por red: cada interfaz
+# de bridge (br0.10, br1.10...) puede repartir direcciones de un rango. Un
+# puerto recibe las direcciones de su VLAN untagged; en un puerto trunk, cada
+# VLAN tagged recibe las suyas. Donde se pide una interfaz vale también solo
+# el VID (= br0.<vid>).
 #
 # Órdenes (lan dhcp ...):
-#   mostrar                                  vid|actiu|inici|fi|hores|dns (todas las VLANs)
-#   guardar <vid> <0|1> <inici> <fi> <hores> <dns1[,dns2]>
-#   reserves                                 mac|ip|nom|vid
+#   mostrar                                  iface|actiu|inici|fi|hores|dns (todas las interfaces)
+#   guardar <iface|vid> <0|1> <inici> <fi> <hores> <dns1[,dns2]>
+#   reserves                                 mac|ip|nom|iface
 #   reservar <mac> <ip> [nom]                IP fija para un equipo
 #   alliberar <mac>                          borra una reserva
-#   concessions                              mac|ip|nom|caduca(epoch)|vid|port
+#   concessions                              mac|ip|nom|caduca(epoch)|iface|port
 #   estat                                    clave|valor (actiu, vlans, concessions)
 #   aplicar                                  vuelve a generar la configuración y reinicia el servidor
 
@@ -31,16 +33,7 @@ DHCP_HORES_DEFECTE=12
 ###  Cálculos de direcciones
 ######################################################################
 
-fnc_ip2n() {
-	local IFS=.
-	# shellcheck disable=SC2086
-	set -- $1
-	echo $((($1 << 24) + ($2 << 16) + ($3 << 8) + $4))
-}
-
-fnc_n2ip() {
-	echo "$((($1 >> 24) & 255)).$((($1 >> 16) & 255)).$((($1 >> 8) & 255)).$(($1 & 255))"
-}
+# fnc_ip2n y fnc_n2ip están en utils
 
 # Red de una dirección CIDR: escribe "red broadcast máscara prefijo" en números
 fnc_dhcp_xarxa() {
@@ -51,9 +44,9 @@ fnc_dhcp_xarxa() {
 	echo "$xarxa $((xarxa | (~mascara & 0xFFFFFFFF))) $mascara $prefix"
 }
 
-# Datos de una VLAN de la BD: "xarxa_cidr gateway_cidr" (vacío si no existe)
+# Datos de una interfaz de la BD: "xarxa_cidr gateway_cidr" (vacío si no existe)
 fnc_dhcp_vlan() {
-	sqlite3 "$DIR_BD/$BD" "SELECT lan.ip_xarxa, lan.ip_gateway FROM vlan JOIN lan ON vlan.lan_id = lan.id WHERE vlan.vid = $1;" | tr '|' ' '
+	sqlite3 "$DIR_BD/$BD" "SELECT ip_xarxa, ip_gateway FROM lan WHERE if_lan = '$1';" | tr '|' ' '
 }
 
 # Rango por defecto de una VLAN: .100 - .200 (o la mitad alta en redes pequeñas)
@@ -93,17 +86,17 @@ fnc_dhcp_valida_rang() {
 	return 0
 }
 
-# VLAN a la que pertenece una IP (vacío si ninguna)
+# Interfaz a cuya red pertenece una IP (vacío si ninguna)
 fnc_dhcp_vid_de_ip() {
-	local ip="$1" n vid xarxa_cidr gw xarxa broadcast resta
+	local ip="$1" n iface xarxa_cidr gw xarxa broadcast resta
 	n=$(fnc_ip2n "$ip")
-	while IFS='|' read -r vid xarxa_cidr gw; do
+	while IFS='|' read -r iface xarxa_cidr gw; do
 		read -r xarxa broadcast resta <<< "$(fnc_dhcp_xarxa "$xarxa_cidr")"
 		if [ "$n" -gt "$xarxa" ] && [ "$n" -lt "$broadcast" ]; then
-			echo "$vid"
+			echo "$iface"
 			return 0
 		fi
-	done < <(sqlite3 "$DIR_BD/$BD" "SELECT vlan.vid, lan.ip_xarxa, lan.ip_gateway FROM vlan JOIN lan ON vlan.lan_id = lan.id;")
+	done < <(sqlite3 "$DIR_BD/$BD" "SELECT if_lan, ip_xarxa, ip_gateway FROM lan;")
 	return 1
 }
 
@@ -133,37 +126,37 @@ fnc_dhcp_valida_dns() {
 ###  Configuración
 ######################################################################
 
-# vid|actiu|inici|fi|hores|dns de cada VLAN (valores por defecto si no se ha configurado)
+# iface|actiu|inici|fi|hores|dns de cada interfaz (valores por defecto si no se ha configurado)
 fnc_dhcp_mostrar() {
-	local vid xarxa_cidr gw actiu inici fi hores dns
-	while IFS='|' read -r vid xarxa_cidr gw actiu inici fi hores dns; do
-		[ -n "$vid" ] || continue
+	local iface xarxa_cidr gw actiu inici fi hores dns
+	while IFS='|' read -r iface xarxa_cidr gw actiu inici fi hores dns; do
+		[ -n "$iface" ] || continue
 		if [ -z "$inici" ]; then
 			read -r inici fi <<< "$(fnc_dhcp_rang_defecte "$xarxa_cidr" "$gw")"
 			actiu=0; hores=$DHCP_HORES_DEFECTE; dns=$DHCP_DNS_DEFECTE
 		fi
-		echo "$vid|$actiu|$inici|$fi|$hores|$dns"
+		echo "$iface|$actiu|$inici|$fi|$hores|$dns"
 	done < <(sqlite3 "$DIR_BD/$BD" "
-		SELECT vlan.vid, lan.ip_xarxa, lan.ip_gateway, dhcp.actiu, dhcp.inici, dhcp.fi, dhcp.hores, dhcp.dns
-		FROM vlan JOIN lan ON vlan.lan_id = lan.id LEFT JOIN dhcp ON dhcp.vid = vlan.vid
-		ORDER BY vlan.vid;")
+		SELECT lan.if_lan, lan.ip_xarxa, lan.ip_gateway, dhcp.actiu, dhcp.inici, dhcp.fi, dhcp.hores, dhcp.dns
+		FROM vlan JOIN lan ON vlan.lan_id = lan.id LEFT JOIN dhcp ON dhcp.iface = lan.if_lan
+		ORDER BY CAST(substr(vlan.bridge, 3) AS INTEGER), vlan.vid;")
 }
 
-# guardar <vid> <0|1> <inici> <fi> <hores> <dns>
+# guardar <iface|vid> <0|1> <inici> <fi> <hores> <dns>
 fnc_dhcp_guardar() {
-	local vid="$1" actiu="$2" inici="$3" fi="$4" hores="$5" dns="$6" dades xarxa_cidr gw
+	local iface actiu="$2" inici="$3" fi="$4" hores="$5" dns="$6" dades xarxa_cidr gw
 
 	if [ $# -lt 6 ]; then
-		echo "Error: argumentos: vid 0|1 inici fi hores dns"
+		echo "Error: argumentos: iface|vid 0|1 inici fi hores dns"
 		return 1
 	fi
-	if ! fnc_valida_vid "$vid"; then
-		echo "Error: VID no válido. Debe ser un número entre 1 y 4094"
+	if ! iface=$(fnc_iface_de_clau "$1"); then
+		echo "Error: VID no válido. Debe ser un número entre 1 y 4094 (o una interfaz como br1.10)"
 		return 1
 	fi
-	dades=$(fnc_dhcp_vlan "$vid")
+	dades=$(fnc_dhcp_vlan "$iface")
 	if [ -z "$dades" ]; then
-		echo "Error: la VLAN $vid no existe"
+		echo "Error: la VLAN $iface no existe"
 		return 1
 	fi
 	read -r xarxa_cidr gw <<< "$dades"
@@ -185,9 +178,9 @@ fnc_dhcp_guardar() {
 		return 1
 	fi
 
-	sqlite3 "$DIR_BD/$BD" "INSERT OR REPLACE INTO dhcp (vid, actiu, inici, fi, hores, dns)
-		VALUES ($vid, $actiu, '$inici', '$fi', $hores, '$dns');"
-	echo "OK DHCP VLAN $vid: $([ "$actiu" = 1 ] && echo "activado $inici - $fi" || echo desactivado)"
+	sqlite3 "$DIR_BD/$BD" "INSERT OR REPLACE INTO dhcp (iface, actiu, inici, fi, hores, dns)
+		VALUES ('$iface', $actiu, '$inici', '$fi', $hores, '$dns');"
+	echo "OK DHCP $iface: $([ "$actiu" = 1 ] && echo "activado $inici - $fi" || echo desactivado)"
 	fnc_dhcp_aplicar >/dev/null
 }
 
@@ -200,7 +193,7 @@ fnc_dhcp_reserves() {
 
 # reservar <mac> <ip> [nom]
 fnc_dhcp_reservar() {
-	local mac="${1,,}" ip="$2" nom="$3" vid dades xarxa_cidr gw n ocupada
+	local mac="${1,,}" ip="$2" nom="$3" iface xarxa_cidr gw ocupada
 
 	if [ $# -lt 2 ]; then
 		echo "Error: argumentos: mac ip [nom]"
@@ -218,14 +211,14 @@ fnc_dhcp_reservar() {
 		echo "Error: nombre no válido. Letras, cifras y guiones (máximo 63)"
 		return 1
 	fi
-	vid=$(fnc_dhcp_vid_de_ip "$ip")
-	if [ -z "$vid" ]; then
+	iface=$(fnc_dhcp_vid_de_ip "$ip")
+	if [ -z "$iface" ]; then
 		echo "Error: la IP $ip no pertenece a ninguna VLAN"
 		return 1
 	fi
-	read -r xarxa_cidr gw <<< "$(fnc_dhcp_vlan "$vid")"
+	read -r xarxa_cidr gw <<< "$(fnc_dhcp_vlan "$iface")"
 	if [ "$ip" = "${gw%/*}" ]; then
-		echo "Error: $ip es la puerta de enlace de la VLAN $vid"
+		echo "Error: $ip es la puerta de enlace de $iface"
 		return 1
 	fi
 	ocupada=$(sqlite3 "$DIR_BD/$BD" "SELECT mac FROM dhcp_reserva WHERE ip = '$ip' AND mac <> '$mac';")
@@ -234,7 +227,7 @@ fnc_dhcp_reservar() {
 		return 1
 	fi
 	sqlite3 "$DIR_BD/$BD" "INSERT OR REPLACE INTO dhcp_reserva (mac, ip, nom) VALUES ('$mac', '$ip', '$nom');"
-	echo "OK reserva: $mac → $ip (VLAN $vid)"
+	echo "OK reserva: $mac → $ip ($iface)"
 	fnc_dhcp_aplicar >/dev/null
 }
 
@@ -254,22 +247,22 @@ fnc_dhcp_alliberar() {
 	fnc_dhcp_aplicar >/dev/null
 }
 
-# Cuando una VLAN cambia de red: si el rango ya no cabe, se pone el de por defecto
+# Cuando una interfaz cambia de red: si el rango ya no cabe, se pone el de por defecto
 fnc_dhcp_revisa_vlan() {
-	local vid="$1" xarxa_cidr gw inici fi
-	read -r xarxa_cidr gw <<< "$(fnc_dhcp_vlan "$vid")"
+	local iface="$1" xarxa_cidr gw inici fi
+	read -r xarxa_cidr gw <<< "$(fnc_dhcp_vlan "$iface")"
 	[ -n "$xarxa_cidr" ] || return 0
-	read -r inici fi <<< "$(sqlite3 "$DIR_BD/$BD" "SELECT inici, fi FROM dhcp WHERE vid = $vid;" | tr '|' ' ')"
+	read -r inici fi <<< "$(sqlite3 "$DIR_BD/$BD" "SELECT inici, fi FROM dhcp WHERE iface = '$iface';" | tr '|' ' ')"
 	[ -n "$inici" ] || return 0
 	if ! fnc_dhcp_valida_rang "$xarxa_cidr" "$gw" "$inici" "$fi" >/dev/null; then
 		read -r inici fi <<< "$(fnc_dhcp_rang_defecte "$xarxa_cidr" "$gw")"
-		sqlite3 "$DIR_BD/$BD" "UPDATE dhcp SET inici = '$inici', fi = '$fi' WHERE vid = $vid;"
-		echo "Aviso: el rango DHCP de la VLAN $vid no cabía en la red nueva: ahora es $inici - $fi"
+		sqlite3 "$DIR_BD/$BD" "UPDATE dhcp SET inici = '$inici', fi = '$fi' WHERE iface = '$iface';"
+		echo "Aviso: el rango DHCP de $iface no cabía en la red nueva: ahora es $inici - $fi"
 	fi
 }
 
 fnc_dhcp_esborra_vlan() {
-	sqlite3 "$DIR_BD/$BD" "DELETE FROM dhcp WHERE vid = $1;"
+	sqlite3 "$DIR_BD/$BD" "DELETE FROM dhcp WHERE iface = '$1';"
 }
 
 ######################################################################
@@ -291,7 +284,7 @@ fnc_dhcp_aturar() {
 
 # Genera la configuración de dnsmasq y (re)arranca el servidor si hace falta
 fnc_dhcp_aplicar() {
-	local vid actiu inici fi hores dns xarxa_cidr gw xarxa broadcast mascara prefix
+	local iface actiu inici fi hores dns xarxa_cidr gw xarxa broadcast mascara prefix tag
 	local mac ip nom n=0 conf
 
 	# Sin LAN no hay interfaces donde servir
@@ -310,18 +303,19 @@ dhcp-authoritative
 dhcp-leasefile=$DHCP_LEASES
 log-facility=-
 "
-	while IFS='|' read -r vid actiu inici fi hores dns; do
+	while IFS='|' read -r iface actiu inici fi hores dns; do
 		[ "$actiu" = "1" ] || continue
-		# Solo VLANs con interfaz creada (una VLAN nueva se activa al reiniciar la LAN)
-		ip link show "br0.$vid" &>/dev/null || continue
-		read -r xarxa_cidr gw <<< "$(fnc_dhcp_vlan "$vid")"
+		# Solo interfaces creadas (una interfaz nueva se activa al reiniciar la LAN)
+		ip link show "$iface" &>/dev/null || continue
+		read -r xarxa_cidr gw <<< "$(fnc_dhcp_vlan "$iface")"
 		read -r xarxa broadcast mascara prefix <<< "$(fnc_dhcp_xarxa "$xarxa_cidr")"
+		tag="${iface//./_}"
 		conf+="
-# VLAN $vid ($xarxa_cidr)
-interface=br0.$vid
-dhcp-range=set:v$vid,$inici,$fi,$(fnc_n2ip "$mascara"),${hores}h
-dhcp-option=tag:v$vid,option:router,${gw%/*}
-dhcp-option=tag:v$vid,option:dns-server,$dns
+# $iface ($xarxa_cidr)
+interface=$iface
+dhcp-range=set:$tag,$inici,$fi,$(fnc_n2ip "$mascara"),${hores}h
+dhcp-option=tag:$tag,option:router,${gw%/*}
+dhcp-option=tag:$tag,option:dns-server,$dns
 "
 		n=$((n + 1))
 	done < <(fnc_dhcp_mostrar)
@@ -348,7 +342,7 @@ dhcp-option=tag:v$vid,option:dns-server,$dns
 		"$DHCP_DNSMASQ" --keep-in-foreground --conf-file="$DHCP_CONF"
 	sleep 0.5
 	if fnc_dhcp_actiu; then
-		echo "Servidor DHCP activo: $n VLAN(s)"
+		echo "Servidor DHCP activo: $n interfaz(es)"
 	else
 		echo "Error: el servidor DHCP no ha arrancado: $(journalctl -u "$DHCP_UNITAT" -n 3 -o cat --no-pager 2>/dev/null | tr '\n' ' ')"
 		return 1
@@ -359,7 +353,7 @@ dhcp-option=tag:v$vid,option:dns-server,$dns
 ###  Estado y concesiones
 ######################################################################
 
-# mac|ip|nom|caduca|vid|port de las concesiones vigentes
+# mac|ip|nom|caduca|iface|port de las concesiones vigentes
 fnc_dhcp_concessions() {
 	local ara caduca mac ip nom resta vid
 	local -A port=()

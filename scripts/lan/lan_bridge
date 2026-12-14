@@ -1,13 +1,35 @@
 #!/bin/bash
 
 ######################################################################
-###  Bridge br0: estado, puertos, interfaces de VLAN, tabla MAC y
-###  configuración (STP y tiempo de memoria de las MAC)
+###  Bridges de la LAN (br0, br1...): estado, puertos, interfaces de VLAN,
+###  tabla MAC y configuración (STP y tiempo de memoria de las MAC, comunes
+###  a todos los bridges)
 ######################################################################
 
 BRIDGE_NOM="br0"
 BRIDGE_CONF="$DIR_LAN/bridge.conf"
 BRIDGE_SYS="/sys/class/net/$BRIDGE_NOM"
+# Bridges creados por "lan iniciar" (para borrarlos todos al detener)
+BRIDGE_LLISTA="/run/jsbach/bridges"
+
+# Bridges que usa la configuración: br0 y los de las interfaces y los puertos
+fnc_bridge_noms_bd() {
+	{
+		echo br0
+		sqlite3 "$DIR_BD/$BD" "SELECT bridge FROM vlan; SELECT bridge FROM bridge_ports WHERE vlan_untag <> '0' OR vlans_tag <> '0';"
+	} | grep -E '^br[0-9]+$' | sort -u -V
+}
+
+# Bridges de JSBach que existen ahora
+fnc_bridge_actius() {
+	local br
+	{
+		cat "$BRIDGE_LLISTA" 2>/dev/null
+		fnc_bridge_noms_bd
+	} | grep -E '^br[0-9]+$' | sort -u -V | while read -r br; do
+		[ -d "/sys/class/net/$br/bridge" ] && echo "$br"
+	done
+}
 
 fnc_bridge_ageing_valid() {
 	[[ "$1" =~ ^[1-9][0-9]{0,6}$ ]] && [ "$1" -ge 10 ] && [ "$1" -le 1000000 ]
@@ -42,36 +64,40 @@ fnc_bridge_estat() {
 	else
 		echo "actiu|0"
 	fi
+	echo "bridges|$(fnc_bridge_actius | paste -sd, -)"
 	echo "stp_conf|$BRIDGE_STP"
 	echo "ageing_conf|$BRIDGE_AGEING"
 }
 
-# lan bridge ports: interfaz|estado de los puertos miembros del bridge
+# lan bridge ports: interfaz|estado de los puertos miembros de los bridges
 fnc_bridge_ports() {
-	local f estat
-	fnc_bridge_actiu || return 0
-	for f in "$BRIDGE_SYS"/brif/*; do
-		[ -e "$f" ] || continue
-		case "$(cat "$f/state")" in
-		0) estat="disabled" ;;
-		1) estat="listening" ;;
-		2) estat="learning" ;;
-		3) estat="forwarding" ;;
-		4) estat="blocking" ;;
-		*) estat="desconocido" ;;
-		esac
-		echo "${f##*/}|$estat"
+	local br f estat
+	for br in $(fnc_bridge_actius); do
+		for f in /sys/class/net/"$br"/brif/*; do
+			[ -e "$f" ] || continue
+			case "$(cat "$f/state")" in
+			0) estat="disabled" ;;
+			1) estat="listening" ;;
+			2) estat="learning" ;;
+			3) estat="forwarding" ;;
+			4) estat="blocking" ;;
+			*) estat="desconocido" ;;
+			esac
+			echo "${f##*/}|$estat"
+		done
 	done
 }
 
-# lan bridge interficies: interfaz|vid|dirección|estado de las subinterfaces br0.<vid>
+# lan bridge interficies: interfaz|vid|dirección|estado de las subinterfaces <bridge>.<vid>
 fnc_bridge_interficies() {
-	local f nom
-	for f in /sys/class/net/"$BRIDGE_NOM".*; do
-		[ -e "$f" ] || continue
-		nom=${f##*/}
-		[[ "${nom#"$BRIDGE_NOM".}" =~ ^[0-9]+$ ]] || continue
-		echo "$nom|${nom#"$BRIDGE_NOM".}|$(ip -4 -o addr show dev "$nom" | awk '{print $4}' | head -n 1)|$(cat "$f/operstate")"
+	local br f nom
+	for br in $(fnc_bridge_actius); do
+		for f in /sys/class/net/"$br".*; do
+			[ -e "$f" ] || continue
+			nom=${f##*/}
+			[[ "${nom#"$br".}" =~ ^[0-9]+$ ]] || continue
+			echo "$nom|${nom#"$br".}|$(ip -4 -o addr show dev "$nom" | awk '{print $4}' | head -n 1)|$(cat "$f/operstate")"
+		done
 	done
 }
 
@@ -84,11 +110,14 @@ fnc_bridge_fdb() {
 		[ -n "$mac" ] && ips[$mac]=$ip
 	done < <(ip -4 neigh show | awk '/lladdr/ {for (i=1;i<=NF;i++) if ($i=="lladdr") print $1, $(i+1)}')
 
-	bridge fdb show br "$BRIDGE_NOM" | grep -vwE 'permanent|self|static' | while read -r mac resta; do
-		port=$(awk '{for (i=1;i<NF;i++) if ($i=="dev") print $(i+1)}' <<< "$resta")
-		vlan=$(awk '{for (i=1;i<NF;i++) if ($i=="vlan") print $(i+1)}' <<< "$resta")
-		[ -n "$port" ] && [ "$port" != "$BRIDGE_NOM" ] || continue
-		echo "$mac|$port|${vlan:-0}|${ips[$mac]}"
+	local br
+	for br in $(fnc_bridge_actius); do
+		bridge fdb show br "$br" | grep -vwE 'permanent|self|static' | while read -r mac resta; do
+			port=$(awk '{for (i=1;i<NF;i++) if ($i=="dev") print $(i+1)}' <<< "$resta")
+			vlan=$(awk '{for (i=1;i<NF;i++) if ($i=="vlan") print $(i+1)}' <<< "$resta")
+			[ -n "$port" ] && [ "$port" != "$br" ] || continue
+			echo "$mac|$port|${vlan:-0}|${ips[$mac]}"
+		done
 	done
 }
 
@@ -105,7 +134,7 @@ fnc_bridge_configurar() {
 	fi
 
 	{
-		echo "# Configuración del bridge br0 (se guarda desde la web: LAN → Bridge)"
+		echo "# Configuración de los bridges de la LAN (se guarda desde la web: LAN → Bridge)"
 		echo "# BRIDGE_STP: 0 = Spanning Tree desactivado, 1 = activado"
 		echo "# BRIDGE_AGEING: segundos que el bridge recuerda la MAC de un equipo (10-1000000)"
 		echo "BRIDGE_STP=$stp"
@@ -114,19 +143,21 @@ fnc_bridge_configurar() {
 	echo "Configuración del bridge guardada"
 
 	if fnc_bridge_actiu; then
-		ip link set dev "$BRIDGE_NOM" type bridge stp_state "$stp" ageing_time $((ageing * 100))
-		# Sin STP el kernel deja los puertos en listening/learning hasta que
-		# vence el temporizador (~30 s): se pasan a forwarding enseguida
-		if [ "$stp" = "0" ]; then
-			local f
-			for f in "$BRIDGE_SYS"/brif/*; do
-				[ -e "$f" ] || continue
-				case "$(cat "$f/state")" in
-				1|2|4) bridge link set dev "${f##*/}" state 3 ;;
-				esac
-			done
-		fi
-		echo "Aplicada al bridge activo"
+		local br f
+		for br in $(fnc_bridge_actius); do
+			ip link set dev "$br" type bridge stp_state "$stp" ageing_time $((ageing * 100))
+			# Sin STP el kernel deja los puertos en listening/learning hasta que
+			# vence el temporizador (~30 s): se pasan a forwarding enseguida
+			if [ "$stp" = "0" ]; then
+				for f in /sys/class/net/"$br"/brif/*; do
+					[ -e "$f" ] || continue
+					case "$(cat "$f/state")" in
+					1|2|4) bridge link set dev "${f##*/}" state 3 ;;
+					esac
+				done
+			fi
+		done
+		echo "Aplicada a los bridges activos"
 	fi
 }
 
@@ -136,7 +167,10 @@ fnc_bridge_buidar() {
 		echo "Error: la LAN está detenida"
 		exit 1
 	fi
-	ip link set dev "$BRIDGE_NOM" type bridge fdb_flush
+	local br
+	for br in $(fnc_bridge_actius); do
+		ip link set dev "$br" type bridge fdb_flush
+	done
 	echo "Tabla MAC vaciada"
 }
 
