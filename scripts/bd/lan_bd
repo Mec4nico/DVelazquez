@@ -13,6 +13,27 @@
 ###  dhcp_reserva  IP fija por MAC
 ######################################################################
 
+# VLANs de fábrica (todas en br0, con DHCP): nombre|VID|red /24. El orden es
+# el del reparto de los puertos (config_fabrica): Admins siempre la primera.
+# Admins es la 10.0.1.x y Usuarios la 10.0.10.x; las demás, 10.0.2.x, 10.0.3.x...
+FABRICA_VLANS="Admins|1|10.0.1 Usuarios|10|10.0.10 SCADA|2|10.0.2 Camaras|3|10.0.3"
+# Los puertos que sobran (más puertos que VLANs) van a Usuarios
+FABRICA_VID_SOBRANTS=10
+
+# Base de datos nueva: las VLANs de fábrica con su red y su rango DHCP (.100-.200)
+fnc_lan_bd_fabrica() {
+	local v nom vid xarxa sql="BEGIN;"
+	for v in $FABRICA_VLANS; do
+		IFS='|' read -r nom vid xarxa <<< "$v"
+		sql+="
+		INSERT INTO lan (ip_xarxa, ip_gateway, if_lan) VALUES ('$xarxa.0/24', '$xarxa.1/24', 'br0.$vid');
+		INSERT INTO vlan (vid, nom, lan_id, bridge) SELECT $vid, '$nom', id, 'br0' FROM lan WHERE if_lan='br0.$vid';
+		INSERT INTO dhcp (iface, actiu, inici, fi) VALUES ('br0.$vid', 1, '$xarxa.100', '$xarxa.200');"
+	done
+	sqlite3 "$DIR_BD/$BD" "$sql
+	COMMIT;"
+}
+
 fnc_lan_inici_bd() {
 	#echo fnc_lan_inici_bd
 
@@ -60,30 +81,16 @@ fnc_lan_inici_bd() {
 		ip TEXT NOT NULL UNIQUE,
 		nom TEXT DEFAULT '');
 
-	BEGIN;
-		INSERT OR IGNORE INTO lan (ip_xarxa,ip_gateway,if_lan)
-		VALUES ('10.0.1.0/24','10.0.1.1/24','br0.1');
-
-		INSERT OR IGNORE INTO vlan (vid, nom,lan_id)
-		SELECT 1, 'Admin', id
-		FROM lan
-		WHERE if_lan='br0.1';
-
-		INSERT OR IGNORE INTO lan (ip_xarxa,ip_gateway,if_lan)
-		VALUES ('10.0.2.0/24','10.0.2.1/24','br0.2');
-
-		INSERT OR IGNORE INTO vlan (vid, nom,lan_id)
-		SELECT 2, 'DMZ', id
-		FROM lan
-		WHERE if_lan='br0.2';
-	COMMIT;
-
 	SELECT (SELECT COUNT(*) FROM pragma_table_info('vlan') WHERE name='bridge')
 		|| (SELECT COUNT(*) FROM pragma_table_info('bridge_ports') WHERE name='bridge')
 		|| (SELECT COUNT(*) FROM pragma_table_info('dhcp') WHERE name='iface');
 	")
 
 	[ "$esquema" = "111" ] || fnc_lan_migra_bd "$esquema"
+
+	# Solo en una base de datos nueva (sin ninguna VLAN): las de fábrica
+	[ "$(sqlite3 "$DIR_BD/$BD" "SELECT COUNT(*) FROM vlan;")" = 0 ] && fnc_lan_bd_fabrica
+	return 0
 }
 
 # Bases de datos de versiones anteriores (todo en br0): se añade el bridge

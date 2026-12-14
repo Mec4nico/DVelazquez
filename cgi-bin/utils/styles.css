@@ -542,6 +542,20 @@ html[data-tema="fosc"] .tema-nuvol { opacity: 0; }
 .fitxer-tftp form { display: inline; margin: 0; }
 .registre { max-height: 260px; overflow: auto; font-size: 12px; }
 
+/* Panel: diagnóstico */
+.diagnosi-ok { display: flex; align-items: center; gap: 10px; padding: 10px 14px; margin-bottom: 16px; border: 1px solid var(--ok-border);
+  border-radius: var(--radius); background: var(--ok-soft); color: var(--ok-text); font-size: 13px; }
+.diagnosi-ok .diag-ico { font-weight: 700; color: var(--ok); }
+.diagnosi-error { border-color: var(--danger-border); }
+.diagnosi-avis { border-color: var(--warn-border); }
+.diagnosi form { margin: 0; }
+.diag-llista { margin: 0; padding: 0; list-style: none; }
+.diag-llista li { padding: 8px 0; border-top: 1px solid var(--border-soft); font-size: 13px; line-height: 1.5; }
+.diag-llista li:first-child { border-top: 0; }
+.badge-err { color: var(--danger); background: var(--danger-soft); }
+.fabrica-pla { display: grid; gap: 6px; margin: 0 0 14px; padding: 0; list-style: none; }
+.fabrica-pla li { padding: 8px 12px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-2); font-size: 13px; }
+
 /* Firewall: reglas cargadas (nft list) */
 .regles-fw { max-height: 560px; overflow: auto; font-size: 12px; line-height: 1.5; tab-size: 4; }
 </style>

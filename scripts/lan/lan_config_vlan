@@ -108,7 +108,7 @@ fnc_lan_config_vlan_esborrar() {
 	vid="${iface#*.}"
 
 	if fnc_lan_iface_protegida "$iface"; then
-		echo "Error: $iface (Admin / DMZ) está protegida: no se puede borrar"
+		echo "Error: $iface (VLAN 1 / 2 de br0) está protegida: no se puede borrar"
 		exit 1
 	fi
 
@@ -218,7 +218,7 @@ fnc_lan_config_vlan_editar() {
 	fi
 	if [ "$antiga" != "$iface" ]; then
 		if fnc_lan_iface_protegida "$antiga"; then
-			echo "Error: $antiga (Admin / DMZ) está protegida: no puede cambiar de VLAN ni de bridge"
+			echo "Error: $antiga (VLAN 1 / 2 de br0) está protegida: no puede cambiar de VLAN ni de bridge"
 			exit 1
 		fi
 		if fnc_lan_iface_existeix "$iface"; then

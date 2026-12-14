@@ -19,7 +19,7 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
 		ERROR="Petición rechazada: origen no válido."
 	elif [ "$(fnc_web_camp accio)" = "esborrar" ]; then
 		if [ "$iface" = "br0.1" ] || [ "$iface" = "br0.2" ]; then
-			ERROR="Las VLANs 1 (Admin) y 2 (DMZ) de br0 están protegidas."
+			ERROR="Las VLANs 1 y 2 de br0 están protegidas (sin ellas no se podría administrar el router)."
 		else
 			resposta=$(fnc_dvelazquez lan configurar vlan esborrar "$iface")
 			if grep -qi "error" <<< "$resposta"; then

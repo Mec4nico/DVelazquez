@@ -627,24 +627,45 @@ cp -a "$CONFIG_GUARDADA" "$COPIA_CONFIG/proves"
 rm -rf "$CONFIG_GUARDADA"
 comprova "sin configuración guardada: guardada|0" grep -qx 'guardada|0' <<< "$(cli config estat)"
 comprova "panel: avisa de que no hay nada guardado" grep -q "No hay ninguna configuración guardada" <<< "$(web main/estat.cgi)"
+# Direcciones de los PCs del laboratorio: el DHCP de fábrica las cambia y
+# después se dejan como estaban para las pruebas siguientes
+declare -A PC_IPS PC_GW
+for n in pc1 pc2 pc3 pc4 pc5; do
+	PC_IPS[$n]=$(pc $n ip -4 -o addr show dev eth0 | awk '{print $4}')
+	PC_GW[$n]=$(pc $n ip -4 route show default | awk '{print $3; exit}')
+done
+restaura_pcs() {
+	local n a
+	for n in pc1 pc2 pc3 pc4 pc5; do
+		pc $n ip -4 addr flush dev eth0
+		for a in ${PC_IPS[$n]}; do pc $n ip addr add "$a" dev eth0; done
+		[ -n "${PC_GW[$n]}" ] && pc $n ip route replace default via "${PC_GW[$n]}" 2>/dev/null
+	done
+}
+xarxa_pc() { dhcp_pc "$1" eth0 | cut -d. -f1-3; }
+
 r=$(cli config arrencar)
-comprova "arranque sin guardar: configuración por defecto" grep -q "configuración por defecto" <<< "$r"
-comprova "por defecto: solo las VLANs Admin (1) y DMZ (2)" test "$(vlans)" = "1 2 "
-comprova "por defecto: wan.conf de fábrica" cmp -s /usr/local/DVelazquez/scripts/config/fabrica/wan.conf /usr/local/DVelazquez/scripts/wan/wan.conf
-comprova "por defecto: LAN parada" test "$(cli lan estat | head -1)" = DESACTIVAT
-comprova "por defecto: ENRUTAR parado" test "$(cli enrutar estat | head -1)" = DESACTIVAT
-comprova "por defecto: WAN parada (IPv6 activo)" test "$(cat /proc/sys/net/ipv6/conf/all/disable_ipv6)" = 0
-# Por defecto la WAN (enp3s0) no existe en el laboratorio: no se mete ningún puerto
-r=$(cli lan iniciar)
-comprova "por defecto, WAN desconocida: aviso y ningún puerto en el bridge" bash -c "grep -q 'Configura la WAN primero' <<< \"\$1\" && ! ip link show wan0 | grep -q 'master br0' && ! ip link show port1 | grep -q 'master br0'" _ "$r"
-cli lan aturar >/dev/null 2>&1
-# Con la WAN configurada: todos los demás puertos al bridge en la VLAN 1
-cli wan configurar guardar dhcp wan0 >/dev/null
-cli lan iniciar >/dev/null 2>&1
-comprova "por defecto: los 5 puertos LAN en br0, VLAN 1 untagged" test "$(for p in port1 port2 port3 port4 port5; do bridge vlan show dev $p | grep -qE '\s1 PVID Egress Untagged' && ip link show $p | grep -q 'master br0' && echo $p; done | wc -l)" = 5
-comprova "por defecto: la WAN no entra en el bridge" bash -c "! ip link show wan0 | grep -q 'master br0'"
-comprova "por defecto: br0.1 (10.0.1.1/24) y br0.2 (10.0.2.1/24)" bash -c "ip -4 addr show dev br0.1 | grep -q 10.0.1.1/24 && ip -4 addr show dev br0.2 | grep -q 10.0.2.1/24"
-comprova "por defecto: pc1 (port1) llega a la puerta de enlace 10.0.1.1" ping_pc pc1 10.0.1.1
+comprova "arranque sin guardar: configuración de fábrica" grep -q "configuración de fábrica" <<< "$r"
+comprova "fábrica: VLANs Admins (1), SCADA (2), Camaras (3) y Usuarios (10)" test "$(vlans)" = "1 2 3 10 "
+comprova "fábrica: nombres y redes (Admins 10.0.1.x, Usuarios 10.0.10.x, SCADA 10.0.2.x, Camaras 10.0.3.x)" test "$(cli lan configurar vlan mostrar | cut -d'|' -f1-4 | sort | tr '\n' ' ')" = "Admins|1|10.0.1.0/24|10.0.1.1/24 Camaras|3|10.0.3.0/24|10.0.3.1/24 SCADA|2|10.0.2.0/24|10.0.2.1/24 Usuarios|10|10.0.10.0/24|10.0.10.1/24 "
+comprova "fábrica: todo en el bridge br0" test "$(cli lan configurar vlan mostrar | cut -d'|' -f5 | sort -u)" = br0
+comprova "fábrica: el primer puerto (wan0) es la WAN, por DHCP" bash -c "grep -qx 'WAN_INT=wan0' $DVELAZQUEZ/scripts/wan/wan.conf && grep -qx 'WAN_MODE=dhcp' $DVELAZQUEZ/scripts/wan/wan.conf"
+comprova "fábrica: un puerto por VLAN (port1 Admins, port2 Usuarios, port3 SCADA, port4 Camaras) y el que sobra (port5) a Usuarios" test "$(cli lan configurar bridge mostrar ports | awk -F'|' '$2 == "lan" {printf "%s=%s/%s/%s ", $1, $5, $6, $7}')" = "port1=1/0/br0 port2=10/0/br0 port3=2/0/br0 port4=3/0/br0 port5=10/0/br0 "
+comprova "fábrica: arranca la LAN" test "$(cli lan estat | head -1)" = ACTIVAT
+comprova "fábrica: arranca ENRUTAR" test "$(cli enrutar estat | head -1)" = ACTIVAT
+comprova "fábrica: arranca la WAN" espera_wan
+comprova "fábrica: la WAN no entra en el bridge" bash -c "! ip link show wan0 | grep -q 'master br0'"
+comprova "fábrica: port1 sin etiquetar en la VLAN 1 del bridge" bash -c "bridge vlan show dev port1 | grep -qE '\s1 PVID Egress Untagged'"
+comprova "fábrica: DHCP activo en las 4 VLANs" bash -c "systemctl is-active --quiet dvelazquez-dhcp && test \"\$(echo 'lan dhcp mostrar' | nc 127.0.0.1 1234 | awk -F'|' '\$2 == 1' | wc -l)\" = 4"
+comprova "fábrica: pc1 (port1) recibe IP de Admins (10.0.1.x)" test "$(xarxa_pc pc1)" = 10.0.1
+comprova "fábrica: pc2 (port2) recibe IP de Usuarios (10.0.10.x)" test "$(xarxa_pc pc2)" = 10.0.10
+comprova "fábrica: pc3 (port3) recibe IP de SCADA (10.0.2.x)" test "$(xarxa_pc pc3)" = 10.0.2
+comprova "fábrica: pc4 (port4) recibe IP de Camaras (10.0.3.x)" test "$(xarxa_pc pc4)" = 10.0.3
+comprova "fábrica: pc5 (port5, el que sobra) recibe IP de Usuarios (10.0.10.x)" test "$(xarxa_pc pc5)" = 10.0.10
+pc pc2 ip route replace default via 10.0.10.1
+comprova "fábrica: pc2 (Usuarios) llega a Internet" ping_pc pc2 203.0.113.1
+comprova "fábrica: el diagnóstico no encuentra nada" grep -qx 'ok|tot|0|Todo correcto' <<< "$(cli config diagnosi)"
+restaura_pcs
 
 # Se vuelve a la configuración de las pruebas y después a la del router
 cp -a "$COPIA_CONFIG/proves" "$CONFIG_GUARDADA"
@@ -833,6 +854,66 @@ comprova "página Firewall: la WAN sigue igual tras la URL maliciosa" test "$(cl
 comprova "Firewall: consultar no cambia ninguna regla" test "$abans" = "$(nft -s list ruleset 2>/dev/null | sha256sum)"
 comprova "DEBUG-LOG: firewall estat / taules / regles son consultas (C)" bash -c "tail -n 400 /var/log/dvelazquez/debug.log | grep -E '\|REQ\|[0-9]+\|A\|\|firewall' | grep -q . && exit 1 || tail -n 400 /var/log/dvelazquez/debug.log | grep -qE '\|REQ\|[0-9]+\|C\|\|firewall estat'"
 comprova "instalador: nftables en la lista de paquetes" grep -q "nftables" "$DVELAZQUEZ/install/install_variables.conf"
+
+######################################################################
+seccio "8f. Configuración de fábrica (plan) y diagnóstico"
+######################################################################
+pla_ports() { bash -c 'source '"$DVELAZQUEZ"'/scripts/utils/variables.conf; source $DIR_SCRIPTS/utils/utils; INTERFICIES_FISIQUES="$1"; DIR_CONFIG=$DIR_SCRIPTS/config; source $DIR_SCRIPTS/config/config_fabrica; fnc_fabrica_pla | tr "\n" " "' _ "$1"; }
+comprova "plan con 1 puerto: solo WAN" test "$(pla_ports 'e1')" = "wan|e1 "
+comprova "plan con 2 puertos: WAN y Admins (Admins siempre tiene puerto)" test "$(pla_ports 'e1 e2')" = "wan|e1 port|e2|1|Admins "
+comprova "plan con 3 puertos: WAN, Admins y Usuarios" test "$(pla_ports 'e1 e2 e3')" = "wan|e1 port|e2|1|Admins port|e3|10|Usuarios "
+comprova "plan con 7 puertos: los que sobran a Usuarios" test "$(pla_ports 'e1 e2 e3 e4 e5 e6 e7')" = "wan|e1 port|e2|1|Admins port|e3|10|Usuarios port|e4|2|SCADA port|e5|3|Camaras port|e6|10|Usuarios port|e7|10|Usuarios "
+comprova "plan sin puertos: nada" test -z "$(SYS_NET=/nonexistent pla_ports '')"
+comprova "CLI config fabrica pla (laboratorio): wan0 WAN, port1 Admins ... port5 Usuarios" bash -c "grep -q '^WAN: wan0' <<< \"\$1\" && grep -q '^port1: VLAN Admins (1)' <<< \"\$1\" && grep -q '^port5: VLAN Usuarios (10)' <<< \"\$1\"" _ "$(cli config fabrica pla)"
+T=$(mktemp -d)
+bash -c 'source '"$DVELAZQUEZ"'/scripts/utils/variables.conf; DIR_BD=$1; source $DIR_SCRIPTS/bd/lan_bd; fnc_lan_inici_bd; fnc_lan_inici_bd' _ "$T"
+comprova "base de datos nueva: las 4 VLANs de fábrica, sin duplicarse" test "$(sqlite3 $T/dvelazquez.db 'SELECT COUNT(*) FROM vlan; SELECT COUNT(*) FROM dhcp WHERE actiu=1;' | tr '\n' ' ')" = "4 4 "
+rm -rf "$T"
+comprova "base de datos existente: no se añaden VLANs de fábrica" bash -c "! echo 'lan configurar vlan mostrar' | nc 127.0.0.1 1234 | grep -q '^Camaras|'"
+
+# Diagnóstico sobre la configuración de las pruebas
+BD_PROVES="$DVELAZQUEZ/scripts/bd/dvelazquez.db"
+comprova "diagnóstico: configuración de las pruebas sin errores" bash -c "! grep -q '^error|' <<< \"\$1\"" _ "$(cli config diagnosi)"
+fila4=$(sqlite3 "$BD_PROVES" "SELECT vlan_untag || '|' || vlans_tag || '|' || bridge FROM bridge_ports WHERE interface='port4';")
+dhcp2=$(sqlite3 "$BD_PROVES" "SELECT inici || '|' || fi FROM dhcp WHERE iface='br0.2';")
+sqlite3 "$BD_PROVES" "INSERT INTO bridge_ports (interface, vlan_untag, vlans_tag, bridge) VALUES ('fantasma0', 1, '0', 'br0');"
+sqlite3 "$BD_PROVES" "UPDATE bridge_ports SET vlan_untag=77 WHERE interface='port4';"
+if [ -n "$dhcp2" ]; then
+	sqlite3 "$BD_PROVES" "UPDATE dhcp SET inici='192.168.9.100', fi='192.168.9.200' WHERE iface='br0.2';"
+else
+	sqlite3 "$BD_PROVES" "INSERT INTO dhcp (iface, actiu, inici, fi) VALUES ('br0.2', 0, '192.168.9.100', '192.168.9.200');"
+fi
+d=$(cli config diagnosi)
+comprova "diagnóstico: puerto que no existe (reparable)" grep -q '^avis|port_inexistent|1|fantasma0' <<< "$d"
+comprova "diagnóstico: VLAN que no existe en un puerto (reparable)" grep -q '^avis|vlan_inexistent|1|port4 usa la VLAN 77' <<< "$d"
+comprova "diagnóstico: rango DHCP fuera de su red (reparable)" grep -q '^avis|dhcp_fora|1|' <<< "$d"
+comprova "panel: tarjeta de diagnóstico con el botón Reparar" bash -c "grep -q 'Diagnóstico: 0 error(es), 3 aviso(s)' <<< \"\$1\" && grep -q 'value=\"reparar\"' <<< \"\$1\"" _ "$(web main/estat.cgi)"
+r=$(curl -s -b "$(sessio "$AUTH")" --data accio=reparar "$WEB/main/estat.cgi")
+comprova "panel: Reparar sin origen rechazado (CSRF)" bash -c "grep -q 'origen no válido' <<< \"\$1\" && sqlite3 '$BD_PROVES' \"SELECT COUNT(*) FROM bridge_ports WHERE interface='fantasma0';\" | grep -qx 1" _ "$r"
+r=$(cli config diagnosi auto)
+comprova "reparación automática (arranque): no borra puertos que no aparecen" bash -c "grep -q '^avis|port_inexistent' <<< \"\$1\" && sqlite3 '$BD_PROVES' \"SELECT COUNT(*) FROM bridge_ports WHERE interface='fantasma0';\" | grep -qx 1" _ "$r"
+comprova "reparación automática: sí arregla la VLAN que no existe y el rango DHCP" bash -c "! grep -qE '^avis\|(vlan_inexistent|dhcp_fora)' <<< \"\$1\" && sqlite3 '$BD_PROVES' \"SELECT vlan_untag FROM bridge_ports WHERE interface='port4';\" | grep -qx 0 && sqlite3 '$BD_PROVES' \"SELECT inici FROM dhcp WHERE iface='br0.2';\" | grep -qx 10.0.2.100" _ "$r"
+r=$(web_post_html main/estat.cgi "accio=reparar")
+comprova "panel: Reparar borra el puerto que no existe y lo dice" bash -c "grep -q 'Reparado:' <<< \"\$1\" && grep -q 'fantasma0' <<< \"\$1\" && sqlite3 '$BD_PROVES' \"SELECT COUNT(*) FROM bridge_ports WHERE interface='fantasma0';\" | grep -qx 0" _ "$r"
+comprova "panel: después de reparar, todo correcto" grep -q "Diagnóstico:</b> todo correcto" <<< "$(web main/estat.cgi)"
+comprova "DEBUG-LOG: reparar es una acción (A)" grep -qE '\|REQ\|[0-9]+\|A\|\|config diagnosi reparar' /var/log/dvelazquez/debug.log
+IFS='|' read -r u t b <<< "$fila4"; sqlite3 "$BD_PROVES" "UPDATE bridge_ports SET vlan_untag=$u, vlans_tag='$t', bridge='$b' WHERE interface='port4';"
+if [ -n "$dhcp2" ]; then sqlite3 "$BD_PROVES" "UPDATE dhcp SET inici='${dhcp2%|*}', fi='${dhcp2#*|}' WHERE iface='br0.2';"; else sqlite3 "$BD_PROVES" "DELETE FROM dhcp WHERE iface='br0.2';"; fi
+# Redes que se solapan: se avisa (no se puede arreglar solo)
+sqlite3 "$BD_PROVES" "INSERT INTO lan (ip_xarxa, ip_gateway, if_lan) VALUES ('10.0.0.0/16', '10.0.0.1/16', 'br0.99'); INSERT INTO vlan (vid, nom, lan_id, bridge) SELECT 99, 'Solapada', id, 'br0' FROM lan WHERE if_lan='br0.99';"
+comprova "diagnóstico: redes que se solapan (error, no reparable)" grep -q '^error|xarxes_solapades|0|' <<< "$(cli config diagnosi)"
+sqlite3 "$BD_PROVES" "DELETE FROM vlan WHERE vid=99; DELETE FROM lan WHERE if_lan='br0.99';"
+
+# Página de configuración de fábrica (menú de la cuenta, solo admin)
+fb=$(web usuaris/usuaris-fabrica.cgi)
+comprova "web fábrica: muestra el plan de este PC" bash -c "grep -q 'WAN: wan0' <<< \"\$1\" && grep -q 'port1: VLAN Admins (1)' <<< \"\$1\" && grep -q '10.0.10.0/24' <<< \"\$1\"" _ "$fb"
+comprova "menú de la cuenta: Configuración de fábrica" grep -q "usuaris-fabrica.cgi" <<< "$(web main/main.cgi)"
+abans_fb=$(cli lan configurar vlan mostrar)
+r=$(web_post_html usuaris/usuaris-fabrica.cgi "accio=aplicar")
+comprova "web fábrica: sin confirmar no cambia nada" bash -c "grep -q 'Marca la casilla' <<< \"\$1\" && test \"\$(echo 'lan configurar vlan mostrar' | nc 127.0.0.1 1234)\" = \"\$2\"" _ "$r" "$abans_fb"
+r=$(curl -s -b "$(sessio "$AUTH")" --data "accio=aplicar&confirmacio=1" "$WEB/usuaris/usuaris-fabrica.cgi")
+comprova "web fábrica: sin origen rechazado (CSRF)" bash -c "grep -q 'origen no válido' <<< \"\$1\" && test \"\$(echo 'lan configurar vlan mostrar' | nc 127.0.0.1 1234)\" = \"\$2\"" _ "$r" "$abans_fb"
+comprova "Apache: la página de fábrica solo para admin" grep -q 'usuaris-(gestio|desinstalar|fabrica)' "$DVELAZQUEZ/install/dvelazquez_cgi_bin_site.conf"
 
 ######################################################################
 seccio "9. Reiniciar y detener"

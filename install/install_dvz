@@ -31,7 +31,7 @@ fnc_copia_fitxers() {
 		done
 
 		# Se copia todo menos el .git y la base de datos del repositorio: una
-		# instalación nueva empieza limpia (VLANs Admin y DMZ por defecto)
+		# instalación nueva empieza limpia (configuración de fábrica)
 		mkdir -p "$DESTI_FINAL"
 		tar -C "$origen_abs" --exclude=./.git --exclude=./scripts/bd/dvelazquez.db -cf - . | tar -C "$DESTI_FINAL" -xf -
 
@@ -64,15 +64,17 @@ fnc_copia_fitxers() {
 	# La base de datos solo la toca dvelazquez_srv (root)
 	[ -f "$DESTI_FINAL/scripts/bd/dvelazquez.db" ] && chmod 600 "$DESTI_FINAL/scripts/bd/dvelazquez.db"
 
-	# Base de datos nueva si no había ninguna (tablas + VLANs Admin y DMZ)
+	# Base de datos nueva si no había ninguna (tablas + VLANs de fábrica). Los
+	# puertos y la WAN se reparten al final (config fabrica preparar)
 	if [ ! -f "$DESTI_FINAL/scripts/bd/dvelazquez.db" ] && command -v sqlite3 >/dev/null; then
+		BD_NOVA=1
 		(
 			source "$DESTI_FINAL/scripts/utils/variables.conf"
 			source "$DESTI_FINAL/scripts/bd/lan_bd"
 			fnc_lan_inici_bd
 		)
 		chmod 600 "$DESTI_FINAL/scripts/bd/dvelazquez.db"
-		echo "   base de datos nueva: VLANs Admin (1) y DMZ (2)"
+		echo "   base de datos nueva: VLANs Admins (1), Usuarios (10), SCADA (2) y Camaras (3)"
 	fi
 
 	echo "✅ Ficheros copiados"
@@ -465,6 +467,20 @@ fnc_configura_auth() {
 	fnc_activa_moduls auth_form authn_file authz_user session session_cookie session_crypto request
 }
 
+# Diagnóstico al acabar: avisa de lo que no está bien (y repara lo que puede)
+fnc_diagnosi_final() {
+	local d
+	d=$(echo "config diagnosi auto" | nc 127.0.0.1 1234 2>/dev/null)
+	if grep -q '^ok|' <<< "$d"; then
+		echo "🩺 Diagnóstico: todo correcto"
+		return 0
+	fi
+	echo "🩺 Diagnóstico:"
+	awk -F'|' '$1 == "reparat" { print "   ✅ Reparado: " $3 }
+		$1 == "error" { print "   ❌ " $4 }
+		$1 == "avis" { print "   ⚠️ " $4 }' <<< "$d"
+}
+
 fnc_instala_servei() {
 	### activar DVelázquez
 	echo "✅ Activando DVelázquez..."
@@ -495,9 +511,15 @@ fnc_instala_servei() {
 		exit 1
 	fi
 
+	# Instalación nueva: configuración de fábrica según los puertos del PC
+	# (primer puerto = WAN, un puerto por VLAN) y guardada para que el router
+	# arranque solo al encender el PC
+	if [ "$BD_NOVA" = 1 ]; then
+		echo "🏭 Configuración de fábrica para los puertos de este PC:"
+		echo "config fabrica preparar" | nc 127.0.0.1 1234 | sed 's/^/   /'
 	# Primera instalación de esta versión: la configuración actual pasa a ser
 	# la guardada, para que una actualización no pierda nada al reiniciar
-	if [ ! -f "$CONFIG_GUARDADA/empremta" ]; then
+	elif [ ! -f "$CONFIG_GUARDADA/empremta" ]; then
 		echo "config guardar" | nc 127.0.0.1 1234 >/dev/null
 		echo "💾 Configuración actual guardada: se cargará al encender el PC (botón \"Guardar Config\" de la web)"
 	fi
@@ -541,6 +563,7 @@ if [ $# -lt 1 ]; then
 	fnc_configura_apache
 	fnc_instala_servei
 	fnc_migra_arrenca
+	fnc_diagnosi_final
 	echo ""
 	echo "🎨 DVelázquez instalado: https://localhost  (usuario admin / admin)"
 	echo "   El certificado es autofirmado: el navegador avisará la primera vez."

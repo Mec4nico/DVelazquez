@@ -65,13 +65,54 @@ sudo bash install/install_dvz
 
 El instalador, en este orden:
 
-1. Instala los paquetes: `socat sqlite3 apache2 apache2-utils netcat-openbsd iproute2 iptables dhcpcd-base openssl dnsmasq-base tftpd-hpa` (el servicio `tftpd-hpa` del sistema se desactiva: DVelázquez arranca el suyo, solo en la VLAN Admin).
+1. Instala los paquetes: `socat sqlite3 apache2 apache2-utils netcat-openbsd iproute2 iptables dhcpcd-base openssl dnsmasq-base tftpd-hpa nftables` (el servicio `tftpd-hpa` del sistema se desactiva: DVelázquez arranca el suyo, solo en la VLAN Admin).
 2. Copia el proyecto a `/usr/local/DVelazquez` (sin `.git`) y pone permisos.
-3. Crea una base de datos nueva con las VLANs por defecto **Admin (1)** `10.0.1.0/24` y **DMZ (2)** `10.0.2.0/24`.
+3. Crea una base de datos nueva con las VLANs de fábrica (ver [Configuración de fábrica](#configuración-de-fábrica)).
 4. Crea el usuario web `admin` / `admin`.
 5. Genera el certificado HTTPS autofirmado (`/etc/dvelazquez/tls/`).
 6. Configura Apache (`/etc/apache2/sites-available/dvelazquez.conf`): HTTPS en el 443, el 80 redirigiendo a HTTPS, la página de login y desactiva la página por defecto de Apache.
 7. Instala y arranca el servicio `dvelazquez_srv`.
+8. En una instalación nueva, prepara la **configuración de fábrica** para los puertos de este PC y la deja guardada: al encender el PC el router arranca solo.
+9. Pasa el **diagnóstico** (🩺): dice lo que no está bien y arregla lo que se puede.
+
+#### Configuración de fábrica
+
+Pensada para que el router funcione nada más instalarlo:
+
+| VLAN | VID | Red | Router | DHCP |
+|---|---|---|---|---|
+| **Admins** | 1 | `10.0.1.0/24` | `10.0.1.1` | `.100` – `.200` |
+| **Usuarios** | 10 | `10.0.10.0/24` | `10.0.10.1` | `.100` – `.200` |
+| **SCADA** | 2 | `10.0.2.0/24` | `10.0.2.1` | `.100` – `.200` |
+| **Camaras** | 3 | `10.0.3.0/24` | `10.0.3.1` | `.100` – `.200` |
+
+- Todas en el bridge `br0`, con la memoria de MACs y el STP por defecto.
+- El **primer puerto** (por orden de nombre: `enp1s0`, `enp2s0`...) es la **WAN**, por DHCP.
+- Los demás, **uno por VLAN y sin etiquetar**, en el orden de la tabla: el segundo puerto es Admins (siempre tiene puerto), el tercero Usuarios, el cuarto SCADA y el quinto Camaras. Si hay más puertos, los que sobran van a Usuarios. Con el PC de 6 tarjetas: WAN + Admins + Usuarios + SCADA + Camaras + Usuarios.
+- Arrancan WAN, LAN y Enrutar.
+
+Para volver a ella: **☰ → Configuración de fábrica** (solo `admin`, enseña antes qué hará en este PC) o `config fabrica aplicar` en el CLI (`config fabrica pla` solo enseña el plan).
+
+#### Diagnóstico
+
+El **Panel** (INICIO) muestra el diagnóstico arriba del todo: **todo correcto** o una lista de errores y avisos, con el botón **Reparar automáticamente** si alguno se puede arreglar solo. Lo que comprueba:
+
+| Problema | ¿Se repara solo? |
+|---|---|
+| Ningún puerto, o uno solo (no queda ninguno para la LAN) | No: hace falta otra tarjeta |
+| La WAN sin puerto | Sí: pasa a ser el primer puerto |
+| El puerto de la WAN no existe en el PC | Con el botón Reparar (al arrancar no: la tarjeta puede tardar en aparecer) |
+| La WAN no es un puerto físico, o no tiene cable | No (aviso) |
+| La WAN también tiene VLANs de la LAN guardadas | Sí |
+| Un puerto guardado que ya no existe (tarjeta quitada) | Con el botón Reparar |
+| Un puerto con una VLAN que no existe en su bridge | Sí: se le quita esa VLAN |
+| Ningún puerto en la VLAN 1 (Admins): no se podría entrar a la web | Sí, si hay un puerto sin VLANs; si no, dice cómo |
+| Redes de VLANs que se solapan, o una VLAN en la misma red que la WAN | No: hay que cambiar la red |
+| Rango DHCP fuera de su red, o de una VLAN que ya no existe | Sí: rango por defecto / se borra |
+| Falta algún programa (dnsmasq, nft, socat...) | No: vuelve a ejecutar el instalador |
+| La LAN en marcha a medias (falta una interfaz bridge) | Con el botón Reparar (reinicia la LAN) |
+
+El diagnóstico también se pasa (y se repara lo seguro) **al encender el PC**, antes de arrancar el router, y al final del instalador. CLI: `config diagnosi` (solo mirar), `config diagnosi reparar`.
 
 Al final debe salir:
 
@@ -115,7 +156,7 @@ Los números de puerto (1, 2, 3…) siguen el orden de las tarjetas (`enp1s0`, `
 
 ### Paso 6 — VLANs
 
-Pestaña **LAN → VLANs**. Ya existen **Admin (1)** y **DMZ (2)** (están protegidas: no se pueden borrar).
+Pestaña **LAN → VLANs**. Ya existen las de fábrica: **Admins (1)**, **Usuarios (10)**, **SCADA (2)** y **Camaras (3)**. Las VLANs 1 y 2 de `br0` están protegidas: no se pueden borrar.
 
 - **+ Crear VLAN**: nombre (sin espacios), VLAN ID (1–4094), red en CIDR (`10.0.10.0/24`) y puerta de enlace (`10.0.10.1/24`).
 - En la misma pantalla, **haz clic en cada puerto** para elegir su estado en esa VLAN:
@@ -168,7 +209,7 @@ Pestaña **LAN → Bridge**: un esquema por bridge (`br0`, `br1`...) con las tre
 - **Nombre**, **bridge** (o **Nuevo bridge…** para crear `br1`, `br2`...), **VLAN ID**, **IP del router** y **CIDR** (la red se calcula sola).
 - Los **puertos físicos** que la llevan: clic → Untagged → Tagged. Si marcas un puerto de otro bridge, se mueve a este.
 - **+ Añadir interfaz bridge** crea una nueva; **Borrar** la quita de sus puertos y borra su DHCP.
-- Admin (`br0.1`) y DMZ (`br0.2`) están protegidas: se pueden cambiar el nombre, la IP y los puertos, pero no la VLAN ni el bridge.
+- `br0.1` (Admins) y `br0.2` (SCADA; DMZ en instalaciones anteriores a la 0.14.0) están protegidas: se pueden cambiar el nombre, la IP y los puertos, pero no la VLAN ni el bridge.
 
 Ejemplo: la VLAN 10 en `br0` (`10.0.10.1/24`, puertos 2-3) y otra VLAN 10 en `br1` (`10.0.110.1/24`, puerto 5): son dos redes separadas aunque compartan el número de VLAN.
 
@@ -251,7 +292,8 @@ Cuando el router funcione como quieres, pulsa **Guardar Config** (arriba a la de
 Al encender el PC, el servicio `dvelazquez-arranque` hace esto:
 
 - **Si se ha guardado**: carga la configuración guardada y arranca WAN, LAN y Enrutar tal como estaban al guardar. Los cambios hechos después de guardar se pierden.
-- **Si no se ha guardado nunca**: carga la **configuración por defecto**, que tiene solo las VLANs Admin (1) y DMZ (2), la WAN en DHCP y el router parado.
+- **Si no se ha guardado nunca**: carga la **configuración de fábrica** (VLANs Admins, Usuarios, SCADA y Camaras, primer puerto como WAN, un puerto por VLAN) y arranca WAN, LAN y Enrutar.
+- En los dos casos, antes de arrancar pasa el **diagnóstico** y repara lo que es seguro reparar solo.
 
 Los usuarios de la web, el certificado HTTPS y el DEBUG-LOG no forman parte de la configuración: no cambian al reiniciar.
 
@@ -324,7 +366,7 @@ Comprueba con `ping 10.0.1.1` (router) y `ping 8.8.8.8` (Internet).
 
 | Qué | Cómo |
 |---|---|
-| Tras reiniciar el PC | Todo arranca solo con la configuración guardada (**Guardar Config**, paso 8b). Lo que no se guardó se pierde; si no se guardó nunca, arranca con la configuración por defecto. |
+| Tras reiniciar el PC | Todo arranca solo con la configuración guardada (**Guardar Config**, paso 8b). Lo que no se guardó se pierde; si no se guardó nunca, arranca con la configuración de fábrica. |
 | Parar el router | ENRUTAR → Detener, LAN → Detener, WAN → Detener (vuelve NetworkManager). |
 | Línea de comandos | `bash /usr/local/DVelazquez/system/client_dvelazquez` → `wan estat`, `lan estat`, `help`… |
 | Ver el log desde la consola | `sudo tail -f /var/log/dvelazquez/debug.log` |

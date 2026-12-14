@@ -13,6 +13,17 @@ Cada versión tiene su etiqueta git `v<versión>`. Las versiones publicadas ante
 
 ---
 
+## 0.14.0 — 2026-12-14
+
+- **Configuración de fábrica** nueva, preparada según los puertos del PC para que el router funcione nada más instalarlo:
+  - VLANs en `br0`, todas con DHCP (`.100` – `.200`): **Admins** (1, `10.0.1.0/24`), **Usuarios** (10, `10.0.10.0/24`), **SCADA** (2, `10.0.2.0/24`) y **Camaras** (3, `10.0.3.0/24`). Sustituyen a Admin y DMZ en las instalaciones nuevas (las existentes no cambian).
+  - El primer puerto es la WAN (DHCP); los demás, uno por VLAN sin etiquetar (Admins siempre tiene puerto) y los que sobran a Usuarios.
+  - Arrancan WAN, LAN y Enrutar. El instalador la prepara y la deja guardada en una instalación nueva, y es la que se carga al arrancar si no hay nada guardado.
+  - **☰ → Configuración de fábrica** (solo admin): enseña qué hará en este PC y la aplica tras confirmar. CLI: `config fabrica pla | preparar | aplicar`.
+- **Diagnóstico** en el Panel: puertos, WAN (sin puerto, que no existe, sin cable), puertos guardados que ya no existen, VLANs inexistentes en un puerto, VLAN Admins sin puerto, redes solapadas (entre VLANs y con la WAN), rangos DHCP, programas que faltan y LAN a medias. Botón **Reparar automáticamente** para lo que se puede arreglar. Se pasa también al encender el PC y al final del instalador, reparando solo lo seguro (nunca borra la configuración de una tarjeta que tarda en aparecer). CLI: `config diagnosi [reparar]`.
+- `wan.conf` de fábrica sin puerto fijo (`enp3s0`): se elige el primer puerto del PC.
+- Pruebas: arranque con la configuración de fábrica (DHCP en las 4 VLANs y salida a Internet) y sección 8f.
+
 ## 0.13.0 — 2026-12-14
 
 - Pestaña **FIREWALL** entre LAN y GESTIÓN, con nftables por debajo. Primera página, de solo consulta:

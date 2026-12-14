@@ -4,10 +4,56 @@
 
 source ../../scripts/utils/web_lan
 
+# Diagnóstico: "Reparar" (POST) arregla lo que se puede arreglar solo
+REPARAT=""
+ERROR_POST=""
+if [ "$REQUEST_METHOD" = "POST" ]; then
+	fnc_web_llegir_post
+	if ! fnc_web_mateix_origen; then
+		ERROR_POST="Petición rechazada: origen no válido."
+	elif [ "$(fnc_web_camp accio)" = "reparar" ]; then
+		REPARAT=$(fnc_dvelazquez config diagnosi reparar)
+	fi
+fi
+if [ -n "$REPARAT" ]; then
+	DIAGNOSI=$(grep -v '^reparat|' <<< "$REPARAT")
+else
+	DIAGNOSI=$(fnc_dvelazquez config diagnosi)
+fi
+
 fnc_web_capcalera "Panel"
 fnc_lan_carregar
 
 fnc_web_titol "Panel" "Resumen del estado del router"
+[ -n "$ERROR_POST" ] && fnc_web_error "$ERROR_POST"
+
+# Diagnóstico
+if [ -n "$REPARAT" ]; then
+	if grep -q '^reparat|' <<< "$REPARAT"; then
+		echo "<div class=\"msg-ok\"><b>Reparado:</b><br>$(grep '^reparat|' <<< "$REPARAT" | cut -d'|' -f3- | while read -r l; do echo "· $(fnc_web_html "$l")<br>"; done)</div>"
+	else
+		echo "<div class=\"msg-avis\">No había nada que se pudiera reparar automáticamente.</div>"
+	fi
+fi
+if grep -q '^ok|' <<< "$DIAGNOSI"; then
+	echo "<div class=\"diagnosi diagnosi-ok\" id=\"diagnosi\"><span class=\"diag-ico\">&#10003;</span><div><b>Diagnóstico:</b> todo correcto <span class=\"muted\">(puertos, WAN, VLANs, redes, DHCP y programas)</span></div></div>"
+else
+	nerr=$(grep -c '^error|' <<< "$DIAGNOSI")
+	navis=$(grep -c '^avis|' <<< "$DIAGNOSI")
+	[ "$nerr" -gt 0 ] && cls="diagnosi-error" || cls="diagnosi-avis"
+	echo "<div class=\"card diagnosi $cls\" id=\"diagnosi\"><div class=\"card-head\"><h3>Diagnóstico: $nerr error(es), $navis aviso(s)</h3>"
+	if grep -q '^[a-z]*|[a-z_]*|1|' <<< "$DIAGNOSI"; then
+		echo "<form method=\"post\" action=\"estat.cgi\"><input type=\"hidden\" name=\"accio\" value=\"reparar\"><button type=\"submit\" class=\"btn-sm btn-primary\">Reparar automáticamente</button></form>"
+	fi
+	echo "</div><ul class=\"diag-llista\">"
+	while IFS='|' read -r nivell codi reparable text; do
+		[ -n "$nivell" ] || continue
+		[ "$nivell" = error ] && et="<span class=\"badge badge-err\">Error</span>" || et="<span class=\"badge badge-warn\">Aviso</span>"
+		[ "$reparable" = 1 ] && rep=" <span class=\"muted\">· se puede reparar</span>" || rep=""
+		echo "<li>$et $(fnc_web_html "$text")$rep</li>"
+	done <<< "$DIAGNOSI"
+	echo "</ul></div>"
+fi
 
 # Configuración guardada (botón "Guardar Config" de la barra superior)
 declare -A CONFIG=()

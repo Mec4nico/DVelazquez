@@ -7,8 +7,10 @@ INICIAL=$(fnc_web_html "${USUARI_ACTUAL:0:1}")
 
 ENLLAC_GESTIO=""
 ENLLAC_DESINSTALAR=""
+ENLLAC_FABRICA=""
 if [ "$USUARI_ACTUAL" = "$USUARI_ADMIN" ]; then
 	ENLLAC_GESTIO="<a href=\"#\" onclick=\"return obreCompte('usuaris-gestio.cgi')\">Gestionar usuarios</a>"
+	ENLLAC_FABRICA="<a href=\"#\" onclick=\"return obreCompte('usuaris-fabrica.cgi')\">Configuración de fábrica</a>"
 	ENLLAC_DESINSTALAR="<a href=\"#\" class=\"compte-perill\" onclick=\"return obreCompte('usuaris-desinstalar.cgi')\">Desinstalar DVelázquez</a>"
 fi
 
@@ -47,6 +49,7 @@ cat ../utils/styles.css
         </div>
         <a href="#" onclick="return obreCompte('usuaris-contrasenya.cgi')">Cambiar contraseña</a>
         $ENLLAC_GESTIO
+        $ENLLAC_FABRICA
         $ENLLAC_DESINSTALAR
         <div class="compte-sep"></div>
         <a href="/dvelazquez/sortir" class="compte-sortir">Cerrar sesión</a>

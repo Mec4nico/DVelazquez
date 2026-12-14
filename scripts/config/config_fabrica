@@ -1,0 +1,384 @@
+#!/bin/bash
+
+######################################################################
+###  Configuración de fábrica y diagnóstico (se carga desde config)
+###
+###  Configuración de fábrica, según los puertos que tenga el PC:
+###    - el primer puerto físico es la WAN (por DHCP)
+###    - VLANs en br0 ($FABRICA_VLANS, en lan_bd): Admins (1, 10.0.1.0/24),
+###      Usuarios (10, 10.0.10.0/24), SCADA (2, 10.0.2.0/24) y Camaras
+###      (3, 10.0.3.0/24), todas con servidor DHCP
+###    - el resto de puertos, uno por VLAN y sin etiquetar, en ese orden:
+###      Admins siempre tiene puerto; los que sobran van a Usuarios
+###    - arrancan WAN, LAN y ENRUTAR
+###
+###  Diagnóstico: busca problemas de la configuración y del PC. Cada uno:
+###    nivel|código|reparable(0/1)|texto      (nivel: error / avis)
+###  "reparar" arregla los reparables y dice qué ha hecho (reparat|código|texto)
+######################################################################
+
+source "$DIR_BD/lan_bd"
+source "$DIR_LAN/lan_dhcp"
+
+FABRICA_MODULS="wan=1 lan=1 enrutar=1"
+# Reparaciones que solo se hacen a mano (botón Reparar, "diagnosi reparar"),
+# nunca solas al arrancar: una tarjeta de red que tarda en aparecer no debe
+# perder su configuración ni hacer cambiar la WAN de puerto
+DIAG_NOMES_MANUAL="wan_no_existeix port_inexistent lan_incompleta"
+
+######################################################################
+###  Configuración de fábrica
+######################################################################
+
+# Plan para este PC: wan|<puerto> y port|<puerto>|<vid>|<VLAN>
+fnc_fabrica_pla() {
+	local ports=() vlans=() i vid nom
+	mapfile -t ports < <(fnc_interfaces_fisiques | grep .)
+	read -r -a vlans <<< "$FABRICA_VLANS"
+	[ ${#ports[@]} -gt 0 ] || return 0
+	echo "wan|${ports[0]}"
+	for ((i = 1; i < ${#ports[@]}; i++)); do
+		if [ "$i" -le "${#vlans[@]}" ]; then
+			IFS='|' read -r nom vid _ <<< "${vlans[$((i - 1))]}"
+		else
+			vid=$FABRICA_VID_SOBRANTS
+			nom=$(fnc_fabrica_nom "$vid")
+		fi
+		echo "port|${ports[$i]}|$vid|$nom"
+	done
+}
+
+# Nombre de fábrica de una VLAN
+fnc_fabrica_nom() {
+	local v nom vid
+	for v in $FABRICA_VLANS; do
+		IFS='|' read -r nom vid _ <<< "$v"
+		[ "$vid" = "$1" ] && { echo "$nom"; return; }
+	done
+}
+
+# Explicación del plan, para personas
+fnc_fabrica_text_pla() {
+	local pla="$1" n
+	n=$(grep -c '^port|' <<< "$pla")
+	if [ -z "$pla" ]; then
+		echo "Error: no se ha detectado ningún puerto de red cableado: no se puede preparar el router"
+		return 1
+	fi
+	echo "WAN: $(grep '^wan|' <<< "$pla" | cut -d'|' -f2) (Internet por DHCP)"
+	grep '^port|' <<< "$pla" | while IFS='|' read -r _ port vid nom; do
+		echo "$port: VLAN $nom ($vid) sin etiquetar"
+	done
+	[ "$n" = 0 ] && echo "Aviso: solo hay un puerto: es la WAN y no queda ninguno para la LAN"
+	return 0
+}
+
+# Escribe la configuración de fábrica en la configuración en uso (no arranca nada)
+fnc_fabrica_escriu() {
+	local pla f port vid
+	pla=$(fnc_fabrica_pla)
+	[ -n "$pla" ] || { echo "Error: no se ha detectado ningún puerto de red cableado"; return 1; }
+
+	rm -f "$DIR_BD/$BD"
+	fnc_lan_inici_bd
+	chmod 600 "$DIR_BD/$BD"
+	for f in $CONFIG_FITXERS; do
+		install -m 644 "$DIR_FABRICA/$(basename "$f")" "$DIR_SCRIPTS/$f"
+	done
+	sed -i "s/^WAN_INT=.*/WAN_INT=$(grep '^wan|' <<< "$pla" | cut -d'|' -f2)/" "$DIR_WAN/wan.conf"
+	grep '^port|' <<< "$pla" | while IFS='|' read -r _ port vid _; do
+		sqlite3 "$DIR_BD/$BD" "INSERT INTO bridge_ports (interface, vlan_untag, vlans_tag, bridge) VALUES ('$port', $vid, '0', 'br0');"
+	done
+}
+
+# Guarda la configuración en uso como la de arranque, con los módulos $1
+fnc_fabrica_desa() {
+	local tmp
+	mkdir -p "$(dirname "$DIR_CONFIG_GUARDADA")"
+	tmp=$(mktemp -d "$(dirname "$DIR_CONFIG_GUARDADA")/.config.XXXXXX")
+	fnc_config_copia "$tmp" || { rm -rf "$tmp"; return 1; }
+	echo "$1" > "$tmp/moduls"
+	fnc_config_empremta_guardada "$tmp" > "$tmp/empremta"
+	chmod 600 "$tmp"/*
+	fnc_config_instal_guardada "$tmp"
+}
+
+# config fabrica pla | preparar | aplicar
+#   pla       qué haría en este PC (no cambia nada)
+#   preparar  la deja en uso y como configuración de arranque (con WAN, LAN y
+#             ENRUTAR), sin arrancar nada: la usa el instalador
+#   aplicar   para el router, carga la configuración de fábrica, la guarda y
+#             arranca WAN, LAN y ENRUTAR
+fnc_config_fabrica() {
+	local pla
+	pla=$(fnc_fabrica_pla)
+	case "$1" in
+	pla)
+		fnc_fabrica_text_pla "$pla"
+		;;
+	preparar | aplicar)
+		fnc_fabrica_text_pla "$pla" > /dev/null || { fnc_fabrica_text_pla "$pla"; return 1; }
+		[ "$1" = aplicar ] && fnc_config_atura_tot
+		fnc_fabrica_escriu || return 1
+		fnc_diagnosi auto | awk -F'|' '$1 == "reparat" { print "Reparado: " $3 }'
+		fnc_fabrica_desa "$FABRICA_MODULS" || return 1
+		"$DIR_SCRIPTS/gestio/gestio" tftp exportar auto >/dev/null 2>&1
+		fnc_fabrica_text_pla "$pla"
+		if [ "$1" = aplicar ]; then
+			fnc_config_arrenca_moduls "$FABRICA_MODULS"
+			echo "OK Configuración de fábrica aplicada y guardada ($(fnc_config_text_moduls "$FABRICA_MODULS"))"
+		else
+			echo "OK Configuración de fábrica preparada: al encender el PC $(fnc_config_text_moduls "$FABRICA_MODULS")"
+		fi
+		fnc_config_diagnosi_text | grep -v '^Reparado'
+		return 0
+		;;
+	*)
+		echo "Error: opción desconocida, falta [ pla | preparar | aplicar ]"
+		return 1
+		;;
+	esac
+}
+
+######################################################################
+###  Diagnóstico
+######################################################################
+
+fnc_diag() { echo "$1|$2|$3|$4"; }
+
+# ¿Se solapan dos redes CIDR?
+fnc_diag_solapen() {
+	local a="$1" b="$2" na nb p
+	p=${a#*/}; [ "${b#*/}" -lt "$p" ] && p=${b#*/}
+	na=$(fnc_ip2n "${a%/*}"); nb=$(fnc_ip2n "${b%/*}")
+	[ $(( (na ^ nb) >> (32 - p) )) -eq 0 ]
+}
+
+# VIDs que existen en un bridge
+fnc_diag_vids() {
+	sqlite3 "$DIR_BD/$BD" "SELECT vid FROM vlan WHERE bridge='$1';"
+}
+
+fnc_diag_comprova() {
+	local fisics wan n port untag tags br vid xarxes a b i j adreca xarxa_wan nom
+	local admin=0 lliures=""
+	fisics=$(fnc_interfaces_fisiques | grep .)
+	n=$(grep -c . <<< "$fisics")
+	wan=$(fnc_interface_wan)
+
+	# Puertos
+	if [ "$n" = 0 ]; then
+		fnc_diag error sense_ports 0 "No se ha detectado ningún puerto de red cableado: el router no puede funcionar."
+	elif [ "$n" = 1 ]; then
+		fnc_diag error un_port 0 "Solo hay un puerto de red ($fisics): es la WAN y no queda ninguno para la LAN. Añade otra tarjeta de red."
+	fi
+
+	# WAN
+	if [ -z "$wan" ]; then
+		[ "$n" -gt 0 ] && fnc_diag error wan_buida 1 "La WAN no tiene puerto. Se puede usar el primer puerto ($(head -n 1 <<< "$fisics"))."
+	elif [ ! -e "$SYS_NET/$wan" ]; then
+		if [ "$n" -gt 0 ]; then
+			fnc_diag error wan_no_existeix 1 "El puerto de la WAN ($wan) no existe en este PC. Se puede usar el primer puerto ($(head -n 1 <<< "$fisics"))."
+		else
+			fnc_diag error wan_no_existeix 0 "El puerto de la WAN ($wan) no existe en este PC."
+		fi
+	elif ! grep -qxF -- "$wan" <<< "$fisics"; then
+		fnc_diag avis wan_no_fisica 0 "La WAN ($wan) no es un puerto físico: los puertos LAN sin configurar no se añaden al bridge."
+	elif [ "$(cat "$SYS_NET/$wan/carrier" 2>/dev/null)" = 0 ]; then
+		fnc_diag avis wan_sense_cable 0 "El puerto de la WAN ($wan) no tiene cable conectado (o el otro extremo está apagado)."
+	fi
+
+	# Puertos guardados
+	while IFS='|' read -r port untag tags br; do
+		[ -n "$port" ] || continue
+		if [ "$port" = "$wan" ]; then
+			fnc_diag avis wan_al_bridge 1 "$port es la WAN pero también tiene VLANs de la LAN guardadas."
+			continue
+		fi
+		if ! grep -qxF -- "$port" <<< "$fisics"; then
+			fnc_diag avis port_inexistent 1 "$port tiene VLANs guardadas pero no es ningún puerto de este PC (¿tarjeta quitada?)."
+			continue
+		fi
+		vids=" $(fnc_diag_vids "$br" | tr '\n' ' ') "
+		if [ "$untag" != 0 ] && [[ "$vids" != *" $untag "* ]]; then
+			fnc_diag avis vlan_inexistent 1 "$port usa la VLAN $untag sin etiquetar, que no existe en $br."
+		fi
+		if [ "$tags" != 0 ]; then
+			for vid in ${tags//,/ }; do
+				[[ "$vids" == *" $vid "* ]] || fnc_diag avis vlan_inexistent 1 "$port lleva la VLAN $vid etiquetada, que no existe en $br."
+			done
+		fi
+	done < <(sqlite3 "$DIR_BD/$BD" "SELECT interface, vlan_untag, vlans_tag, bridge FROM bridge_ports;")
+
+	# Admins (br0.1) con algún puerto: sin él no se entra a la web desde la LAN
+	nom=$(sqlite3 "$DIR_BD/$BD" "SELECT nom FROM vlan v JOIN lan l ON l.id = v.lan_id WHERE l.if_lan='br0.1';")
+	for port in $(grep -vxF -- "${wan:-__cap__}" <<< "$fisics"); do
+		IFS='|' read -r untag tags br <<< "$(fnc_diag_port "$port")"
+		[ "$br" = br0 ] || continue
+		if [ "$untag" = 1 ] || [[ ",$tags," == *",1,"* ]]; then
+			admin=1
+		elif [ "$untag" = 0 ] && [ "$tags" = 0 ]; then
+			lliures+="$port "
+		fi
+	done
+	if [ "$admin" = 0 ] && [ "$n" -gt 1 ]; then
+		if [ -n "$lliures" ]; then
+			fnc_diag error admins_sense_port 1 "Ningún puerto está en la VLAN ${nom:-Admins} (br0.1): no se podrá entrar a la web desde la LAN. Se puede poner ${lliures%% *} (sin VLANs) en ella."
+		else
+			fnc_diag error admins_sense_port 0 "Ningún puerto está en la VLAN ${nom:-Admins} (br0.1): no se podrá entrar a la web desde la LAN. Pon uno en LAN → Switch → Puertos."
+		fi
+	fi
+
+	# Redes que se solapan (entre VLANs y con la WAN)
+	mapfile -t xarxes < <(sqlite3 "$DIR_BD/$BD" "SELECT l.ip_xarxa || '|' || v.nom || ' (' || l.if_lan || ')' FROM lan l JOIN vlan v ON v.lan_id = l.id;")
+	for ((i = 0; i < ${#xarxes[@]}; i++)); do
+		for ((j = i + 1; j < ${#xarxes[@]}; j++)); do
+			a=${xarxes[$i]}; b=${xarxes[$j]}
+			fnc_diag_solapen "${a%%|*}" "${b%%|*}" && \
+				fnc_diag error xarxes_solapades 0 "Las redes de ${a#*|} (${a%%|*}) y ${b#*|} (${b%%|*}) se solapan: cambia una de las dos."
+		done
+	done
+	if [ -n "$wan" ] && [ -e "$SYS_NET/$wan" ]; then
+		for adreca in $(ip -4 -o addr show dev "$wan" 2>/dev/null | awk '{print $4}'); do
+			xarxa_wan="$(fnc_xarxa_de "$adreca")"
+			for a in "${xarxes[@]}"; do
+				fnc_diag_solapen "$xarxa_wan" "${a%%|*}" && \
+					fnc_diag error wan_solapada 0 "La red de la WAN ($xarxa_wan) coincide con la de ${a#*|} (${a%%|*}): los equipos de esa VLAN no saldrán a Internet. Cambia la red de la VLAN."
+			done
+		done
+	fi
+
+	# DHCP
+	while IFS='|' read -r i a b; do
+		[ -n "$i" ] || continue
+		xarxa=$(sqlite3 "$DIR_BD/$BD" "SELECT ip_xarxa || '|' || ip_gateway FROM lan WHERE if_lan='$i';")
+		if [ -z "$xarxa" ]; then
+			fnc_diag avis dhcp_sense_vlan 1 "Hay un rango DHCP para $i, que ya no existe."
+		elif ! fnc_dhcp_valida_rang "${xarxa%%|*}" "${xarxa#*|}" "$a" "$b" >/dev/null; then
+			fnc_diag avis dhcp_fora 1 "El rango DHCP de $i ($a - $b) no es válido para su red (${xarxa%%|*})."
+		fi
+	done < <(sqlite3 "$DIR_BD/$BD" "SELECT iface, inici, fi FROM dhcp;")
+
+	# Programas que hacen falta
+	for a in sqlite3:sqlite3 socat:socat nc:netcat-openbsd dnsmasq:dnsmasq-base nft:nftables iptables:iptables dhcpcd:dhcpcd-base; do
+		command -v "${a%%:*}" >/dev/null 2>&1 || \
+			fnc_diag avis falta_programa 0 "Falta el programa ${a%%:*} (paquete ${a#*:}): vuelve a ejecutar el instalador."
+	done
+
+	# LAN en marcha a medias (falta alguna interfaz bridge)
+	if command ip link show br0 &>/dev/null; then
+		for i in $(sqlite3 "$DIR_BD/$BD" "SELECT if_lan FROM lan;"); do
+			command ip link show "$i" &>/dev/null || {
+				fnc_diag error lan_incompleta 1 "La LAN está en marcha pero falta la interfaz $i: hay que reiniciar la LAN."
+				break
+			}
+		done
+	fi
+}
+
+# Configuración efectiva de un puerto LAN: untag|tags|bridge (sin fila: VLAN 1 de br0)
+fnc_diag_port() {
+	local fila
+	fila=$(sqlite3 "$DIR_BD/$BD" "SELECT vlan_untag, vlans_tag, bridge FROM bridge_ports WHERE interface='$1';")
+	echo "${fila:-1|0|br0}"
+}
+
+fnc_diag_repara() {
+	local codi="$1" fisics wan primer port untag tags br vid vids nous i a b xarxa
+	fisics=$(fnc_interfaces_fisiques | grep .)
+	wan=$(fnc_interface_wan)
+	primer=$(head -n 1 <<< "$fisics")
+	case "$codi" in
+	wan_buida | wan_no_existeix)
+		[ -n "$primer" ] || return 0
+		sed -i "s/^WAN_INT=.*/WAN_INT=$primer/" "$DIR_WAN/wan.conf"
+		grep -q '^WAN_INT=' "$DIR_WAN/wan.conf" || echo "WAN_INT=$primer" >> "$DIR_WAN/wan.conf"
+		sqlite3 "$DIR_BD/$BD" "DELETE FROM bridge_ports WHERE interface='$primer';"
+		echo "reparat|$codi|La WAN pasa a ser el primer puerto ($primer)"
+		;;
+	wan_al_bridge)
+		sqlite3 "$DIR_BD/$BD" "DELETE FROM bridge_ports WHERE interface='$wan';"
+		echo "reparat|$codi|Quitadas las VLANs de la LAN de la WAN ($wan)"
+		;;
+	port_inexistent)
+		for port in $(sqlite3 "$DIR_BD/$BD" "SELECT interface FROM bridge_ports;"); do
+			[ "$port" = "$wan" ] && continue
+			grep -qxF -- "$port" <<< "$fisics" && continue
+			sqlite3 "$DIR_BD/$BD" "DELETE FROM bridge_ports WHERE interface='$port';"
+			echo "reparat|$codi|Borrada la configuración de $port, que no es un puerto de este PC"
+		done
+		;;
+	vlan_inexistent)
+		while IFS='|' read -r port untag tags br; do
+			vids=" $(fnc_diag_vids "$br" | tr '\n' ' ') "
+			[ "$untag" != 0 ] && [[ "$vids" != *" $untag "* ]] && untag=0
+			nous=""
+			if [ "$tags" != 0 ]; then
+				for vid in ${tags//,/ }; do
+					[[ "$vids" == *" $vid "* ]] && nous+="${nous:+,}$vid"
+				done
+			fi
+			nous=${nous:-0}
+			if [ "$untag|$nous" != "$(sqlite3 "$DIR_BD/$BD" "SELECT vlan_untag || '|' || vlans_tag FROM bridge_ports WHERE interface='$port';")" ]; then
+				sqlite3 "$DIR_BD/$BD" "UPDATE bridge_ports SET vlan_untag=$untag, vlans_tag='$nous' WHERE interface='$port';"
+				echo "reparat|$codi|$port: quitadas las VLANs que no existen"
+			fi
+		done < <(sqlite3 "$DIR_BD/$BD" "SELECT interface, vlan_untag, vlans_tag, bridge FROM bridge_ports;")
+		;;
+	admins_sense_port)
+		for port in $(grep -vxF -- "${wan:-__cap__}" <<< "$fisics"); do
+			IFS='|' read -r untag tags br <<< "$(fnc_diag_port "$port")"
+			if [ "$br" = br0 ] && [ "$untag" = 0 ] && [ "$tags" = 0 ]; then
+				sqlite3 "$DIR_BD/$BD" "UPDATE bridge_ports SET vlan_untag=1 WHERE interface='$port';"
+				echo "reparat|$codi|$port pasa a la VLAN 1 (br0.1) sin etiquetar"
+				return 0
+			fi
+		done
+		;;
+	dhcp_sense_vlan)
+		sqlite3 "$DIR_BD/$BD" "DELETE FROM dhcp WHERE iface NOT IN (SELECT if_lan FROM lan);"
+		echo "reparat|$codi|Borrados los rangos DHCP de interfaces que ya no existen"
+		;;
+	dhcp_fora)
+		while IFS='|' read -r i a b xarxa gw; do
+			fnc_dhcp_valida_rang "$xarxa" "$gw" "$a" "$b" >/dev/null && continue
+			read -r a b <<< "$(fnc_dhcp_rang_defecte "$xarxa" "$gw")"
+			sqlite3 "$DIR_BD/$BD" "UPDATE dhcp SET inici='$a', fi='$b' WHERE iface='$i';"
+			echo "reparat|$codi|Rango DHCP de $i: $a - $b"
+		done < <(sqlite3 "$DIR_BD/$BD" "SELECT d.iface, d.inici, d.fi, l.ip_xarxa, l.ip_gateway FROM dhcp d JOIN lan l ON l.if_lan = d.iface;")
+		;;
+	lan_incompleta)
+		"$DIR_LAN/lan" reiniciar >/dev/null 2>&1
+		echo "reparat|$codi|LAN reiniciada"
+		;;
+	esac
+}
+
+# config diagnosi [reparar | auto]
+#   reparar  arregla todo lo reparable (a mano: botón Reparar)
+#   auto     solo lo que es seguro arreglar solo (arranque, instalador)
+fnc_diagnosi() {
+	local troballes codi fet=""
+	troballes=$(fnc_diag_comprova)
+	if [ "$1" = reparar ] || [ "$1" = auto ]; then
+		for codi in $(awk -F'|' '$3 == 1 {print $2}' <<< "$troballes" | awk '!vist[$0]++'); do
+			[ "$1" = auto ] && [[ " $DIAG_NOMES_MANUAL " == *" $codi "* ]] && continue
+			fnc_diag_repara "$codi"
+			fet=1
+		done
+		[ -n "$fet" ] && troballes=$(fnc_diag_comprova)
+	fi
+	if [ -n "$troballes" ]; then
+		echo "$troballes"
+	else
+		echo "ok|tot|0|Todo correcto"
+	fi
+}
+
+# Diagnóstico para personas (arranque, instalador): "Error: ...", "Aviso: ...", "Reparado: ..."
+fnc_config_diagnosi_text() {
+	fnc_diagnosi "$1" | awk -F'|' '
+		$1 == "reparat" { print "Reparado: " $3 }
+		$1 == "error"   { print "Error: " $4 }
+		$1 == "avis"    { print "Aviso: " $4 }'
+}

@@ -270,16 +270,14 @@ fnc_config_arrencar() {
 		fnc_config_instal_us "$DIR_CONFIG_GUARDADA"
 		moduls=$(cat "$DIR_CONFIG_GUARDADA/moduls")
 	else
-		echo "No hay configuración guardada: se carga la configuración por defecto"
-		rm -f "$DIR_BD/$BD"
-		source "$DIR_BD/lan_bd"
-		fnc_lan_inici_bd
-		chmod 600 "$DIR_BD/$BD"
-		for f in $CONFIG_FITXERS; do
-			install -m 644 "$DIR_FABRICA/$(basename "$f")" "$DIR_SCRIPTS/$f"
-		done
-		moduls=""
+		echo "No hay configuración guardada: se carga la configuración de fábrica"
+		fnc_fabrica_escriu || { echo "Error: no se puede arrancar el router"; return 1; }
+		fnc_fabrica_text_pla "$(fnc_fabrica_pla)"
+		moduls="$FABRICA_MODULS"
 	fi
+
+	# Diagnóstico antes de arrancar: lo que se puede arreglar se arregla
+	fnc_config_diagnosi_text auto
 
 	fnc_config_arrenca_moduls "$moduls"
 	echo "OK Router arrancado ($(fnc_config_text_moduls "$moduls"))"
@@ -512,7 +510,10 @@ fnc_config_importar() {
 ###  MAIN
 ######################################################################
 
-MSG="Error: opción desconocida, falta [ guardar | estat | arrencar | exportar | importar ]"
+MSG="Error: opción desconocida, falta [ guardar | estat | arrencar | exportar | importar | fabrica | diagnosi ]"
+
+# Configuración de fábrica y diagnóstico
+source "$DIR_CONFIG/config_fabrica"
 
 case "$1" in
 guardar)
@@ -529,6 +530,13 @@ exportar)
 	;;
 importar)
 	fnc_config_importar "$2" "$3"
+	;;
+fabrica)
+	fnc_config_fabrica "$2"
+	;;
+diagnosi)
+	# diagnosi [reparar | auto]: nivel|código|reparable|texto (y reparat|código|texto)
+	fnc_diagnosi "$2"
 	;;
 *)
 	echo "$MSG"
