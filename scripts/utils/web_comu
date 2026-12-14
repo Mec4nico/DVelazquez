@@ -4,12 +4,12 @@
 ###  Funciones comunes de las páginas CGI
 ######################################################################
 
-JSBACH_IP="127.0.0.1"
-JSBACH_PORT="1234"
+DVELAZQUEZ_IP="127.0.0.1"
+DVELAZQUEZ_PORT="1234"
 
-# Envía una orden al servicio jsbach_srv y devuelve la respuesta
-fnc_jsbach() {
-	echo "$*" | nc "$JSBACH_IP" "$JSBACH_PORT"
+# Envía una orden al servicio dvelazquez_srv y devuelve la respuesta
+fnc_dvelazquez() {
+	echo "$*" | nc "$DVELAZQUEZ_IP" "$DVELAZQUEZ_PORT"
 }
 
 ######################################################################
@@ -86,7 +86,7 @@ fnc_web_capcalera() {
 	echo "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
 	echo "<title>$(fnc_web_html "$1")</title>"
 	cat ../utils/styles.css
-	echo "<script src=\"/jsbach/utils/jsbach.js\" defer></script>"
+	echo "<script src=\"/dvelazquez/utils/dvelazquez.js\" defer></script>"
 	echo "</head>"
 	echo "<body class=\"${2:-pagina}\">"
 }

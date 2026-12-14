@@ -14,10 +14,10 @@ veure=$(fnc_web_get veure)
 
 if [ "$(fnc_web_get format)" = "text" ]; then
 	echo "Content-Type: text/plain; charset=utf-8"
-	echo "Content-Disposition: attachment; filename=\"jsbach-debug-$(date +%Y%m%d-%H%M%S).log\""
+	echo "Content-Disposition: attachment; filename=\"dvelazquez-debug-$(date +%Y%m%d-%H%M%S).log\""
 	echo "Cache-Control: no-store"
 	echo ""
-	fnc_jsbach log mostrar "$n" "$veure"
+	fnc_dvelazquez log mostrar "$n" "$veure"
 	exit 0
 fi
 
@@ -27,7 +27,7 @@ echo ""
 
 # Cada orden (id) se muestra como un bloque, aunque sus líneas
 # lleguen mezcladas con las de otras peticiones simultáneas
-fnc_jsbach log mostrar "$n" "$veure" | awk -F'|' '
+fnc_dvelazquez log mostrar "$n" "$veure" | awk -F'|' '
 function esc(s) { gsub(/&/, "\\&amp;", s); gsub(/</, "\\&lt;", s); gsub(/>/, "\\&gt;", s); gsub(/"/, "\\&quot;", s); return s }
 NF >= 6 {
 	data = $1; tipus = $2; id = $3; classe = $4; extra = $5
@@ -42,7 +42,7 @@ NF >= 6 {
 	}
 	b = vist[id]
 	if (tipus == "REQ") {
-		linia = "<div class=\"t-req\">" ts " <span class=\"t-prompt\">jsbach&gt;</span> <span class=\"t-ordre\">" esc(text) "</span></div>"
+		linia = "<div class=\"t-req\">" ts " <span class=\"t-prompt\">dvelazquez&gt;</span> <span class=\"t-ordre\">" esc(text) "</span></div>"
 	} else if (tipus == "CMD") {
 		rc = (extra != "0") ? " <span class=\"t-rc\">código " esc(extra) "</span>" : ""
 		linia = "<div class=\"t-cmd" (extra != "0" ? " t-ko" : "") "\">" ts " <span class=\"t-dolar\">#</span> " esc(text) rc "</div>"

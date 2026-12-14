@@ -21,11 +21,11 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
 	else
 		case "$(fnc_web_camp accio)" in
 		desar)
-			resposta=$(fnc_jsbach lan bridge configurar "$(fnc_web_camp stp)" "$(fnc_web_camp ageing)")
+			resposta=$(fnc_dvelazquez lan bridge configurar "$(fnc_web_camp stp)" "$(fnc_web_camp ageing)")
 			grep -qi "error" <<< "$resposta" && ERROR="$resposta" || fnc_web_redirigeix "lan_bridge.cgi?ok=desat"
 			;;
 		buidar)
-			resposta=$(fnc_jsbach lan bridge buidar)
+			resposta=$(fnc_dvelazquez lan bridge buidar)
 			grep -qi "error" <<< "$resposta" && ERROR="$resposta" || fnc_web_redirigeix "lan_bridge.cgi?ok=buidat"
 			;;
 		iface_desar)
@@ -37,7 +37,7 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
 			ED[ip]=$(fnc_web_camp ip | tr -d ' ')
 			ED[cidr]=$(fnc_web_camp cidr | tr -d ' ')
 			nova="${ED[bridge]}.${ED[vid]}"
-			resposta=$(fnc_jsbach lan configurar vlan editar "$ED_CLAU" "${ED[bridge]:-?}" "${ED[vid]:-?}" "${ED[nom]:-?}" "${ED[ip]:-?}/${ED[cidr]:-?}" 2>&1)
+			resposta=$(fnc_dvelazquez lan configurar vlan editar "$ED_CLAU" "${ED[bridge]:-?}" "${ED[vid]:-?}" "${ED[nom]:-?}" "${ED[ip]:-?}/${ED[cidr]:-?}" 2>&1)
 			if ! grep -q "^OK" <<< "$resposta" || grep -q "^Error" <<< "$resposta"; then
 				ERROR="${resposta:-No se ha podido guardar la interfaz.}"
 			else
@@ -52,7 +52,7 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
 			;;
 		iface_esborrar)
 			iface=$(fnc_web_camp iface)
-			resposta=$(fnc_jsbach lan configurar vlan esborrar "$iface")
+			resposta=$(fnc_dvelazquez lan configurar vlan esborrar "$iface")
 			if grep -q "^OK" <<< "$resposta"; then
 				fnc_web_redirigeix "lan_bridge.cgi?ok=esborrada&iface=$iface"
 			else
@@ -73,16 +73,16 @@ fi
 declare -A BR=()
 while IFS='|' read -r clau valor; do
 	[ -n "$clau" ] && BR[$clau]="$valor"
-done < <(fnc_jsbach lan bridge estat)
+done < <(fnc_dvelazquez lan bridge estat)
 
 # Puertos miembros (puerto → estado STP) y subinterfaces activas (interfaz → dirección)
 declare -A MEMBRE=() IF_IP=() IF_ESTAT=()
 while IFS='|' read -r iface estat; do
 	[ -n "$iface" ] && MEMBRE[$iface]="$estat"
-done < <(fnc_jsbach lan bridge ports)
+done < <(fnc_dvelazquez lan bridge ports)
 while IFS='|' read -r nom vid adreca estat; do
 	[ -n "$nom" ] && IF_IP[$nom]="$adreca" && IF_ESTAT[$nom]="$estat"
-done < <(fnc_jsbach lan bridge interficies)
+done < <(fnc_dvelazquez lan bridge interficies)
 
 actiu="${BR[actiu]}"
 stp="${BR[stp_conf]:-0}"
@@ -109,7 +109,7 @@ esac
 
 if [ "$actiu" != "1" ]; then
 	echo "<div class=\"msg-avis\">La LAN está detenida: los bridges no existen. Se muestra la configuración guardada."
-	echo " <a class=\"btn btn-sm\" href=\"/jsbach/lan/lan.cgi?comand=iniciar\">Iniciar la LAN</a></div>"
+	echo " <a class=\"btn btn-sm\" href=\"/dvelazquez/lan/lan.cgi?comand=iniciar\">Iniciar la LAN</a></div>"
 else
 	fnc_lan_avis_aplicar
 fi
@@ -187,7 +187,7 @@ done
 fora=""
 for p in "${PORT_IFACES[@]}"; do
 	if [ "${PORT_ROL[$p]}" = "wan" ]; then
-		fora+=$(fnc_lan_port a "$p" W "WAN · fuera" "href=\"/jsbach/wan/wan-configurar.cgi\"" "")
+		fora+=$(fnc_lan_port a "$p" W "WAN · fuera" "href=\"/dvelazquez/wan/wan-configurar.cgi\"" "")
 	elif ! fnc_lan_port_te_vlans "$p"; then
 		fora+=$(fnc_lan_port a "$p" O "Fuera" "href=\"lan_modificar_bridge.cgi?interface=$(fnc_web_html "$p")\"" "")
 	fi
@@ -347,7 +347,7 @@ else
 		files+="<td><b>${PORT_NUM[$port]:-?}</b> <span class=\"muted mono\">$(fnc_web_html "$port")</span></td>"
 		files+="<td class=\"mono\">$(fnc_web_html "${PORT_BR[$port]:-—}")</td>"
 		files+="<td><span class=\"chip\">$(fnc_web_html "$txt_vlan")</span></td></tr>"
-	done < <(fnc_jsbach lan bridge fdb | sort -t'|' -k2,2V -k3,3n)
+	done < <(fnc_dvelazquez lan bridge fdb | sort -t'|' -k2,2V -k3,3n)
 
 	if [ -n "$files" ]; then
 		echo "<table><thead><tr><th>MAC</th><th>IP</th><th>Puerto</th><th>Bridge</th><th>VLAN</th></tr></thead><tbody>$files</tbody></table>"

@@ -1,6 +1,6 @@
 #!/bin/bash
 
-# DEBUG-LOG: pseudo terminal con todo lo que ejecuta el servicio jsbach
+# DEBUG-LOG: pseudo terminal con todo lo que ejecuta el servicio dvelazquez
 # (órdenes, comandos de Linux, salida, errores y códigos de retorno)
 
 source ../../scripts/utils/web_comu
@@ -8,7 +8,7 @@ source ../../scripts/utils/web_comu
 if [ "$REQUEST_METHOD" = "POST" ]; then
 	fnc_web_llegir_post
 	if fnc_web_mateix_origen && [ "$(fnc_web_camp accio)" = "buidar" ]; then
-		fnc_jsbach log buidar >/dev/null
+		fnc_dvelazquez log buidar >/dev/null
 		echo "Status: 303 See Other"
 		echo "Location: debug.cgi?ok=buidat"
 		echo ""
@@ -20,7 +20,7 @@ veure=$(fnc_web_get veure)
 [ "$veure" = "tot" ] || veure="accions"
 sel_acc=" selected"; sel_tot=""
 [ "$veure" = "tot" ] && { sel_acc=""; sel_tot=" selected"; }
-mida=$(fnc_jsbach log mida)
+mida=$(fnc_dvelazquez log mida)
 [[ "$mida" =~ ^[0-9]+$ ]] || mida=0
 NOM_HOST=$(hostname 2>/dev/null)
 
@@ -55,14 +55,14 @@ fnc_web_titol "DEBUG-LOG" "Todo lo que ejecuta el router: órdenes recibidas, co
 <div class="term">
   <div class="term-barra">
     <span class="term-punts"><i></i><i></i><i></i></span>
-    <span class="term-titol">root@$(fnc_web_html "$NOM_HOST"): /var/log/jsbach/debug.log</span>
+    <span class="term-titol">root@$(fnc_web_html "$NOM_HOST"): /var/log/dvelazquez/debug.log</span>
     <span class="term-estat" id="term-estat">$(( mida / 1024 )) KB</span>
   </div>
   <div class="term-cos" id="terminal" data-font="debug-dades.cgi" tabindex="0">Cargando…</div>
 </div>
 
 <div class="legend term-llegenda">
-  <span><b class="t-prompt">jsbach&gt;</b> orden recibida</span>
+  <span><b class="t-prompt">dvelazquez&gt;</b> orden recibida</span>
   <span><b class="t-dolar">#</b> comando de Linux</span>
   <span><b class="t-out-m">text</b> salida</span>
   <span><b class="t-err-m">text</b> error</span>

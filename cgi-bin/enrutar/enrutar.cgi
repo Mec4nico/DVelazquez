@@ -21,7 +21,7 @@ fnc_detall_enrutar() {
 		wan) wan=$valor ;;
 		paquets) paquets=$valor ;;
 		esac
-	done <<< "$(fnc_jsbach enrutar estat detall | tail -n +2)"
+	done <<< "$(fnc_dvelazquez enrutar estat detall | tail -n +2)"
 
 	local b_fwd b_nat
 	[ "$forward" = "1" ] && b_fwd="<span class=\"badge badge-ok\">Activo</span>" || b_fwd="<span class=\"badge badge-off\">Inactivo</span>"
@@ -39,14 +39,14 @@ case $comand in
 iniciar|aturar)
 	[ "$comand" = "aturar" ] && txt_accio="Detener" || txt_accio="Iniciar"
 	fnc_web_titol "Enrutar · $txt_accio" "Resultado de la acción"
-	sortida=$(fnc_jsbach enrutar "$comand")
-	fnc_web_resposta "$(fnc_jsbach enrutar estat)"
+	sortida=$(fnc_dvelazquez enrutar "$comand")
+	fnc_web_resposta "$(fnc_dvelazquez enrutar estat)"
 	fnc_detall_enrutar
 	[ -n "$sortida" ] && echo "<div class=\"card\"><h3>Salida</h3><pre>$(fnc_web_html "$sortida")</pre></div>"
 	;;
 *)
 	fnc_web_titol "Enrutamiento" "Reenvío y NAT hacia Internet"
-	fnc_web_resposta "$(fnc_jsbach enrutar estat)"
+	fnc_web_resposta "$(fnc_dvelazquez enrutar estat)"
 	fnc_detall_enrutar
 	fnc_info_enrutar
 	;;

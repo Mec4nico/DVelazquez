@@ -1,6 +1,6 @@
 # Registro de cambios
 
-La versión está en `scripts/utils/variables.conf` (`VERSIO`) y se ve en la barra superior de la web y en el prompt del servicio (`JSBACH_v<versión>`).
+La versión está en `scripts/utils/variables.conf` (`VERSIO`) y se ve en la barra superior de la web y en el prompt del servicio (`DVELAZQUEZ_v<versión>`).
 
 El proyecto está en **beta**: las versiones son `0.x.y`. La `1.0.0` queda para la primera versión estable.
 
@@ -13,17 +13,29 @@ Cada versión tiene su etiqueta git `v<versión>`. Las versiones publicadas ante
 
 ---
 
+## 0.12.0 — 2026-12-14
+
+Rebranding: **JSBach pasa a llamarse DVelázquez**.
+
+- Nombre nuevo en toda la web (login, barra superior con el logo «D», títulos, desinstalación), en el instalador y en la documentación.
+- Rutas, servicios y archivos renombrados: `/usr/local/DVelazquez`, `/etc/dvelazquez`, `/var/log/dvelazquez`, `/var/lib/dvelazquez`, servicios `dvelazquez_srv` y `dvelazquez-arranque`, CLI `dvelazquez_cli`, base de datos `dvelazquez.db`, web en `/dvelazquez/`, instalador `install/install_dvz` y desinstalador `install/uninstall_dvz`. El prompt del servicio es `DVELAZQUEZ_v<versión>`.
+- TFTP: archivos por defecto `dvelazquez-config.tgz` y `dvelazquez-subida.tgz`, carpeta `/srv/tftp/dvelazquez`.
+- **Migración automática** al instalar encima de JSBach: se para el router con el programa anterior, se quitan sus servicios, su sitio de Apache y sus reglas, se pasan la configuración en uso y la guardada, los usuarios de la web, el certificado TLS, los registros y el historial del TFTP a las rutas nuevas, y el router vuelve a arrancar como estaba. Los valores por defecto del TFTP se cambian a los nombres nuevos (los personalizados se respetan).
+- Se pueden importar los paquetes de configuración exportados con JSBach (`jsbach.db`).
+- El modo oscuro elegido se conserva (la preferencia del navegador pasa al nombre nuevo).
+- `uninstall_dvz` en un PC que solo tiene JSBach usa el desinstalador de JSBach.
+
 ## 0.11.0 — 2026-12-14 (beta)
 
 Gestión interna con TFTP para bajar y subir la configuración, y modo oscuro.
 
 - **Pestaña GESTIÓN** (entre LAN y DEBUG-LOG): servicios internos del router que solo se usan desde la VLAN Admin. Su menú tiene TFTP (estado, cómo acceder, archivos, configuración y registro).
-- **Servidor TFTP** (`tftpd-hpa`, unidad `jsbach-tftp`), solo en la VLAN Admin:
+- **Servidor TFTP** (`tftpd-hpa`, unidad `dvelazquez-tftp`), solo en la VLAN Admin:
   - escucha en la IP del router en `br0.1` o en otra IP propia de esa red, y en el puerto que se elija;
-  - el cortafuegos (cadena `JSBACH_TFTP`) solo deja pasar lo que llega por `br0.1` desde la red permitida;
+  - el cortafuegos (cadena `DVELAZQUEZ_TFTP`) solo deja pasar lo que llega por `br0.1` desde la red permitida;
   - arranca y se para con la LAN, y su configuración (`tftp.conf`) se guarda con Guardar Config.
-- **Descargar** la configuración en uso (`jsbach-config.tgz`). Se publica al activar el servidor, con cada Guardar Config y con un botón.
-- **Subir** una configuración (`jsbach-subida.tgz`, solo ese nombre). Se puede comprobar, aplicar ahora o cargar como configuración guardada, o aplicar sola al recibirla (opción desactivada por defecto). Queda un historial de los archivos importados.
+- **Descargar** la configuración en uso (`dvelazquez-config.tgz`). Se publica al activar el servidor, con cada Guardar Config y con un botón.
+- **Subir** una configuración (`dvelazquez-subida.tgz`, solo ese nombre). Se puede comprobar, aplicar ahora o cargar como configuración guardada, o aplicar sola al recibirla (opción desactivada por defecto). Queda un historial de los archivos importados.
 - Se pueden cambiar todos los parámetros de `tftpd-hpa`: carpeta (chroot), permitir subir, umask, tamaño de bloque, reintento, rango de puertos de datos, detalle del registro, opciones rechazadas y modo permisivo.
 - La página da las órdenes para Linux y Windows (tftp y curl), con botón para copiarlas.
 - **Importar con seguridad**: el paquete se comprueba entero antes de cargarlo:
@@ -66,20 +78,20 @@ Pestaña SWITCH y bridge automático.
 
 Guardar Config: configuración guardada y configuración en uso, como en un router.
 
-- Botón **Guardar Config** en la barra superior, a la izquierda del menú ☰. Guarda la configuración en uso en `/etc/jsbach/config`: VLANs, puertos, WAN, bridge, DHCP y reservas, y qué módulos están en marcha.
+- Botón **Guardar Config** en la barra superior, a la izquierda del menú ☰. Guarda la configuración en uso en `/etc/dvelazquez/config`: VLANs, puertos, WAN, bridge, DHCP y reservas, y qué módulos están en marcha.
 - El botón se pone **naranja** si hay cambios sin guardar (se comprueba en cada cambio de página). El panel de INICIO también lo avisa.
-- Servicio nuevo **`jsbach-arranque`**: al encender el PC carga la configuración guardada y arranca WAN, LAN y Enrutar como estaban. Si no se ha guardado nunca, carga la **configuración por defecto** (VLANs Admin y DMZ, WAN en DHCP, router parado).
-- Reiniciar `jsbach_srv` o actualizar no carga nada: solo un reinicio del PC.
+- Servicio nuevo **`dvelazquez-arranque`**: al encender el PC carga la configuración guardada y arranca WAN, LAN y Enrutar como estaban. Si no se ha guardado nunca, carga la **configuración por defecto** (VLANs Admin y DMZ, WAN en DHCP, router parado).
+- Reiniciar `dvelazquez_srv` o actualizar no carga nada: solo un reinicio del PC.
 - Al instalar esta versión sobre una anterior, la configuración actual se guarda sola para no perder nada.
 - CLI: `config guardar | estat | arrencar`. El estado solo compara valores (comentarios y orden de los `.conf` no cuentan) y no llena el DEBUG-LOG.
-- Ficheros de fábrica en `scripts/config/fabrica/`. El desinstalador borra también `jsbach-arranque` y la configuración guardada.
-- Pruebas: 301 (sección 8c: guardar desde la web y por CLI, CSRF, avisos, arranque con la configuración guardada y con la de fábrica, reinicio de `jsbach_srv`).
+- Ficheros de fábrica en `scripts/config/fabrica/`. El desinstalador borra también `dvelazquez-arranque` y la configuración guardada.
+- Pruebas: 301 (sección 8c: guardar desde la web y por CLI, CSRF, avisos, arranque con la configuración guardada y con la de fábrica, reinicio de `dvelazquez_srv`).
 
 ## 0.7.0 — 2026-12-13 (beta)
 
-JSBach pasa del catalán al español.
+DVelázquez pasa del catalán al español.
 
-- **Web**: todas las páginas, menús, botones, avisos y mensajes (`lang="es"`). Ejemplos: Estado, Detener, Guardar, Puertos, Equipos con IP, Fijar IP, Cerrar sesión, Desinstalar JSBach.
+- **Web**: todas las páginas, menús, botones, avisos y mensajes (`lang="es"`). Ejemplos: Estado, Detener, Guardar, Puertos, Equipos con IP, Fijar IP, Cerrar sesión, Desinstalar DVelázquez.
 - **Mensajes del router**: errores de validación, avisos y respuestas de WAN, LAN, DHCP, Enrutar y DEBUG-LOG ("Ya está activo", "VID no válido"...).
 - **Instalador y desinstalador**: mensajes, ayuda (`-h`) y plan de desinstalación. El desinstalador reconoce también el registro de instalaciones antiguas escrito en catalán.
 - **Comentarios** del código y **pruebas** (descripciones y secciones).
@@ -96,32 +108,32 @@ Servidor DHCP en la LAN.
 - Por VLAN: activar/desactivar, rango, duración de la concesión y DNS. La puerta de enlace es la del router en la VLAN. Validación: rango dentro de la red, sin la puerta de enlace, red ni broadcast; DNS solo IPv4.
 - **Equips amb IP**: concesiones vigentes con nombre, MAC, VLAN, **puerto** (de la tabla MAC del bridge) y caducidad. Botón **Fixar IP**.
 - **Reserves**: IP fija por MAC (no la puerta de enlace, sin IPs repetidas, dentro de alguna VLAN).
-- Servidor: `dnsmasq` solo DHCP (`port=0`), en una unidad propia `jsbach-dhcp` (`systemd-run`): arranca y se para con la LAN, se aplica al guardar, y sobrevive a un reinicio de `jsbach_srv`. Si una VLAN cambia de red, el rango se ajusta; si se borra, se borra su DHCP. Tablas nuevas `dhcp` y `dhcp_reserva` (se crean solas en bases de datos antiguas).
+- Servidor: `dnsmasq` solo DHCP (`port=0`), en una unidad propia `dvelazquez-dhcp` (`systemd-run`): arranca y se para con la LAN, se aplica al guardar, y sobrevive a un reinicio de `dvelazquez_srv`. Si una VLAN cambia de red, el rango se ajusta; si se borra, se borra su DHCP. Tablas nuevas `dhcp` y `dhcp_reserva` (se crean solas en bases de datos antiguas).
 - CLI: `lan dhcp mostrar | guardar | reserves | reservar | alliberar | concessions | estat | aplicar`.
 - Tablero: fila DHCP en la tarjeta LAN. DEBUG-LOG: registra `systemd-run`.
-- Paquete nuevo: `dnsmasq-base` (ya viene en Ubuntu Desktop). El desinstalador para el DHCP y borra `/var/lib/jsbach`.
-- **Corrección**: reiniciar `jsbach_srv` (p. ej. `install_jsb -s` al actualizar) mataba el `dhcpcd` de la WAN, que dejaba de renovar la IP. Ahora `KillMode=process`, y "WAN → Aturar" borra la IP aunque el `dhcpcd` ya no esté.
+- Paquete nuevo: `dnsmasq-base` (ya viene en Ubuntu Desktop). El desinstalador para el DHCP y borra `/var/lib/dvelazquez`.
+- **Corrección**: reiniciar `dvelazquez_srv` (p. ej. `install_dvz -s` al actualizar) mataba el `dhcpcd` de la WAN, que dejaba de renovar la IP. Ahora `KillMode=process`, y "WAN → Aturar" borra la IP aunque el `dhcpcd` ya no esté.
 - Pruebas: 261 (sección DHCP: validaciones, CSRF, PCs del laboratorio que piden IP por un puerto normal y por un trunk, reservas, puertos, reinicios).
 
 ## 0.5.1 — 2026-12-13 (beta)
 
 Desinstalar desde el instalador.
 
-- `sudo bash install/install_jsb -d` (o `--uninstall`, `-d -y` sin preguntar): usa el desinstalador del repositorio, así que con `git pull` + `install_jsb -d` se puede desinstalar también una versión antigua que no lo traía.
-- Instalaciones sin registro (anteriores a la 0.5.0): el registro se reconstruye del historial de apt (`/var/log/apt/history.log*`, también los comprimidos): solo las órdenes `apt-get install -y` del instalador de JSBach, con los paquetes pedidos y sus dependencias.
-- Quita también la regla de NAT antigua sin el comentario `jsbach-nat`.
-- Si JSBach no está instalado, lo dice y no hace nada.
-- Probado: desinstalar la 0.5.0 con `-d -y`, y la v0.4.0 (sin desinstalador ni registro) con `git pull` + `install_jsb -d`: en los dos casos los paquetes quedan idénticos a los de antes de JSBach.
+- `sudo bash install/install_dvz -d` (o `--uninstall`, `-d -y` sin preguntar): usa el desinstalador del repositorio, así que con `git pull` + `install_dvz -d` se puede desinstalar también una versión antigua que no lo traía.
+- Instalaciones sin registro (anteriores a la 0.5.0): el registro se reconstruye del historial de apt (`/var/log/apt/history.log*`, también los comprimidos): solo las órdenes `apt-get install -y` del instalador de DVelázquez, con los paquetes pedidos y sus dependencias.
+- Quita también la regla de NAT antigua sin el comentario `dvelazquez-nat`.
+- Si DVelázquez no está instalado, lo dice y no hace nada.
+- Probado: desinstalar la 0.5.0 con `-d -y`, y la v0.4.0 (sin desinstalador ni registro) con `git pull` + `install_dvz -d`: en los dos casos los paquetes quedan idénticos a los de antes de DVelázquez.
 
 ## 0.5.0 — 2026-12-13 (beta)
 
 Desinstalador.
 
-- `install/uninstall_jsb`: para el router (NAT, `br0`, `ip_forward`, IPv6, NetworkManager), borra el servicio, la web de Apache, el certificado, la clave de sesión, los logs y los ficheros, y desinstala los paquetes que instaló JSBach. Deja el PC con la configuración por defecto de Ubuntu.
-- El instalador guarda en `/etc/jsbach/instalacio.conf` qué cambia (paquetes instalados, módulos de Apache activados, sitio por defecto desactivado) para que el desinstalador solo deshaga eso. Sin registre (instalaciones anteriores): valores por defecto de Ubuntu 24.04.
-- Web: menú ☰ → **Desinstal·lar JSBach** (solo `admin`, también restringido en Apache). Página "Zona perillosa" con todo lo que se borrará y diálogo de confirmación: hay que escribir `Si estoy seguro de que deseo borrarlo` para que se active el botón rojo **OK**. La frase también se comprueba en el servidor y en el desinstalador; protección CSRF.
-- Paquetes: solo los que instaló JSBach (el instalador registra también las dependencias que trae apt). Nunca `apt autoremove` general: cada borrado se simula antes y si se llevaría un paquete ajeno, no se hace.
-- Se ejecuta con `systemd-run` en una unidad propia (`jsbach-desinstalacio`) para que no muera al parar `jsbach_srv`. La web muestra una pantalla de progreso que detecta cuándo ha terminado.
+- `install/uninstall_dvz`: para el router (NAT, `br0`, `ip_forward`, IPv6, NetworkManager), borra el servicio, la web de Apache, el certificado, la clave de sesión, los logs y los ficheros, y desinstala los paquetes que instaló DVelázquez. Deja el PC con la configuración por defecto de Ubuntu.
+- El instalador guarda en `/etc/dvelazquez/instalacio.conf` qué cambia (paquetes instalados, módulos de Apache activados, sitio por defecto desactivado) para que el desinstalador solo deshaga eso. Sin registre (instalaciones anteriores): valores por defecto de Ubuntu 24.04.
+- Web: menú ☰ → **Desinstal·lar DVelázquez** (solo `admin`, también restringido en Apache). Página "Zona perillosa" con todo lo que se borrará y diálogo de confirmación: hay que escribir `Si estoy seguro de que deseo borrarlo` para que se active el botón rojo **OK**. La frase también se comprueba en el servidor y en el desinstalador; protección CSRF.
+- Paquetes: solo los que instaló DVelázquez (el instalador registra también las dependencias que trae apt). Nunca `apt autoremove` general: cada borrado se simula antes y si se llevaría un paquete ajeno, no se hace.
+- Se ejecuta con `systemd-run` en una unidad propia (`dvelazquez-desinstalacio`) para que no muera al parar `dvelazquez_srv`. La web muestra una pantalla de progreso que detecta cuándo ha terminado.
 - Laboratorio: el DHCP del ISP simulado es *authoritative* (tras recrear el laboratorio la WAN tardaba en obtener IP).
 - Pruebas: 218 (permisos, frase incorrecta, CSRF y plan, sin desinstalar). La desinstalación real se ha probado aparte.
 
@@ -132,7 +144,7 @@ Página de login y acceso por cualquier dirección.
 - **Página de login** propia con el estilo de la web (en lugar de la ventana del navegador): `mod_auth_form` con el mismo fichero de usuarios. Sesión en galeta cifrada (`mod_session_crypto`), `HttpOnly`, `Secure`, `SameSite=Strict`, 1 hora. Mensajes de contraseña incorrecta y de sesión cerrada.
 - Menú ☰ → **Tancar sessió**.
 - Si la sesión caduca dentro de un marco, el login ocupa toda la ventana.
-- Se entre como se entre (`http://`, `https://`, `localhost`, la IP, `/`, cualquier ruta) se acaba en el login por HTTPS: el HTTPS redirige todo lo que no es `/jsbach/` a la web.
+- Se entre como se entre (`http://`, `https://`, `localhost`, la IP, `/`, cualquier ruta) se acaba en el login por HTTPS: el HTTPS redirige todo lo que no es `/dvelazquez/` a la web.
 - El instalador desactiva el sitio por defecto de Apache (`000-default`), que en una máquina limpia mostraba la página de bienvenida de Apache.
 - `APACHE_IPS="*"` por defecto: la web responde por todas las interfaces (la IP del PC, otra máquina). Se puede limitar como antes.
 - El certificado incluye también las IPs del PC al instalar, y se genera como certificado de servidor (`CA:FALSE`), sin el aviso de Apache.
@@ -151,7 +163,7 @@ Correcciones de documentación para instalar en una máquina nueva.
 
 Funcionalidad nueva.
 
-- **HTTPS**: la web va por `https://` (puerto 443) con un certificado autofirmado que genera el instalador (EC P-256, válido para `localhost`, el nombre del PC, `127.0.0.1`, `::1` y `10.0.1.1`). Se guarda en `/etc/jsbach/tls/` y se conserva al reinstalar; `install_jsb -t` lo regenera.
+- **HTTPS**: la web va por `https://` (puerto 443) con un certificado autofirmado que genera el instalador (EC P-256, válido para `localhost`, el nombre del PC, `127.0.0.1`, `::1` y `10.0.1.1`). Se guarda en `/etc/dvelazquez/tls/` y se conserva al reinstalar; `install_dvz -t` lo regenera.
 - El puerto 80 solo redirige a HTTPS (conserva el host y la ruta) y nunca pide la contraseña.
 - Solo TLS 1.2 y 1.3; cabeceras `X-Content-Type-Options`, `X-Frame-Options` y `Referrer-Policy`.
 - Configuración: `APACHE_IPS`, `APACHE_PORT_HTTPS` y `APACHE_PORT_HTTP` sustituyen a `APACHE_IP_PORT`.
@@ -166,7 +178,7 @@ Funcionalidad nueva.
   - Cada orden recibida, los comandos de Linux que lanza (`ip`, `bridge`, `iptables`, `sysctl`, `sqlite3`, `dhcpcd`, `nmcli`, `resolvectl`, `systemctl`, `ping`) con su salida, errores y código de retorno, la respuesta enviada a la web y los errores de bash.
   - Los errores esperados (que el script descarta con `2>/dev/null`) se muestran atenuados para distinguirlos de los fallos reales.
   - Auto-refresco cada 3 s, búsqueda, filtro "Només errors", acciones o todo (con consultas), descarga en texto y botón para vaciar.
-- El registro está en `/var/log/jsbach/debug.log` (rota a `debug.log.1` a los 2 MB). Nueva orden del servicio: `log mostrar [N] [accions|tot] | buidar | mida`.
+- El registro está en `/var/log/dvelazquez/debug.log` (rota a `debug.log.1` a los 2 MB). Nueva orden del servicio: `log mostrar [N] [accions|tot] | buidar | mida`.
 - 167 pruebas.
 
 ## 0.1.0 — 2026-12-13 (beta)
@@ -190,14 +202,14 @@ Gran cambio respecto a la versión inicial.
 ### Red
 - `lan iniciar` / `aturar` idempotentes, `lan reiniciar`; la WAN nunca entra al bridge.
 - Corregido: la VLAN 1 quedaba como nativa sin etiqueta en `br0` y `br0.1` no recibía tráfico.
-- Enrutar: regla MASQUERADE única y marcada (`jsbach-nat`); se borra aunque cambie la WAN.
+- Enrutar: regla MASQUERADE única y marcada (`dvelazquez-nat`); se borra aunque cambie la WAN.
 - `wan iniciar` mantiene IPv6 en el loopback (web local por `::1`).
 - Detección automática de los puertos físicos cableados.
 
 ### Instalación y pruebas
-- Instalador completo para Ubuntu 24.04 (`sudo bash install/install_jsb`): paquetes, ficheros, base de datos nueva, Apache, usuarios y servicio. Al reinstalar conserva base de datos, WAN, bridge y usuarios.
+- Instalador completo para Ubuntu 24.04 (`sudo bash install/install_dvz`): paquetes, ficheros, base de datos nueva, Apache, usuarios y servicio. Al reinstalar conserva base de datos, WAN, bridge y usuarios.
 - Laboratorio WSL con interfaces veth (`test/lab_wsl.sh`) y batería de 145 pruebas (`test/proves.sh`).
 
 ## 0.0.1
 
-Versión inicial (`0.01`): CLI `jsbach` con módulos WAN, Enrutar y LAN, y web CGI básica.
+Versión inicial (`0.01`): CLI `dvelazquez` con módulos WAN, Enrutar y LAN, y web CGI básica.

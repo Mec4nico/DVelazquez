@@ -1,6 +1,6 @@
 #!/bin/bash
 
-source /usr/local/JSBach/scripts/utils/variables.conf
+source /usr/local/DVelazquez/scripts/utils/variables.conf
 source "$DIR_SCRIPTS/utils/debug_log"
 	
 
@@ -33,8 +33,8 @@ fnc_cli_ordre() {
 	"desinstalar")
 		# desinstalar pla | desinstalar confirmar <frase>
 		case "${Arguments%% *}" in
-		pla) bash "$DIR/$DIR_PROJECTE/install/uninstall_jsb" --pla ;;
-		confirmar) bash "$DIR/$DIR_PROJECTE/install/uninstall_jsb" --web ${Arguments#confirmar } ;;
+		pla) bash "$DIR/$DIR_PROJECTE/install/uninstall_dvz" --pla ;;
+		confirmar) bash "$DIR/$DIR_PROJECTE/install/uninstall_dvz" --web ${Arguments#confirmar } ;;
 		*) echo "Uso: desinstalar pla | desinstalar confirmar <frase>" ;;
 		esac
 		;;

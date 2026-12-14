@@ -9,7 +9,7 @@ comand=$(fnc_web_get comand)
 # Resumen de la configuración y de la dirección actual de la WAN
 fnc_resum_wan() {
 	local conf mode int ip pe dns ip_actual
-	conf=$(fnc_jsbach wan configurar mostrar parametres)
+	conf=$(fnc_dvelazquez wan configurar mostrar parametres)
 	read -r mode int ip pe dns <<< "$conf"
 	ip_actual=$(ip -4 -br addr show dev "$int" 2>/dev/null | awk '{print $3}')
 
@@ -29,13 +29,13 @@ case $comand in
 iniciar|aturar)
 	[ "$comand" = "aturar" ] && txt_accio="Detener" || txt_accio="Iniciar"
 	fnc_web_titol "WAN · $txt_accio" "Resultado de la acción"
-	sortida=$(fnc_jsbach wan "$comand")
-	fnc_web_resposta "$(fnc_jsbach wan estat)"
+	sortida=$(fnc_dvelazquez wan "$comand")
+	fnc_web_resposta "$(fnc_dvelazquez wan estat)"
 	[ -n "$sortida" ] && echo "<h3>Salida</h3><pre>$(fnc_web_html "$sortida")</pre>"
 	;;
 *)
 	fnc_web_titol "WAN" "Conexión a Internet"
-	fnc_web_resposta "$(fnc_jsbach wan estat)"
+	fnc_web_resposta "$(fnc_dvelazquez wan estat)"
 	fnc_resum_wan
 	;;
 esac

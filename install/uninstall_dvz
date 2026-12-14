@@ -1,17 +1,17 @@
 #!/bin/bash
 
-# Desinstalador de JSBach: detiene el router, borra todo el programa y
+# Desinstalador de DVelázquez: detiene el router, borra todo el programa y
 # devuelve el PC a la configuración por defecto de Ubuntu.
 #
-# Uso: sudo bash install_jsb -d           (lo mismo, desde el instalador)
-#      sudo bash uninstall_jsb            muestra qué hará y pide la frase de confirmación
-#      sudo bash uninstall_jsb -y         sin preguntar
-#      sudo bash uninstall_jsb --pla      solo muestra qué hará (tipo|valor)
-#      uninstall_jsb --web "<frase>"      desde la web (vía jsbach_srv): comprueba la frase
+# Uso: sudo bash install_dvz -d           (lo mismo, desde el instalador)
+#      sudo bash uninstall_dvz            muestra qué hará y pide la frase de confirmación
+#      sudo bash uninstall_dvz -y         sin preguntar
+#      sudo bash uninstall_dvz --pla      solo muestra qué hará (tipo|valor)
+#      uninstall_dvz --web "<frase>"      desde la web (vía dvelazquez_srv): comprueba la frase
 #                                         y lo lanza en segundo plano con systemd-run
 #
 # Deshace lo que dice el registro del instalador ($REGISTRE): solo se
-# desinstalan los paquetes que instaló JSBach (y sus dependencias que ya no
+# desinstalan los paquetes que instaló DVelázquez (y sus dependencias que ya no
 # usa nada), nunca ningún otro paquete, y solo se desactivan los
 # módulos de Apache que activó.
 
@@ -19,23 +19,23 @@ DIR_INSTAL="$(dirname "$(readlink -f "$0")")"
 # shellcheck source=install_variables.conf
 source "$DIR_INSTAL/install_variables.conf" 2>/dev/null
 
-DESTI_FINAL="${DESTI_FINAL:-/usr/local/JSBach}"
-APACHE_SITE="${APACHE_SITE:-/etc/apache2/sites-available/jsbach.conf}"
-SERVICE_DEST="${SERVICE_DEST:-/etc/systemd/system/jsbach_srv.service}"
-ARRANQUE_DEST="${ARRANQUE_DEST:-/etc/systemd/system/jsbach-arranque.service}"
-REGISTRE="${REGISTRE:-/etc/jsbach/instalacio.conf}"
+DESTI_FINAL="${DESTI_FINAL:-/usr/local/DVelazquez}"
+APACHE_SITE="${APACHE_SITE:-/etc/apache2/sites-available/dvelazquez.conf}"
+SERVICE_DEST="${SERVICE_DEST:-/etc/systemd/system/dvelazquez_srv.service}"
+ARRANQUE_DEST="${ARRANQUE_DEST:-/etc/systemd/system/dvelazquez-arranque.service}"
+REGISTRE="${REGISTRE:-/etc/dvelazquez/instalacio.conf}"
 PAQUETS_NO_UBUNTU="${PAQUETS_NO_UBUNTU:-apache2 apache2-utils socat sqlite3}"
 DEPENDENCIES_NO_UBUNTU="${DEPENDENCIES_NO_UBUNTU:-apache2-bin apache2-data libapr1t64 libaprutil1t64 libaprutil1-dbd-sqlite3 libaprutil1-ldap liblua5.4-0 ssl-cert}"
 MODULS_NO_UBUNTU="${MODULS_NO_UBUNTU:-cgi cgid auth_form session session_cookie session_crypto request ssl rewrite headers}"
 FRASE_DESINSTALAR="${FRASE_DESINSTALAR:-Si estoy seguro de que deseo borrarlo}"
 APPS="${APPS:-socat sqlite3 apache2 apache2-utils netcat-openbsd iproute2 iptables dhcpcd-base openssl dnsmasq-base tftpd-hpa}"
-LOG_DESINSTALAR="${LOG_DESINSTALAR:-/var/log/jsbach-desinstalacio.log}"
-DIR_ETC="/etc/jsbach"
-DIR_LOG="/var/log/jsbach"
-DIR_DADES="/var/lib/jsbach"
-DIR_RUN="/run/jsbach"
-DIR_TEMPORAL="/run/jsbach-desinstalacio"
-UNITAT="jsbach-desinstalacio"
+LOG_DESINSTALAR="${LOG_DESINSTALAR:-/var/log/dvelazquez-desinstalacio.log}"
+DIR_ETC="/etc/dvelazquez"
+DIR_LOG="/var/log/dvelazquez"
+DIR_DADES="/var/lib/dvelazquez"
+DIR_RUN="/run/dvelazquez"
+DIR_TEMPORAL="/run/dvelazquez-desinstalacio"
+UNITAT="dvelazquez-desinstalacio"
 
 ######################################################################
 ###  Qué hay que deshacer
@@ -60,7 +60,7 @@ fnc_registre_historial() {
 				ordre = ordre " " w[i]
 			}
 			ordre = ordre " "
-			# Hace falta algún paquete propio de JSBach (no solo herramientas de Ubuntu)
+			# Hace falta algún paquete propio de DVelázquez (no solo herramientas de Ubuntu)
 			if (ordre !~ / (socat|sqlite3|apache2|apache2-utils) /) ordre = ""
 			next
 		}
@@ -119,8 +119,8 @@ fnc_simula_purge() {
 	apt-get -s purge "$@" 2>/dev/null | awk '/^(Purg|Remv) / {sub(/:.*/, "", $2); print $2}' | sort -u
 }
 
-# Paquetes a desinstalar: los que instaló JSBach, siguen instalados y se
-# pueden quitar sin llevarse ningún paquete que no sea de JSBach
+# Paquetes a desinstalar: los que instaló DVelázquez, siguen instalados y se
+# pueden quitar sin llevarse ningún paquete que no sea de DVelázquez
 fnc_paquets() {
 	local p propis aliens
 	propis=$( (fnc_registre paquet; fnc_registre dep) | sort -u)
@@ -147,8 +147,8 @@ fnc_pla() {
 	grep '^es-mante ' <<< "$paquets" | while read -r _ p m; do echo "es-mante|$p (lo necesita: $m)"; done
 	paquets=$(grep -v '^es-mante ' <<< "$paquets")
 	echo "router|Detiene Enrutar, LAN (y el servidor DHCP) y WAN: quita el NAT y los bridges (br0...), vuelve a activar el IPv6 y el NetworkManager"
-	echo "servei|jsbach_srv y jsbach-arranque (se detienen y se borran), con la configuración guardada"
-	echo "web|Sitio jsbach de Apache, certificado HTTPS y clave de sesión"
+	echo "servei|dvelazquez_srv y dvelazquez-arranque (se detienen y se borran), con la configuración guardada"
+	echo "web|Sitio dvelazquez de Apache, certificado HTTPS y clave de sesión"
 	for p in $paquets; do echo "paquet|$p"; done
 	if ! grep -qx apache2 <<< "$paquets"; then
 		for m in $(fnc_registre modul); do
@@ -165,10 +165,10 @@ fnc_pla() {
 ###  Pasos
 ######################################################################
 
-# Orden al CLI de JSBach directamente (sin el servicio)
+# Orden al CLI de DVelázquez directamente (sin el servicio)
 fnc_cli() {
-	[ -x "$DESTI_FINAL/system/jsbach_cli" ] || return 0
-	echo "$*" | timeout 90 "$DESTI_FINAL/system/jsbach_cli" 2>&1 | sed 's/^/   /'
+	[ -x "$DESTI_FINAL/system/dvelazquez_cli" ] || return 0
+	echo "$*" | timeout 90 "$DESTI_FINAL/system/dvelazquez_cli" 2>&1 | sed 's/^/   /'
 }
 
 fnc_atura_router() {
@@ -179,28 +179,28 @@ fnc_atura_router() {
 	fnc_cli wan aturar
 	# Servidores DHCP y TFTP de la LAN (por si la LAN no se ha podido detener)
 	fnc_cli gestio tftp aturar
-	systemctl stop jsbach-dhcp jsbach-tftp jsbach-tftp-auto.path 2>/dev/null
-	systemctl reset-failed jsbach-dhcp jsbach-tftp jsbach-tftp-auto.path jsbach-tftp-auto.service 2>/dev/null
+	systemctl stop dvelazquez-dhcp dvelazquez-tftp dvelazquez-tftp-auto.path 2>/dev/null
+	systemctl reset-failed dvelazquez-dhcp dvelazquez-tftp dvelazquez-tftp-auto.path dvelazquez-tftp-auto.service 2>/dev/null
 	while read -r -a regla; do
 		regla[0]="-D"
 		iptables "${regla[@]}" 2>/dev/null
-	done < <(iptables -S INPUT 2>/dev/null | grep -- "-j JSBACH_TFTP")
-	iptables -F JSBACH_TFTP 2>/dev/null && iptables -X JSBACH_TFTP 2>/dev/null
+	done < <(iptables -S INPUT 2>/dev/null | grep -- "-j DVELAZQUEZ_TFTP")
+	iptables -F DVELAZQUEZ_TFTP 2>/dev/null && iptables -X DVELAZQUEZ_TFTP 2>/dev/null
 
 	# Por si algo ha quedado a medias
 	while read -r -a regla; do
 		regla[0]="-D"
 		iptables -t nat "${regla[@]}" 2>/dev/null
-	done < <(iptables -t nat -S POSTROUTING 2>/dev/null | grep -- "--comment jsbach-nat")
+	done < <(iptables -t nat -S POSTROUTING 2>/dev/null | grep -- "--comment dvelazquez-nat")
 	# Bridges de la LAN (br0 y los que haya creado "lan iniciar": br1, br2...)
-	for br in br0 $(cat /run/jsbach/bridges 2>/dev/null); do
+	for br in br0 $(cat /run/dvelazquez/bridges 2>/dev/null); do
 		[ -d "/sys/class/net/$br/bridge" ] && ip link del "$br"
 	done
-	rm -f /run/jsbach/bridges
+	rm -f /run/dvelazquez/bridges
 	[ -f "$DESTI_FINAL/scripts/wan/wan.conf" ] && \
 		wan_int=$(sed -n 's/^WAN_INT=["]\{0,1\}\([^"]*\)["]\{0,1\}$/\1/p' "$DESTI_FINAL/scripts/wan/wan.conf" | head -1)
 	if [ -n "$wan_int" ]; then
-		# Versiones antiguas: la regla de NAT no llevaba el comentario jsbach-nat
+		# Versiones antiguas: la regla de NAT no llevaba el comentario dvelazquez-nat
 		while iptables -t nat -D POSTROUTING -o "$wan_int" -j MASQUERADE 2>/dev/null; do :; done
 		if command -v dhcpcd >/dev/null; then
 			dhcpcd -k "$wan_int" >/dev/null 2>&1
@@ -221,20 +221,20 @@ fnc_atura_router() {
 }
 
 fnc_esborra_servei() {
-	echo "⚙️ Borrando los servicios jsbach_srv y jsbach-arranque..."
-	systemctl disable -q --now jsbach_srv 2>/dev/null
-	systemctl disable -q jsbach-arranque 2>/dev/null
+	echo "⚙️ Borrando los servicios dvelazquez_srv y dvelazquez-arranque..."
+	systemctl disable -q --now dvelazquez_srv 2>/dev/null
+	systemctl disable -q dvelazquez-arranque 2>/dev/null
 	rm -f "$SERVICE_DEST" "$ARRANQUE_DEST"
 	systemctl daemon-reload
-	systemctl reset-failed jsbach_srv jsbach-arranque 2>/dev/null
+	systemctl reset-failed dvelazquez_srv dvelazquez-arranque 2>/dev/null
 }
 
 fnc_esborra_web() {
 	local m l
 	echo "🌐 Borrando la web de Apache..."
-	a2dissite -q jsbach 2>/dev/null
+	a2dissite -q dvelazquez 2>/dev/null
 	rm -f "$APACHE_SITE"
-	rm -f /var/log/apache2/error_jsbach.log* /var/log/apache2/access_jsbach.log*
+	rm -f /var/log/apache2/error_dvelazquez.log* /var/log/apache2/access_dvelazquez.log*
 
 	# Si Apache se desinstala entero no hace falta tocar su configuración
 	grep -qx apache2 <<< "$PAQUETS" && return 0
@@ -245,14 +245,14 @@ fnc_esborra_web() {
 	for l in $(fnc_registre lloc); do
 		[ -e "/etc/apache2/sites-available/$l.conf" ] && a2ensite -q "$l" 2>/dev/null
 	done
-	# Servicios del sistema que JSBach había desactivado (tftpd-hpa), si el paquete sigue
+	# Servicios del sistema que DVelázquez había desactivado (tftpd-hpa), si el paquete sigue
 	for l in $(fnc_registre servei); do
 		systemctl list-unit-files "$l.service" &>/dev/null && systemctl enable -q "$l" 2>/dev/null
 	done
 	if systemctl is-active --quiet apache2; then
 		systemctl restart apache2
 	fi
-	echo "   Apache vuelve a la configuración anterior a JSBach"
+	echo "   Apache vuelve a la configuración anterior a DVelázquez"
 }
 
 fnc_esborra_fitxers() {
@@ -271,8 +271,8 @@ fnc_esborra_paquets() {
 	echo "📦 Desinstalando paquetes: $(echo $PAQUETS)"
 	DEBIAN_FRONTEND=noninteractive apt-get purge -y -q -o DPkg::Lock::Timeout=120 $PAQUETS
 
-	# Dependencias que instaló JSBach y que ya no usa nada.
-	# NO se hace "apt-get autoremove": quitaría también paquetes que no son de JSBach
+	# Dependencias que instaló DVelázquez y que ya no usa nada.
+	# NO se hace "apt-get autoremove": quitaría también paquetes que no son de DVelázquez
 	deps=$(fnc_registre dep | sort -u)
 	for i in 1 2 3; do
 		sobrants=$(comm -12 <(apt-get -s autoremove 2>/dev/null | awk '/^Remv / {sub(/:.*/, "", $2); print $2}' | sort -u) <(echo "$deps"))
@@ -288,7 +288,7 @@ fnc_esborra_paquets() {
 }
 
 fnc_desinstala() {
-	echo "===== Desinstalación de JSBach: $(date '+%F %T') ====="
+	echo "===== Desinstalación de DVelázquez: $(date '+%F %T') ====="
 	# Se calcula antes de borrar el registro
 	PAQUETS=$(fnc_paquets)
 	fnc_atura_router
@@ -297,7 +297,7 @@ fnc_desinstala() {
 	fnc_esborra_fitxers
 	fnc_esborra_paquets
 	echo ""
-	echo "✅ JSBach desinstalado. El PC vuelve a la configuración por defecto de Ubuntu."
+	echo "✅ DVelázquez desinstalado. El PC vuelve a la configuración por defecto de Ubuntu."
 	echo "   (La carpeta donde hiciste el git clone no se borra.)"
 }
 
@@ -310,10 +310,16 @@ if [[ "$EUID" -ne 0 ]]; then
 	exit 1
 fi
 
-# Nada que hacer si JSBach no está
+# Solo está la versión con el nombre anterior (JSBach): su propio desinstalador
+if [ ! -e "$DESTI_FINAL" ] && [ ! -e "$SERVICE_DEST" ] && [ -x /usr/local/JSBach/install/uninstall_jsb ]; then
+	echo "ℹ️ Está instalada la versión anterior (JSBach): se desinstala con su desinstalador"
+	exec bash /usr/local/JSBach/install/uninstall_jsb "$@"
+fi
+
+# Nada que hacer si DVelázquez no está
 if [ "$1" != "--web" ] && [ ! -e "$DESTI_FINAL" ] && [ ! -e "$SERVICE_DEST" ] && \
 	[ ! -e "$APACHE_SITE" ] && [ ! -e "$DIR_ETC" ]; then
-	echo "ℹ️ JSBach no está instalado en este PC: no hay nada que desinstalar."
+	echo "ℹ️ DVelázquez no está instalado en este PC: no hay nada que desinstalar."
 	exit 0
 fi
 
@@ -334,13 +340,13 @@ case "$1" in
 		echo "Error: la desinstalación ya está en marcha"
 		exit 1
 	fi
-	# Se copia fuera de JSBach (se borrará) y se ejecuta en una unidad propia:
-	# al detener jsbach_srv, systemd mataría todo lo que haya lanzado el servicio
+	# Se copia fuera de DVelázquez (se borrará) y se ejecuta en una unidad propia:
+	# al detener dvelazquez_srv, systemd mataría todo lo que haya lanzado el servicio
 	rm -rf "$DIR_TEMPORAL"
 	mkdir -p "$DIR_TEMPORAL"
-	cp "$DIR_INSTAL/uninstall_jsb" "$DIR_INSTAL/install_variables.conf" "$DIR_TEMPORAL/"
+	cp "$DIR_INSTAL/uninstall_dvz" "$DIR_INSTAL/install_variables.conf" "$DIR_TEMPORAL/"
 	if systemd-run --quiet --collect --no-block --unit="$UNITAT" \
-		/bin/bash -c "sleep 3; bash '$DIR_TEMPORAL/uninstall_jsb' -y >> '$LOG_DESINSTALAR' 2>&1; rm -rf '$DIR_TEMPORAL'"; then
+		/bin/bash -c "sleep 3; bash '$DIR_TEMPORAL/uninstall_dvz' -y >> '$LOG_DESINSTALAR' 2>&1; rm -rf '$DIR_TEMPORAL'"; then
 		echo "OK: desinstalación en marcha (registro en $LOG_DESINSTALAR)"
 	else
 		echo "Error: no se ha podido lanzar la desinstalación"
@@ -351,7 +357,7 @@ case "$1" in
 	fnc_desinstala
 	;;
 "")
-	echo "Se desinstalará JSBach:"
+	echo "Se desinstalará DVelázquez:"
 	fnc_pla | awk -F'|' '{printf "  - %-9s %s\n", $1, $2}'
 	echo ""
 	read -r -p "Para confirmar, escribe \"$FRASE_DESINSTALAR\": " resposta
@@ -362,7 +368,7 @@ case "$1" in
 	fnc_desinstala 2>&1 | tee -a "$LOG_DESINSTALAR"
 	;;
 *)
-	echo "Uso: sudo bash uninstall_jsb [-y|--pla]   (o sudo bash install_jsb -d [-y])"
+	echo "Uso: sudo bash uninstall_dvz [-y|--pla]   (o sudo bash install_dvz -d [-y])"
 	exit 1
 	;;
 esac

@@ -6,7 +6,7 @@
 ######################################################################
 
 # Debe coincidir con AuthUserFile del vhost de Apache
-HTPASSWD_FILE="/usr/local/JSBach/auth/jsbach.htpasswd"
+HTPASSWD_FILE="/usr/local/DVelazquez/auth/dvelazquez.htpasswd"
 USUARI_ADMIN="admin"
 CONTRASENYA_MIN=8
 

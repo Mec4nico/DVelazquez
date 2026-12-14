@@ -1,9 +1,9 @@
 #!/bin/bash
 
 ######################################################################
-###  DEBUG-LOG: registro de todo lo que pasa por el servicio jsbach
+###  DEBUG-LOG: registro de todo lo que pasa por el servicio dvelazquez
 ###
-###  jsbach_cli registra cada orden recibida y, mientras se ejecuta, los
+###  dvelazquez_cli registra cada orden recibida y, mientras se ejecuta, los
 ###  comandos de Linux que lanzan los scripts (ip, bridge, iptables...)
 ###  con su salida, los errores y el código de retorno.
 ###
@@ -19,21 +19,21 @@
 ###           RES respuesta enviada al cliente
 ###           SER error del propio script (stderr de bash)
 ###           END fin de la orden           extra = código, text = duración en ms
-###    id     PID del jsbach_cli (agrupa las líneas de una misma orden)
+###    id     PID del dvelazquez_cli (agrupa las líneas de una misma orden)
 ###    classe A = acción, C = consulta (estat, mostrar...)
 ######################################################################
 
-LOG_DEBUG="${LOG_DEBUG:-/var/log/jsbach/debug.log}"
+LOG_DEBUG="${LOG_DEBUG:-/var/log/dvelazquez/debug.log}"
 LOG_DEBUG_MAX=2097152           # 2 MB: entonces se rota a debug.log.1
 LOG_LINIES_SORTIDA=40           # líneas de salida que se guardan por comando
 
 # Comandos de Linux que se registran
-JSBACH_COMANDES_LOG="ip bridge iptables sysctl sqlite3 dhcpcd nmcli resolvectl systemctl systemd-run ping"
+DVELAZQUEZ_COMANDES_LOG="ip bridge iptables sysctl sqlite3 dhcpcd nmcli resolvectl systemctl systemd-run ping"
 
 fnc_debug_escriu() {
 	local data
 	printf -v data '%(%F %T)T' -1
-	printf '%s|%s|%s|%s|%s|%s\n' "$data" "$1" "$JSBACH_LOG_ID" "$JSBACH_LOG_CLASSE" "$2" "$3" >> "$LOG_DEBUG" 2>/dev/null
+	printf '%s|%s|%s|%s|%s|%s\n' "$data" "$1" "$DVELAZQUEZ_LOG_ID" "$DVELAZQUEZ_LOG_CLASSE" "$2" "$3" >> "$LOG_DEBUG" 2>/dev/null
 }
 
 # Registra el contenido de un fichero línea a línea (como máximo LOG_LINIES_SORTIDA)
@@ -79,7 +79,7 @@ fnc_debug_comanda() {
 
 	cat "$o"
 	# El stderr que solo iría al registro del script ya se ha guardado
-	[ /proc/self/fd/2 -ef "$JSBACH_LOG_SERR" ] || cat "$e" >&2
+	[ /proc/self/fd/2 -ef "$DVELAZQUEZ_LOG_SERR" ] || cat "$e" >&2
 	rm -f "$o" "$e"
 	return "$rc"
 }
@@ -104,33 +104,33 @@ fnc_debug_executa() {
 		mv -f "$LOG_DEBUG" "$LOG_DEBUG.1"
 	fi
 
-	JSBACH_LOG_ID=$$
-	JSBACH_LOG_CLASSE=$(fnc_debug_classe "$ordre")
-	JSBACH_LOG_SERR=$(mktemp)
+	DVELAZQUEZ_LOG_ID=$$
+	DVELAZQUEZ_LOG_CLASSE=$(fnc_debug_classe "$ordre")
+	DVELAZQUEZ_LOG_SERR=$(mktemp)
 	out=$(mktemp)
 
 	# Los comandos se sustituyen por funciones que los registran; los
 	# scripts hijos (wan, lan, enrutar...) las heredan con export -f
-	for c in $JSBACH_COMANDES_LOG; do
+	for c in $DVELAZQUEZ_COMANDES_LOG; do
 		eval "$c() { fnc_debug_comanda $c \"\$@\"; }"
 		export -f "$c"
 	done
 	export -f fnc_debug_comanda fnc_debug_escriu fnc_debug_fitxer
-	export LOG_DEBUG LOG_LINIES_SORTIDA JSBACH_LOG_ID JSBACH_LOG_CLASSE JSBACH_LOG_SERR
+	export LOG_DEBUG LOG_LINIES_SORTIDA DVELAZQUEZ_LOG_ID DVELAZQUEZ_LOG_CLASSE DVELAZQUEZ_LOG_SERR
 
 	fnc_debug_escriu REQ "" "$ordre"
 	inici=${EPOCHREALTIME//[.,]/}
 
-	"$@" > "$out" 2> "$JSBACH_LOG_SERR"
+	"$@" > "$out" 2> "$DVELAZQUEZ_LOG_SERR"
 	rc=$?
 
 	cat "$out"
 	fnc_debug_fitxer RES "" "$out"
-	fnc_debug_fitxer SER "" "$JSBACH_LOG_SERR"
+	fnc_debug_fitxer SER "" "$DVELAZQUEZ_LOG_SERR"
 	fnc_debug_escriu END "$rc" "$(( (${EPOCHREALTIME//[.,]/} - inici) / 1000 ))"
 
-	cat "$JSBACH_LOG_SERR" >&2
-	rm -f "$out" "$JSBACH_LOG_SERR"
+	cat "$DVELAZQUEZ_LOG_SERR" >&2
+	rm -f "$out" "$DVELAZQUEZ_LOG_SERR"
 	return "$rc"
 }
 

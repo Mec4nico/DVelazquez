@@ -1,6 +1,6 @@
 <style>
 /* ==================================================================
-   JSBach - sistema de diseño (estilo limpio tipo UniFi)
+   DVelázquez - sistema de diseño (estilo limpio tipo UniFi)
    ================================================================== */
 :root {
   --bg: #eef0f3;
@@ -543,6 +543,10 @@ html[data-tema="fosc"] .tema-nuvol { opacity: 0; }
 /* Modo oscuro: se aplica antes de pintar la página (sin parpadeo). Se elige con
    el interruptor de la barra superior y se guarda en este navegador */
 (function(){ try {
-  if (localStorage.getItem('jsbach-tema') === 'fosc') document.documentElement.setAttribute('data-tema', 'fosc');
+  if (localStorage.getItem('dvelazquez-tema') === null && localStorage.getItem('jsbach-tema') !== null) {
+    localStorage.setItem('dvelazquez-tema', localStorage.getItem('jsbach-tema'));
+    localStorage.removeItem('jsbach-tema');
+  }
+  if (localStorage.getItem('dvelazquez-tema') === 'fosc') document.documentElement.setAttribute('data-tema', 'fosc');
 } catch (e) {} })();
 </script>

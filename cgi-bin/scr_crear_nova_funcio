@@ -42,8 +42,8 @@ done
 if [ -f "$FITXER_INDEX" ]; then
     # Preparar el bloque de función y botón con las variables sustituidas
     BLOC_FUNCIO="echo \"function $NOM(){\"\\n"
-    BLOC_FUNCIO+="echo \"window.top.frames['menu'].location.href='/jsbach/$NOM/$NOM-menu.cgi';\"\\n"
-    BLOC_FUNCIO+="echo \"window.top.frames['body'].location.href='/jsbach/$NOM/$NOM.cgi?comand=estat&';\"\\n"
+    BLOC_FUNCIO+="echo \"window.top.frames['menu'].location.href='/dvelazquez/$NOM/$NOM-menu.cgi';\"\\n"
+    BLOC_FUNCIO+="echo \"window.top.frames['body'].location.href='/dvelazquez/$NOM/$NOM.cgi?comand=estat&';\"\\n"
     BLOC_FUNCIO+="echo \"}\"\\n"
     BLOC_FUNCIO+="#nova funcio"
 
@@ -54,8 +54,8 @@ if [ -f "$FITXER_INDEX" ]; then
     # Sustituir #nova funcio
     sed -i "/#nova funcio/c\\
 echo \"function $NOM(){\"\\n\
-echo \"window.top.frames['menu'].location.href='/jsbach/$NOM/$NOM-menu.cgi';\"\\n\
-echo \"window.top.frames['body'].location.href='/jsbach/$NOM/$NOM.cgi?comand=estat&';\"\\n\
+echo \"window.top.frames['menu'].location.href='/dvelazquez/$NOM/$NOM-menu.cgi';\"\\n\
+echo \"window.top.frames['body'].location.href='/dvelazquez/$NOM/$NOM.cgi?comand=estat&';\"\\n\
 echo \"}\"\\n\
 #nova funcio" "$FITXER_INDEX"
 

@@ -20,10 +20,10 @@
 #   estat                                    clave|valor (actiu, vlans, concessions)
 #   aplicar                                  vuelve a generar la configuración y reinicia el servidor
 
-DHCP_UNITAT="jsbach-dhcp"
-DHCP_DIR_RUN="/run/jsbach"
+DHCP_UNITAT="dvelazquez-dhcp"
+DHCP_DIR_RUN="/run/dvelazquez"
 DHCP_CONF="$DHCP_DIR_RUN/dhcp.conf"
-DHCP_DIR_DADES="/var/lib/jsbach"
+DHCP_DIR_DADES="/var/lib/dvelazquez"
 DHCP_LEASES="$DHCP_DIR_DADES/dhcp.leases"
 DHCP_DNSMASQ="/usr/sbin/dnsmasq"
 DHCP_DNS_DEFECTE="1.1.1.1,8.8.8.8"
@@ -297,7 +297,7 @@ fnc_dhcp_aplicar() {
 		return 1
 	fi
 
-	conf="# Generado por JSBach (lan dhcp): no lo edites a mano
+	conf="# Generado por DVelázquez (lan dhcp): no lo edites a mano
 port=0
 dhcp-authoritative
 dhcp-leasefile=$DHCP_LEASES
@@ -336,9 +336,9 @@ dhcp-option=tag:$tag,option:dns-server,$dns
 
 	fnc_dhcp_actiu && systemctl stop "$DHCP_UNITAT"
 	systemctl reset-failed "$DHCP_UNITAT" 2>/dev/null
-	# Unidad propia: no depende de jsbach_srv (si se reinicia el servicio, el DHCP sigue)
+	# Unidad propia: no depende de dvelazquez_srv (si se reinicia el servicio, el DHCP sigue)
 	systemd-run --quiet --collect --unit="$DHCP_UNITAT" \
-		--description="JSBach: servidor DHCP de la LAN" \
+		--description="DVelázquez: servidor DHCP de la LAN" \
 		"$DHCP_DNSMASQ" --keep-in-foreground --conf-file="$DHCP_CONF"
 	sleep 0.5
 	if fnc_dhcp_actiu; then

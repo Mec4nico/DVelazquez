@@ -19,16 +19,16 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
 			iface=$(fnc_web_camp iface)
 			[ -z "$iface" ] && iface=$(fnc_web_camp vid)
 			iface=$(fnc_lan_iface "$iface")
-			resposta=$(fnc_jsbach lan dhcp guardar "$iface" "$(fnc_web_camp actiu)" "$(fnc_web_camp inici)" \
+			resposta=$(fnc_dvelazquez lan dhcp guardar "$iface" "$(fnc_web_camp actiu)" "$(fnc_web_camp inici)" \
 				"$(fnc_web_camp fi)" "$(fnc_web_camp hores)" "$(fnc_web_camp dns | tr -d ' ')")
 			[[ "$resposta" == OK* ]] && fnc_web_redirigeix "lan_dhcp.cgi?ok=desat&iface=$iface#if-${iface//./_}" || ERROR="$resposta"
 			;;
 		reservar)
-			resposta=$(fnc_jsbach lan dhcp reservar "$(fnc_web_camp mac | tr -d ' ')" "$(fnc_web_camp ip | tr -d ' ')" "$(fnc_web_camp nom | tr -d ' ')")
+			resposta=$(fnc_dvelazquez lan dhcp reservar "$(fnc_web_camp mac | tr -d ' ')" "$(fnc_web_camp ip | tr -d ' ')" "$(fnc_web_camp nom | tr -d ' ')")
 			[[ "$resposta" == OK* ]] && fnc_web_redirigeix "lan_dhcp.cgi?ok=reservat#reserves" || ERROR="$resposta"
 			;;
 		alliberar)
-			resposta=$(fnc_jsbach lan dhcp alliberar "$(fnc_web_camp mac)")
+			resposta=$(fnc_dvelazquez lan dhcp alliberar "$(fnc_web_camp mac)")
 			[[ "$resposta" == OK* ]] && fnc_web_redirigeix "lan_dhcp.cgi?ok=alliberat#reserves" || ERROR="$resposta"
 			;;
 		*)
@@ -44,21 +44,21 @@ declare -A D_ACTIU=() D_INICI=() D_FI=() D_HORES=() D_DNS=() ESTAT=()
 while IFS='|' read -r iface actiu inici fi hores dns; do
 	[ -n "$iface" ] || continue
 	D_ACTIU[$iface]="$actiu"; D_INICI[$iface]="$inici"; D_FI[$iface]="$fi"; D_HORES[$iface]="$hores"; D_DNS[$iface]="$dns"
-done < <(fnc_jsbach lan dhcp mostrar)
+done < <(fnc_dvelazquez lan dhcp mostrar)
 while IFS='|' read -r clau valor; do
 	[ -n "$clau" ] && ESTAT[$clau]="$valor"
-done < <(fnc_jsbach lan dhcp estat)
+done < <(fnc_dvelazquez lan dhcp estat)
 
 declare -A RESERVA_IP=()
-mapfile -t RESERVES < <(fnc_jsbach lan dhcp reserves | grep '|')
+mapfile -t RESERVES < <(fnc_dvelazquez lan dhcp reserves | grep '|')
 for r in "${RESERVES[@]}"; do
 	IFS='|' read -r mac ip nom iface <<< "$r"
 	RESERVA_IP[$mac]="$ip"
 done
-mapfile -t CONCESSIONS < <(fnc_jsbach lan dhcp concessions | grep '|' | sort -t'|' -k2,2V)
+mapfile -t CONCESSIONS < <(fnc_dvelazquez lan dhcp concessions | grep '|' | sort -t'|' -k2,2V)
 
 lan_activa=0
-[ "$(fnc_jsbach lan estat | head -n 1)" = "ACTIVAT" ] && lan_activa=1
+[ "$(fnc_dvelazquez lan estat | head -n 1)" = "ACTIVAT" ] && lan_activa=1
 
 # Tiempo que falta hasta una fecha (epoch): "11 h 52 min"
 fnc_dhcp_falta() {
@@ -113,10 +113,10 @@ echo "<div class=\"stat-row\"><span class=\"muted\">Equipos con IP</span><b>${ES
 echo "<div class=\"stat-row\"><span class=\"muted\">Reservas (IP fija)</span><b>${ESTAT[reserves]:-0}</b></div>"
 if [ "$lan_activa" != "1" ]; then
 	echo "<div class=\"msg-avis\">La LAN está detenida: el servidor DHCP arrancará al iniciarla."
-	echo " <a class=\"btn btn-sm\" href=\"/jsbach/lan/lan.cgi?comand=iniciar\">Iniciar la LAN</a></div>"
+	echo " <a class=\"btn btn-sm\" href=\"/dvelazquez/lan/lan.cgi?comand=iniciar\">Iniciar la LAN</a></div>"
 elif [ "$n_vlans" -gt 0 ] && [ "${ESTAT[actiu]}" != "1" ]; then
 	echo "<div class=\"msg-avis\">Hay interfaces con DHCP activado pero el servidor no está en marcha (¿se creó la interfaz con la LAN activa?)."
-	echo " <a class=\"btn btn-sm\" href=\"/jsbach/lan/lan.cgi?comand=reiniciar\">Reiniciar la LAN</a></div>"
+	echo " <a class=\"btn btn-sm\" href=\"/dvelazquez/lan/lan.cgi?comand=reiniciar\">Reiniciar la LAN</a></div>"
 fi
 echo "<p class=\"muted\">Como en un router con switch gestionado, el DHCP es <b>por VLAN</b> (cada interfaz <span class=\"mono\">&lt;bridge&gt;.&lt;VID&gt;</span> tiene su red y su rango): cada puerto recibe las direcciones de la VLAN que tiene como <b>untagged</b> (PCs, impresoras...), y en un puerto <b>trunk</b> cada VLAN tagged recibe las suyas (switch, punto de acceso). Para dar DHCP a un puerto, asígnale la VLAN en <a href=\"lan_configurar_bridge.cgi\">LAN → Switch → Puertos</a>.</p>"
 echo "</div>"

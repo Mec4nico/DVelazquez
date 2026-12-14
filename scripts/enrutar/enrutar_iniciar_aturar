@@ -1,12 +1,12 @@
 #!/bin/bash
 
 # Enrutamiento: reenvío IPv4 + NAT (MASQUERADE) de la LAN hacia la WAN.
-# Las reglas de JSBach llevan el comentario $ENRUTAR_COMENTARI para poder
+# Las reglas de DVelázquez llevan el comentario $ENRUTAR_COMENTARI para poder
 # borrarlas todas aunque se haya cambiado la interfaz WAN.
 
-ENRUTAR_COMENTARI="jsbach-nat"
+ENRUTAR_COMENTARI="dvelazquez-nat"
 
-# Borra todas las reglas MASQUERADE de JSBach (y la forma antigua sin
+# Borra todas las reglas MASQUERADE de DVelázquez (y la forma antigua sin
 # comentario en la WAN actual)
 fnc_enrutar_esborra_nat() {
 	local regla

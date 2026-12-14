@@ -21,9 +21,9 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
 		echo "Error: acción desconocida"
 	else
 		echo ""
-		fnc_jsbach config guardar
+		fnc_dvelazquez config guardar
 	fi
 else
 	echo ""
-	fnc_jsbach config estat
+	fnc_dvelazquez config estat
 fi

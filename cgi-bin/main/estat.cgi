@@ -13,25 +13,25 @@ fnc_web_titol "Panel" "Resumen del estado del router"
 declare -A CONFIG=()
 while IFS='|' read -r clau valor; do
 	[ -n "$clau" ] && CONFIG[$clau]="$valor"
-done < <(fnc_jsbach config estat)
+done < <(fnc_dvelazquez config estat)
 if [ "${CONFIG[guardada]}" != "1" ]; then
 	echo "<div class=\"msg-avis\">No hay ninguna configuración guardada: si se reinicia el router arrancará con la configuración por defecto. Pulsa <b>Guardar Config</b> (arriba a la derecha) para conservar la actual.</div>"
 elif [ "${CONFIG[canvis]}" = "1" ]; then
 	echo "<div class=\"msg-avis\">Hay cambios sin guardar: si se reinicia el router se perderán y volverá la configuración guardada el $(fnc_web_html "${CONFIG[data]}"). Pulsa <b>Guardar Config</b> (arriba a la derecha) para conservarlos.</div>"
 fi
 
-estat_wan=$(fnc_jsbach wan estat | head -n 1)
-detall_enr=$(fnc_jsbach enrutar estat detall)
+estat_wan=$(fnc_dvelazquez wan estat | head -n 1)
+detall_enr=$(fnc_dvelazquez enrutar estat detall)
 estat_enr=$(head -n 1 <<< "$detall_enr")
 grep -qx 'nat|1' <<< "$detall_enr" && nat_enr="Sí (MASQUERADE)" || nat_enr="No"
-estat_lan=$(fnc_jsbach lan estat | head -n 1)
-read -r wan_mode wan_int _ <<< "$(fnc_jsbach wan configurar mostrar parametres)"
+estat_lan=$(fnc_dvelazquez lan estat | head -n 1)
+read -r wan_mode wan_int _ <<< "$(fnc_dvelazquez wan configurar mostrar parametres)"
 wan_ip=$(ip -4 -br addr show dev "$wan_int" 2>/dev/null | awk '{print $3}')
 
 declare -A DHCP_ESTAT=()
 while IFS='|' read -r clau valor; do
 	[ -n "$clau" ] && DHCP_ESTAT[$clau]="$valor"
-done < <(fnc_jsbach lan dhcp estat)
+done < <(fnc_dvelazquez lan dhcp estat)
 if [ "${DHCP_ESTAT[actiu]}" = "1" ]; then
 	txt_dhcp="Activo · $(tr ',' '\n' <<< "${DHCP_ESTAT[vlans]}" | grep -c .) VLAN(s), ${DHCP_ESTAT[concessions]:-0} equipo(s)"
 else
@@ -61,7 +61,7 @@ done
     <div class="card-head"><span class="stat-label">LAN</span>$(fnc_web_badge "$estat_lan")</div>
     <div class="stat-row"><span class="muted">VLANs</span><b>${#IF_LIST[@]}</b> <span class="muted">en ${#BRIDGES[@]} bridge(s)</span></div>
     <div class="stat-row"><span class="muted">Puertos físicos LAN</span><b>$ports_lan</b></div>
-    <div class="stat-row"><span class="muted">DHCP</span><a href="/jsbach/lan/lan_dhcp.cgi"><b>$(fnc_web_html "$txt_dhcp")</b></a></div>
+    <div class="stat-row"><span class="muted">DHCP</span><a href="/dvelazquez/lan/lan_dhcp.cgi"><b>$(fnc_web_html "$txt_dhcp")</b></a></div>
   </div>
 </div>
 EOM
@@ -71,7 +71,7 @@ fnc_lan_frontal_resum
 fnc_lan_llegenda
 echo "</div>"
 
-echo "<div class=\"card card-bridge\"><div class=\"card-head\"><h3>VLANs $(fnc_web_tipus bridge)</h3><a class=\"btn btn-sm\" href=\"/jsbach/lan/lan_configurar_vlan.cgi\">Gestionar</a></div>"
+echo "<div class=\"card card-bridge\"><div class=\"card-head\"><h3>VLANs $(fnc_web_tipus bridge)</h3><a class=\"btn btn-sm\" href=\"/dvelazquez/lan/lan_configurar_vlan.cgi\">Gestionar</a></div>"
 echo "<table><tr><th>Nombre</th><th>VID</th><th>Interfaz bridge</th><th>Red</th><th>Puertos físicos</th></tr>"
 for iface in "${IF_LIST[@]}"; do
 	echo "<tr><td><b>$(fnc_web_html "${IF_NOM[$iface]}")</b></td><td>${IF_VID[$iface]}</td><td class=\"mono\">$iface</td><td class=\"mono\">$(fnc_web_html "${IF_XARXA[$iface]}")</td><td>$(fnc_lan_ports_mini "$iface")</td></tr>"

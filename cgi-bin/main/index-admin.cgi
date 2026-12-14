@@ -4,8 +4,8 @@ echo "Content-Type:text/html;charset=utf-8"
 echo ""
 source ../../scripts/utils/web_usuaris
 
-PROMPT=$(fnc_jsbach prompt)
-grep -qx 'canvis|1' <<< "$(fnc_jsbach config estat)" && CLASSE_CONFIG=" pendent" || CLASSE_CONFIG=""
+PROMPT=$(fnc_dvelazquez prompt)
+grep -qx 'canvis|1' <<< "$(fnc_dvelazquez config estat)" && CLASSE_CONFIG=" pendent" || CLASSE_CONFIG=""
 NOM_HOST=$(hostname 2>/dev/null)
 
 echo "<!DOCTYPE html>"
@@ -16,36 +16,36 @@ echo "<title>Administrando el router</title>"
 
 cat ../utils/styles.css
 
-echo "<script src='/jsbach/utils/jsbach.js' defer></script>"
+echo "<script src='/dvelazquez/utils/dvelazquez.js' defer></script>"
 echo "</head>"
 echo "<body class='topbar'>"
 
 echo "<script>"
 
 echo "function inici(){"
-echo "window.top.frames['menu'].location.href='/jsbach/main/blanc.cgi';"
-echo "window.top.frames['body'].location.href='/jsbach/main/estat.cgi';"
+echo "window.top.frames['menu'].location.href='/dvelazquez/main/blanc.cgi';"
+echo "window.top.frames['body'].location.href='/dvelazquez/main/estat.cgi';"
 echo "}"
 
 echo "function wan(){"
-echo "window.top.frames['menu'].location.href='/jsbach/wan/wan-menu.cgi';"
-echo "window.top.frames['body'].location.href='/jsbach/wan/wan.cgi?comand=estat&';"
+echo "window.top.frames['menu'].location.href='/dvelazquez/wan/wan-menu.cgi';"
+echo "window.top.frames['body'].location.href='/dvelazquez/wan/wan.cgi?comand=estat&';"
 echo "}"
 echo "function enrutar(){"
-echo "window.top.frames['menu'].location.href='/jsbach/enrutar/enrutar-menu.cgi';"
-echo "window.top.frames['body'].location.href='/jsbach/enrutar/enrutar.cgi?comand=estat&';"
+echo "window.top.frames['menu'].location.href='/dvelazquez/enrutar/enrutar-menu.cgi';"
+echo "window.top.frames['body'].location.href='/dvelazquez/enrutar/enrutar.cgi?comand=estat&';"
 echo "}"
 echo "function lan(){"
-echo "window.top.frames['menu'].location.href='/jsbach/lan/lan-menu.cgi';"
-echo "window.top.frames['body'].location.href='/jsbach/lan/lan.cgi?comand=estat&';"
+echo "window.top.frames['menu'].location.href='/dvelazquez/lan/lan-menu.cgi';"
+echo "window.top.frames['body'].location.href='/dvelazquez/lan/lan.cgi?comand=estat&';"
 echo "}"
 echo "function gestio(){"
-echo "window.top.frames['menu'].location.href='/jsbach/gestio/gestio-menu.cgi';"
-echo "window.top.frames['body'].location.href='/jsbach/gestio/gestio_tftp.cgi';"
+echo "window.top.frames['menu'].location.href='/dvelazquez/gestio/gestio-menu.cgi';"
+echo "window.top.frames['body'].location.href='/dvelazquez/gestio/gestio_tftp.cgi';"
 echo "}"
 echo "function debuglog(){"
-echo "window.top.frames['menu'].location.href='/jsbach/debug/debug-menu.cgi';"
-echo "window.top.frames['body'].location.href='/jsbach/debug/debug.cgi';"
+echo "window.top.frames['menu'].location.href='/dvelazquez/debug/debug-menu.cgi';"
+echo "window.top.frames['body'].location.href='/dvelazquez/debug/debug.cgi';"
 echo "}"
 #nova funcio
 
@@ -53,7 +53,7 @@ echo "</script>"
 
 /bin/cat <<EOM
 <div class="topbar-inner">
-  <div class="brand"><span class="brand-logo">J</span> JSBach <small>$(fnc_web_html "$NOM_HOST") · $(fnc_web_html "$PROMPT")</small></div>
+  <div class="brand"><span class="brand-logo">D</span> DVelázquez <small>$(fnc_web_html "$NOM_HOST") · $(fnc_web_html "$PROMPT")</small></div>
   <nav class="topnav">
 EOM
 
@@ -100,7 +100,7 @@ function aplicaTema(fosc){
 }
 function canviaTema(){
   var fosc = document.documentElement.getAttribute('data-tema') !== 'fosc';
-  try { localStorage.setItem('jsbach-tema', fosc ? 'fosc' : 'clar'); } catch (e) {}
+  try { localStorage.setItem('dvelazquez-tema', fosc ? 'fosc' : 'clar'); } catch (e) {}
   aplicaTema(fosc);
 }
 aplicaTema(document.documentElement.getAttribute('data-tema') === 'fosc');
@@ -116,7 +116,7 @@ function pintaConfig(t){
   else b.title = 'No se ha guardado nunca: si se reinicia el router arrancará con la configuración por defecto';
 }
 function estatConfig(){
-  fetch('/jsbach/config/config.cgi', {cache: 'no-store', credentials: 'same-origin'})
+  fetch('/dvelazquez/config/config.cgi', {cache: 'no-store', credentials: 'same-origin'})
     .then(function(r){ return r.ok ? r.text() : ''; })
     .then(function(t){ if (t) pintaConfig(t); })
     .catch(function(){});
@@ -124,7 +124,7 @@ function estatConfig(){
 function desaConfig(){
   var b = document.getElementById('desa-config'), txt = b.querySelector('.txt');
   b.disabled = true; txt.textContent = 'Guardando...';
-  fetch('/jsbach/config/config.cgi', {method: 'POST', credentials: 'same-origin',
+  fetch('/dvelazquez/config/config.cgi', {method: 'POST', credentials: 'same-origin',
       headers: {'Content-Type': 'application/x-www-form-urlencoded'}, body: 'accio=guardar'})
     .then(function(r){ return r.text().then(function(t){ return {ok: r.ok, t: t}; }); })
     .then(function(r){
@@ -132,7 +132,7 @@ function desaConfig(){
         b.classList.remove('pendent'); b.classList.add('desat');
         txt.textContent = 'Guardado \u2713';
         var cos = window.top.frames['body'];
-        try { if (cos.location.pathname === '/jsbach/main/estat.cgi') cos.location.reload(); } catch (e) {}
+        try { if (cos.location.pathname === '/dvelazquez/main/estat.cgi') cos.location.reload(); } catch (e) {}
       } else {
         b.classList.add('error'); txt.textContent = 'Error al guardar';
         alert(r.t.trim() || 'No se ha podido guardar la configuración');

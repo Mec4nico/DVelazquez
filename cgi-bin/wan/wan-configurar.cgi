@@ -23,8 +23,8 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
 		ERROR="Elige el puerto WAN."
 	else
 		case "$mode" in
-		dhcp) resposta=$(fnc_jsbach wan configurar guardar dhcp "$int") ;;
-		manual) resposta=$(fnc_jsbach wan configurar guardar manual "$int" "$ip" "$pe" "$dns") ;;
+		dhcp) resposta=$(fnc_dvelazquez wan configurar guardar dhcp "$int") ;;
+		manual) resposta=$(fnc_dvelazquez wan configurar guardar manual "$int" "$ip" "$pe" "$dns") ;;
 		*) resposta="Error: modo no válido" ;;
 		esac
 		if grep -qi "error" <<< "$resposta"; then
@@ -40,7 +40,7 @@ fi
 ######################################################################
 
 fnc_lan_carregar
-read -r conf_mode conf_int conf_ip conf_pe conf_dns <<< "$(fnc_jsbach wan configurar mostrar parametres)"
+read -r conf_mode conf_int conf_ip conf_pe conf_dns <<< "$(fnc_dvelazquez wan configurar mostrar parametres)"
 
 # Si ha habido un error, se mantienen los valores que se han enviado
 if [ -n "$ERROR" ]; then

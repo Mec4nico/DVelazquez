@@ -21,10 +21,10 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
 	elif [ -n "${IF_NOM[$bridge.$vid]+x}" ]; then
 		ERROR="Ya existe la VLAN $vid en $bridge ($bridge.$vid): elige otro bridge para repetirla."
 	else
-		resposta=$(fnc_jsbach lan configurar vlan guardar "$vid" "$nom" "$ip_xarxa" "$ip_gateway" "$bridge")
+		resposta=$(fnc_dvelazquez lan configurar vlan guardar "$vid" "$nom" "$ip_xarxa" "$ip_gateway" "$bridge")
 		if grep -qi "error" <<< "$resposta"; then
 			ERROR="$resposta"
-		elif ! fnc_jsbach lan configurar vlan mostrar | grep -q "|$vid|.*|$bridge$"; then
+		elif ! fnc_dvelazquez lan configurar vlan mostrar | grep -q "|$vid|.*|$bridge$"; then
 			ERROR="No se ha podido crear la VLAN: la red o la puerta de enlace ya están en uso."
 		else
 			resposta=$(fnc_lan_desar_ports_vlan "$bridge.$vid")

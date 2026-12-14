@@ -42,7 +42,7 @@ fnc_wan_aturar() {
 	case "$WAN_MODE" in
 	dhcp)
 		dhcpcd -k "$WAN_INT"  2>&1 
-		# Si el dhcpcd ya no estaba (p. ej. un reinicio antiguo de jsbach_srv lo había
+		# Si el dhcpcd ya no estaba (p. ej. un reinicio antiguo de dvelazquez_srv lo había
 		# matado), la dirección se habría quedado en la interfaz
 		ip -4 addr flush dev "$WAN_INT" 2>/dev/null
 		sysctl -w net.ipv6.conf.all.disable_ipv6=0

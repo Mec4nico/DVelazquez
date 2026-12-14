@@ -37,10 +37,10 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
 	if ! fnc_web_mateix_origen; then
 		ERROR="Petición rechazada: origen no válido."
 	else
-		resposta=$(fnc_jsbach lan configurar vlan modificar "$iface" "$nom" "$ip_xarxa" "$ip_gateway" 2>&1)
+		resposta=$(fnc_dvelazquez lan configurar vlan modificar "$iface" "$nom" "$ip_xarxa" "$ip_gateway" 2>&1)
 		# Los errores de sqlite van a stderr y socat no los devuelve:
 		# se comprueba que los datos guardados sean los pedidos
-		desat=$(fnc_jsbach lan configurar vlan mostrar | grep "|${IF_VID[$iface]}|.*|${IF_BR[$iface]}$")
+		desat=$(fnc_dvelazquez lan configurar vlan mostrar | grep "|${IF_VID[$iface]}|.*|${IF_BR[$iface]}$")
 		if grep -qi "error" <<< "$resposta"; then
 			ERROR="$resposta"
 		elif [ "$desat" != "$nom|${IF_VID[$iface]}|$ip_xarxa|$ip_gateway|${IF_BR[$iface]}" ]; then

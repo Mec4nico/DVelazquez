@@ -12,14 +12,14 @@
 #   port5 <──>  eth0   (netns pc5)
 #
 # Los extremos wan0/port1..5 quedan en el namespace principal, donde se ejecuta
-# JSBach. Nunca se toca la interfaz real de WSL (eth0).
+# DVelázquez. Nunca se toca la interfaz real de WSL (eth0).
 #
 # Uso: sudo ./lab_wsl.sh crear|destruir|estat
 
-JSBACH="${JSBACH:-/usr/local/JSBach}"
+DVELAZQUEZ="${DVELAZQUEZ:-/usr/local/DVelazquez}"
 PORTS="wan0 port1 port2 port3 port4 port5"
 CLIENTS="pc1 pc2 pc3 pc4 pc5"
-PID_DNSMASQ="/run/jsbach-lab-dnsmasq.pid"
+PID_DNSMASQ="/run/dvelazquez-lab-dnsmasq.pid"
 
 fnc_crear() {
 	modprobe bridge 2>/dev/null
@@ -35,8 +35,8 @@ fnc_crear() {
 	ip netns exec isp dnsmasq --no-resolv --no-hosts --bind-interfaces --interface=isp0 --dhcp-authoritative \
 		--dhcp-range=203.0.113.100,203.0.113.150,255.255.255.0,1h \
 		--dhcp-option=3,203.0.113.1 --dhcp-option=6,203.0.113.1 \
-		--address=/jsbach.test/203.0.113.1 \
-		--dhcp-leasefile=/run/jsbach-lab.leases --pid-file="$PID_DNSMASQ"
+		--address=/dvelazquez.test/203.0.113.1 \
+		--dhcp-leasefile=/run/dvelazquez-lab.leases --pid-file="$PID_DNSMASQ"
 
 	# --- Clientes de la LAN ---
 	local i
@@ -48,10 +48,10 @@ fnc_crear() {
 		ip link set "port$i" up
 	done
 
-	# --- JSBach: los 6 puertos del laboratorio son los "puertos físicos" ---
-	if [ -f "$JSBACH/scripts/utils/variables.conf" ]; then
-		sed -i "s/^INTERFICIES_FISIQUES=.*/INTERFICIES_FISIQUES=\"$PORTS\"/" "$JSBACH/scripts/utils/variables.conf"
-		echo "INTERFICIES_FISIQUES=\"$PORTS\" en $JSBACH/scripts/utils/variables.conf"
+	# --- DVelázquez: los 6 puertos del laboratorio son los "puertos físicos" ---
+	if [ -f "$DVELAZQUEZ/scripts/utils/variables.conf" ]; then
+		sed -i "s/^INTERFICIES_FISIQUES=.*/INTERFICIES_FISIQUES=\"$PORTS\"/" "$DVELAZQUEZ/scripts/utils/variables.conf"
+		echo "INTERFICIES_FISIQUES=\"$PORTS\" en $DVELAZQUEZ/scripts/utils/variables.conf"
 	fi
 
 	echo "Laboratorio creado:"
@@ -60,7 +60,7 @@ fnc_crear() {
 
 fnc_destruir() {
 	[ -f "$PID_DNSMASQ" ] && kill "$(cat "$PID_DNSMASQ")" 2>/dev/null
-	rm -f "$PID_DNSMASQ" /run/jsbach-lab.leases
+	rm -f "$PID_DNSMASQ" /run/dvelazquez-lab.leases
 
 	local ns p
 	for ns in isp $CLIENTS; do
@@ -71,8 +71,8 @@ fnc_destruir() {
 		ip link del "$p" 2>/dev/null
 	done
 
-	if [ -f "$JSBACH/scripts/utils/variables.conf" ]; then
-		sed -i 's/^INTERFICIES_FISIQUES=.*/INTERFICIES_FISIQUES=""/' "$JSBACH/scripts/utils/variables.conf"
+	if [ -f "$DVELAZQUEZ/scripts/utils/variables.conf" ]; then
+		sed -i 's/^INTERFICIES_FISIQUES=.*/INTERFICIES_FISIQUES=""/' "$DVELAZQUEZ/scripts/utils/variables.conf"
 	fi
 	echo "Laboratorio borrado"
 }

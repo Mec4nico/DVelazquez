@@ -1,4 +1,4 @@
-/* JSBach - interacción de la interfaz web */
+/* DVelázquez - interacción de la interfaz web */
 (function () {
   "use strict";
 
@@ -337,7 +337,7 @@
 
   /* ---------- Modo oscuro: si se cambia en otra pestaña, se aplica también aquí ---------- */
   window.addEventListener("storage", function (e) {
-    if (e.key !== "jsbach-tema") return;
+    if (e.key !== "dvelazquez-tema") return;
     if (e.newValue === "fosc") document.documentElement.setAttribute("data-tema", "fosc");
     else document.documentElement.removeAttribute("data-tema");
     var b = document.getElementById("tema-switch");

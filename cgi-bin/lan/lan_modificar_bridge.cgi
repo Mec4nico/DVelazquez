@@ -51,7 +51,7 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
 			esac
 		done
 		llista=$(IFS=,; echo "${tags[*]}")
-		resposta=$(fnc_jsbach lan configurar bridge establir "$iface" "$untag" "${llista:-0}" "$bridge")
+		resposta=$(fnc_dvelazquez lan configurar bridge establir "$iface" "$untag" "${llista:-0}" "$bridge")
 		if grep -qi "error" <<< "$resposta"; then
 			ERROR="$resposta"
 		else

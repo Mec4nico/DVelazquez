@@ -14,13 +14,13 @@ iniciar|aturar|reiniciar)
 	*) txt_comand="Reiniciar" ;;
 	esac
 	fnc_web_titol "LAN · $txt_comand" "Resultado de la acción"
-	sortida=$(fnc_jsbach lan "$comand" 2>&1)
-	estat=$(fnc_jsbach lan estat)
+	sortida=$(fnc_dvelazquez lan "$comand" 2>&1)
+	estat=$(fnc_dvelazquez lan estat)
 	fnc_web_resposta "$(head -n 1 <<< "$estat")"
 	[ -n "$sortida" ] && echo "<h3>Salida</h3><pre>$(fnc_web_html "$sortida")</pre>"
 	;;
 *)
-	estat=$(fnc_jsbach lan estat)
+	estat=$(fnc_dvelazquez lan estat)
 	fnc_lan_carregar
 	fnc_web_titol "LAN" "${#BRIDGES[@]} bridge(s) ($(IFS=,; echo "${BRIDGES[*]}" | sed 's/,/, /g')) con ${#IF_LIST[@]} VLANs"
 	fnc_web_resposta "$(head -n 1 <<< "$estat")"

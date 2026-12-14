@@ -21,7 +21,7 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
 		if [ "$iface" = "br0.1" ] || [ "$iface" = "br0.2" ]; then
 			ERROR="Las VLANs 1 (Admin) y 2 (DMZ) de br0 están protegidas."
 		else
-			resposta=$(fnc_jsbach lan configurar vlan esborrar "$iface")
+			resposta=$(fnc_dvelazquez lan configurar vlan esborrar "$iface")
 			if grep -qi "error" <<< "$resposta"; then
 				ERROR="$resposta"
 			else

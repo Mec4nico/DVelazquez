@@ -10,7 +10,7 @@ BRIDGE_NOM="br0"
 BRIDGE_CONF="$DIR_LAN/bridge.conf"
 BRIDGE_SYS="/sys/class/net/$BRIDGE_NOM"
 # Bridges creados por "lan iniciar" (para borrarlos todos al detener)
-BRIDGE_LLISTA="/run/jsbach/bridges"
+BRIDGE_LLISTA="/run/dvelazquez/bridges"
 
 # Bridges que usa la configuración: br0 y los de las interfaces y los puertos
 fnc_bridge_noms_bd() {
@@ -20,7 +20,7 @@ fnc_bridge_noms_bd() {
 	} | grep -E '^br[0-9]+$' | sort -u -V
 }
 
-# Bridges de JSBach que existen ahora
+# Bridges de DVelázquez que existen ahora
 fnc_bridge_actius() {
 	local br
 	{

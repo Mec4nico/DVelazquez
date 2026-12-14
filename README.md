@@ -1,6 +1,6 @@
-# JSBach — Router Linux con administración web
+# DVelázquez — Router Linux con administración web
 
-JSBach convierte un PC con Ubuntu 24.04 y varias tarjetas de red en un router:
+DVelázquez convierte un PC con Ubuntu 24.04 y varias tarjetas de red en un router:
 
 - **WAN**: salida a Internet por DHCP o con IP fija.
 - **LAN**: bridges (`br0`, `br1`...) con **interfaces bridge** `<bridge>.<VLAN>` (`br0.1`, `br0.10`, `br1.10`...), cada una con su IP y su red. La misma VLAN puede repetirse en otro bridge con otra red y otros puertos.
@@ -11,8 +11,10 @@ JSBach convierte un PC con Ubuntu 24.04 y varias tarjetas de red en un router:
 - **DEBUG-LOG**: terminal en la web con todos los comandos que ejecuta el router.
 - **Modo oscuro**: interruptor sol / luna en la barra superior.
 
+> Hasta la versión 0.11.0 el proyecto se llamaba **JSBach**. El repositorio conserva ese nombre; al instalar encima de una instalación de JSBach se migra sola (ver **Actualizar** en la tabla de uso diario).
+
 ```
-Navegador ─HTTPS─► Apache (CGI /jsbach) ─► servicio jsbach_srv (puerto 1234, root) ─► scripts wan / lan / enrutar
+Navegador ─HTTPS─► Apache (CGI /dvelazquez) ─► servicio dvelazquez_srv (puerto 1234, root) ─► scripts wan / lan / enrutar
 ```
 
 ---
@@ -21,12 +23,12 @@ Navegador ─HTTPS─► Apache (CGI /jsbach) ─► servicio jsbach_srv (puerto
 
 | | |
 |---|---|
-| Sistema | **Ubuntu 24.04 Desktop** (recomendado: usa NetworkManager, que JSBach para al iniciar la WAN) |
+| Sistema | **Ubuntu 24.04 Desktop** (recomendado: usa NetworkManager, que DVelázquez para al iniciar la WAN) |
 | Red | Mínimo 2 tarjetas de red cableadas: 1 WAN + 1 o más LAN (la PoC: 6 → 1 WAN + 5 LAN) |
 | Usuario | Con permisos `sudo` |
 | Internet | Durante la instalación (para `apt`) |
 
-> **Ubuntu Server**: también funciona, pero la red la gestiona netplan/systemd-networkd y JSBach no la para.
+> **Ubuntu Server**: también funciona, pero la red la gestiona netplan/systemd-networkd y DVelázquez no la para.
 > Deja en `/etc/netplan/` solo la interfaz que uses para administrar y **no** configures en netplan los puertos del router.
 
 ---
@@ -55,20 +57,20 @@ Abre `install/install_variables.conf`. Lo único que normalmente querrás tocar:
 ### Paso 3 — Ejecutar el instalador
 
 ```bash
-sudo bash install/install_jsb
+sudo bash install/install_dvz
 ```
 
-> Usa `sudo bash ...` (no `./install_jsb`): así funciona aunque git no haya guardado el permiso de ejecución.
+> Usa `sudo bash ...` (no `./install_dvz`): así funciona aunque git no haya guardado el permiso de ejecución.
 
 El instalador, en este orden:
 
-1. Instala los paquetes: `socat sqlite3 apache2 apache2-utils netcat-openbsd iproute2 iptables dhcpcd-base openssl dnsmasq-base tftpd-hpa` (el servicio `tftpd-hpa` del sistema se desactiva: JSBach arranca el suyo, solo en la VLAN Admin).
-2. Copia el proyecto a `/usr/local/JSBach` (sin `.git`) y pone permisos.
+1. Instala los paquetes: `socat sqlite3 apache2 apache2-utils netcat-openbsd iproute2 iptables dhcpcd-base openssl dnsmasq-base tftpd-hpa` (el servicio `tftpd-hpa` del sistema se desactiva: DVelázquez arranca el suyo, solo en la VLAN Admin).
+2. Copia el proyecto a `/usr/local/DVelazquez` (sin `.git`) y pone permisos.
 3. Crea una base de datos nueva con las VLANs por defecto **Admin (1)** `10.0.1.0/24` y **DMZ (2)** `10.0.2.0/24`.
 4. Crea el usuario web `admin` / `admin`.
-5. Genera el certificado HTTPS autofirmado (`/etc/jsbach/tls/`).
-6. Configura Apache (`/etc/apache2/sites-available/jsbach.conf`): HTTPS en el 443, el 80 redirigiendo a HTTPS, la página de login y desactiva la página por defecto de Apache.
-7. Instala y arranca el servicio `jsbach_srv`.
+5. Genera el certificado HTTPS autofirmado (`/etc/dvelazquez/tls/`).
+6. Configura Apache (`/etc/apache2/sites-available/dvelazquez.conf`): HTTPS en el 443, el 80 redirigiendo a HTTPS, la página de login y desactiva la página por defecto de Apache.
+7. Instala y arranca el servicio `dvelazquez_srv`.
 
 Al final debe salir:
 
@@ -77,13 +79,13 @@ Al final debe salir:
    Vàlid per a: DNS:localhost DNS:<nombre-del-pc> IP:127.0.0.1 IP:::1 IP:10.0.1.1
    Huella: 1B:0E:27:...
 ...
-✅ Servei jsbach_srv actiu (JSBACH_v0.x.y)
-🎵 JSBach instal·lat: https://localhost  (usuari admin / admin)
+✅ Servei dvelazquez_srv actiu (DVELAZQUEZ_v0.x.y)
+🎨 DVelázquez instal·lat: https://localhost  (usuari admin / admin)
 ```
 
 Apunta la **huella** (SHA-256 del certificado): sirve para comprobar en el navegador que el certificado es el de tu router.
 
-Apache y `jsbach_srv` quedan habilitados: **arrancan solos al encender el PC**. El router arranca con la configuración guardada con **Guardar Config** (paso 8b).
+Apache y `dvelazquez_srv` quedan habilitados: **arrancan solos al encender el PC**. El router arranca con la configuración guardada con **Guardar Config** (paso 8b).
 
 ---
 
@@ -92,7 +94,7 @@ Apache y `jsbach_srv` quedan habilitados: **arrancan solos al encender el PC**. 
 ### Paso 4 — Entrar y cambiar la contraseña
 
 1. En el navegador: **localhost** (en el propio PC) o **la IP del PC** (desde otro equipo). Da igual cómo entres (`http://`, `https://`, con o sin ruta): siempre acabas en la **página de login** por HTTPS.
-2. La primera vez el navegador avisa de que **la conexión no es privada**: es normal, el certificado es **autofirmado** (lo ha creado el instalador, no una autoridad de Internet). La conexión sí va cifrada. Pulsa **Configuración avanzada → Continuar a localhost**. Si quieres comprobarlo, en el candado → certificado, la huella SHA-256 debe coincidir con la "Huella" del instalador (`openssl x509 -in /etc/jsbach/tls/jsbach.crt -noout -fingerprint -sha256`).
+2. La primera vez el navegador avisa de que **la conexión no es privada**: es normal, el certificado es **autofirmado** (lo ha creado el instalador, no una autoridad de Internet). La conexión sí va cifrada. Pulsa **Configuración avanzada → Continuar a localhost**. Si quieres comprobarlo, en el candado → certificado, la huella SHA-256 debe coincidir con la "Huella" del instalador (`openssl x509 -in /etc/dvelazquez/tls/dvelazquez.crt -noout -fingerprint -sha256`).
 3. En la página de login: usuario `admin`, contraseña `admin` → **Entrar**.
 4. Arriba a la derecha, menú **☰ → Cambiar contraseña** (mínimo 8 caracteres).
    Después vuelve a entrar con la nueva contraseña.
@@ -131,7 +133,7 @@ El menú de la izquierda de **LAN** tiene tres secciones, cada una con su color:
 
 Cada página lleva en el título la etiqueta **Puerto físico** o **Interfaz bridge**, para que siempre se sepa qué se está configurando.
 
-Al pulsar **LAN → Iniciar**, JSBach lee **todos los puertos físicos** (menos el de la WAN) y mete cada uno en su bridge (`br0` si no lo has cambiado). Cada VLAN es una subinterfaz `br0.<VID>` con su puerta de enlace: `br0.1` → `10.0.1.1/24`, `br0.2` → `10.0.2.1/24`... Por defecto, los puertos que no has configurado nunca van **untagged a la VLAN 1 (Admin)**, como en un switch recién sacado de la caja. El router funciona sin tocar nada más.
+Al pulsar **LAN → Iniciar**, DVelázquez lee **todos los puertos físicos** (menos el de la WAN) y mete cada uno en su bridge (`br0` si no lo has cambiado). Cada VLAN es una subinterfaz `br0.<VID>` con su puerta de enlace: `br0.1` → `10.0.1.1/24`, `br0.2` → `10.0.2.1/24`... Por defecto, los puertos que no has configurado nunca van **untagged a la VLAN 1 (Admin)**, como en un switch recién sacado de la caja. El router funciona sin tocar nada más.
 
 > Si la WAN no está configurada (paso 5), los puertos sin configurar **no** se añaden: así la tarjeta de Internet nunca acaba dentro de la LAN.
 
@@ -206,23 +208,23 @@ Los cambios se aplican al momento si la LAN está activa. El servidor (dnsmasq, 
 Pestaña **DEBUG-LOG** (a la derecha de LAN): una terminal con todo lo que hace el router, agrupado por orden:
 
 ```
-19:15:51 jsbach> enrutar iniciar
+19:15:51 dvelazquez> enrutar iniciar
 19:15:51   # sysctl -w net.ipv4.ip_forward=1
              net.ipv4.ip_forward = 1
-19:15:51   # iptables -t nat -A POSTROUTING -o wan0 -m comment --comment jsbach-nat -j MASQUERADE
+19:15:51   # iptables -t nat -A POSTROUTING -o wan0 -m comment --comment dvelazquez-nat -j MASQUERADE
          → NAT (MASQUERADE) actiu: sortida per wan0
 19:15:51   └ correcte · 44 ms
 ```
 
-- `jsbach>` orden recibida · `#` comando de Linux (con su **código** si falla) · en rojo los **errores** · atenuados los errores esperados (comprobaciones que el script ignora) · `→` respuesta a la web.
+- `dvelazquez>` orden recibida · `#` comando de Linux (con su **código** si falla) · en rojo los **errores** · atenuados los errores esperados (comprobaciones que el script ignora) · `→` respuesta a la web.
 - **Solo errores** deja solo las órdenes que han fallado; el buscador filtra por cualquier texto (`br0`, `iptables`, `Error`...).
 - Por defecto se ven las **acciones**; "Todo (con consultas)" muestra también las consultas de estado que hace la web al cargar cada página.
-- El fichero es `/var/log/jsbach/debug.log` y se puede descargar desde la web.
+- El fichero es `/var/log/dvelazquez/debug.log` y se puede descargar desde la web.
 
 ### Paso 8 — Arrancar el router (en este orden)
 
 1. **WAN → Iniciar**
-   ⚠️ Para NetworkManager y desactiva IPv6: el PC pierde la red "normal" de Ubuntu y pasa a gestionarla JSBach.
+   ⚠️ Para NetworkManager y desactiva IPv6: el PC pierde la red "normal" de Ubuntu y pasa a gestionarla DVelázquez.
 2. **LAN → Iniciar** — crea los bridges (`br0`, `br1`...) y sus interfaces `<bridge>.<VID>`, y añade cada puerto físico a su bridge (los no configurados, a `br0` en la VLAN 1).
 3. **ENRUTAR → Iniciar** — activa el reenvío IPv4 y el NAT (MASQUERADE) por la interfaz WAN.
    En **ENRUTAR → Estado** se ve el detalle: reenvío, NAT, interfaz de salida y conexiones traducidas.
@@ -245,14 +247,14 @@ Cuando el router funcione como quieres, pulsa **Guardar Config** (arriba a la de
 | Punto verde | Lo que está en uso es lo guardado. |
 | Naranja | **Hay cambios sin guardar**: si se reinicia el PC se pierden. El panel de INICIO también lo avisa. |
 
-Al encender el PC, el servicio `jsbach-arranque` hace esto:
+Al encender el PC, el servicio `dvelazquez-arranque` hace esto:
 
 - **Si se ha guardado**: carga la configuración guardada y arranca WAN, LAN y Enrutar tal como estaban al guardar. Los cambios hechos después de guardar se pierden.
 - **Si no se ha guardado nunca**: carga la **configuración por defecto**, que tiene solo las VLANs Admin (1) y DMZ (2), la WAN en DHCP y el router parado.
 
 Los usuarios de la web, el certificado HTTPS y el DEBUG-LOG no forman parte de la configuración: no cambian al reiniciar.
 
-La configuración guardada está en `/etc/jsbach/config` (solo root). Por consola:
+La configuración guardada está en `/etc/dvelazquez/config` (solo root). Por consola:
 
 - `config guardar`: guarda la configuración en uso.
 - `config estat`: dice si está guardada y si hay cambios pendientes.
@@ -263,30 +265,30 @@ La configuración guardada está en `/etc/jsbach/config` (solo root). Por consol
 Pestaña **GESTIÓN** (entre LAN y DEBUG-LOG). Es un servidor TFTP, como el `copy running-config tftp:` de un router Cisco, que **solo responde a la VLAN Admin** (`br0.1`):
 
 - Escucha en una IP de la red Admin: la del router (`10.0.1.1`) u otra libre de esa red, que se añade a `br0.1` solo para el TFTP.
-- Un cortafuegos (cadena `JSBACH_TFTP`) descarta lo que llegue al puerto del TFTP por otra interfaz (otras VLANs, la WAN) o desde fuera de la red permitida.
+- Un cortafuegos (cadena `DVELAZQUEZ_TFTP`) descarta lo que llegue al puerto del TFTP por otra interfaz (otras VLANs, la WAN) o desde fuera de la red permitida.
 - Arranca y se para con la LAN. Su configuración (`scripts/gestio/tftp.conf`) se guarda con **Guardar Config**.
 
 En la página:
 
 1. **Activar TFTP** y, en **Configuración**, elegir la IP, el puerto (69), los equipos permitidos (toda la VLAN Admin o una parte, p. ej. `10.0.1.10/32`) y la carpeta (dentro de `/srv` o en `/tftpboot`). También están las opciones de `tftpd-hpa`: umask, tamaño de bloque, reintento, puertos de datos, detalle del registro, opciones rechazadas y modo permisivo.
-2. **Descargar**: con *Publicar la configuración*, JSBach deja la configuración en uso en `jsbach-config.tgz`. El archivo se pone al día al activar el servidor, al pulsar **Guardar Config** y con **Publicar ahora**.
-3. **Subir**: con *Permitir subir*, solo se acepta el archivo `jsbach-subida.tgz` (cualquier otro nombre se rechaza). Al recibirlo:
+2. **Descargar**: con *Publicar la configuración*, DVelázquez deja la configuración en uso en `dvelazquez-config.tgz`. El archivo se pone al día al activar el servidor, al pulsar **Guardar Config** y con **Publicar ahora**.
+3. **Subir**: con *Permitir subir*, solo se acepta el archivo `dvelazquez-subida.tgz` (cualquier otro nombre se rechaza). Al recibirlo:
    - **Esperar** (por defecto): aparece en **Archivos** con **Comprobar**, **Aplicar ahora** (para y arranca el router con esa configuración) y **Cargar al reiniciar** (pasa a ser la configuración guardada).
-   - **Aplicarlo solo**: en cuanto acaba la subida, JSBach lo comprueba y, si es válido, lo aplica.
+   - **Aplicarlo solo**: en cuanto acaba la subida, DVelázquez lo comprueba y, si es válido, lo aplica.
 
 La página da las órdenes exactas, con botón para copiarlas, por ejemplo:
 
 ```bash
-tftp -m binary 10.0.1.1 -c get jsbach-config.tgz                     # Linux (tftp-hpa)
-curl -o jsbach-config.tgz tftp://10.0.1.1/jsbach-config.tgz          # Linux / Windows
-tftp -i 10.0.1.1 GET jsbach-config.tgz                               # Windows
-curl -T jsbach-config.tgz tftp://10.0.1.1/jsbach-subida.tgz          # subir
+tftp -m binary 10.0.1.1 -c get dvelazquez-config.tgz                     # Linux (tftp-hpa)
+curl -o dvelazquez-config.tgz tftp://10.0.1.1/dvelazquez-config.tgz          # Linux / Windows
+tftp -i 10.0.1.1 GET dvelazquez-config.tgz                               # Windows
+curl -T dvelazquez-config.tgz tftp://10.0.1.1/dvelazquez-subida.tgz          # subir
 ```
 
-El archivo es un `.tgz` con la base de datos y los `.conf`. TFTP no tiene contraseña, así que JSBach **comprueba todo el paquete antes de cargarlo**:
+El archivo es un `.tgz` con la base de datos y los `.conf`. TFTP no tiene contraseña, así que DVelázquez **comprueba todo el paquete antes de cargarlo**:
 
 - solo los archivos conocidos, sin carpetas ni enlaces;
-- base de datos íntegra, solo con las tablas de JSBach y sin disparadores ni vistas, y cada valor validado;
+- base de datos íntegra, solo con las tablas de DVelázquez y sin disparadores ni vistas, y cada valor validado;
 - `.conf` con solo las claves conocidas y valores válidos (`wan.conf` se lee con `source`: una línea con órdenes se rechaza).
 
 El resultado de la última importación sale en la página y en el DEBUG-LOG.
@@ -313,59 +315,59 @@ Comprueba con `ping 10.0.1.1` (router) y `ping 8.8.8.8` (Internet).
 |---|---|
 | Tras reiniciar el PC | Todo arranca solo con la configuración guardada (**Guardar Config**, paso 8b). Lo que no se guardó se pierde; si no se guardó nunca, arranca con la configuración por defecto. |
 | Parar el router | ENRUTAR → Detener, LAN → Detener, WAN → Detener (vuelve NetworkManager). |
-| Línea de comandos | `bash /usr/local/JSBach/system/client_jsbach` → `wan estat`, `lan estat`, `help`… |
-| Ver el log desde la consola | `sudo tail -f /var/log/jsbach/debug.log` |
-| Actualizar | `cd JSBach && git pull && sudo bash install/install_jsb`. Se conservan la configuración en uso y la guardada (VLANs, puertos, WAN, bridge, DHCP) y los usuarios. Al actualizar desde una versión sin **Guardar Config**, la configuración actual queda guardada automáticamente. |
+| Línea de comandos | `bash /usr/local/DVelazquez/system/client_dvelazquez` → `wan estat`, `lan estat`, `help`… |
+| Ver el log desde la consola | `sudo tail -f /var/log/dvelazquez/debug.log` |
+| Actualizar | `cd JSBach && git pull && sudo bash install/install_dvz`. Se conservan la configuración en uso y la guardada (VLANs, puertos, WAN, bridge, DHCP) y los usuarios. Al actualizar desde una versión sin **Guardar Config**, la configuración actual queda guardada automáticamente. Si estaba instalado con el nombre anterior (**JSBach**, `/usr/local/JSBach`), el instalador lo migra: para el router, quita los servicios `jsbach_*` y el sitio web antiguo, pasa los datos a `/usr/local/DVelazquez`, `/etc/dvelazquez`, `/var/log/dvelazquez` y `/var/lib/dvelazquez` (configuración en uso y guardada, usuarios, certificado y registro de la instalación) y vuelve a arrancar el router como estaba. La web pasa a `https://<router>/dvelazquez/` (la raíz redirige sola). |
 
 ### Administrar desde otro equipo
 
 Por defecto (`APACHE_IPS="*"`) la web responde por todas las interfaces: desde otro equipo escribe la **IP del router** en el navegador (p. ej. `10.0.1.1` desde la VLAN Admin, o la IP que tenga el PC en tu red) y llegarás al login.
 
-El certificado incluye `localhost`, el nombre del PC, `10.0.1.1` y las IPs que tenía el PC al instalar. Si la IP cambia, el navegador avisará de que el nombre no coincide: regenera el certificado con `sudo bash install/install_jsb -t`.
+El certificado incluye `localhost`, el nombre del PC, `10.0.1.1` y las IPs que tenía el PC al instalar. Si la IP cambia, el navegador avisará de que el nombre no coincide: regenera el certificado con `sudo bash install/install_dvz -t`.
 
 Para **limitar** desde dónde se puede administrar (recomendado en producción), pon en `install/install_variables.conf`
-`APACHE_IPS="127.0.0.1 [::1] 10.0.1.1"` (el propio PC y la VLAN Admin) y ejecuta `sudo bash install/install_jsb -w`.
+`APACHE_IPS="127.0.0.1 [::1] 10.0.1.1"` (el propio PC y la VLAN Admin) y ejecuta `sudo bash install/install_dvz -w`.
 Con la web limitada al propio PC también puedes usar un túnel SSH: `ssh -L 8443:127.0.0.1:443 usuario@IP-DEL-ROUTER` y abre `https://localhost:8443`.
 
 ### Opciones del instalador
 
 ```
-sudo bash install/install_jsb       # todo
-sudo bash install/install_jsb -a    # solo paquetes apt
-sudo bash install/install_jsb -f    # solo copiar ficheros
-sudo bash install/install_jsb -w    # solo Apache
-sudo bash install/install_jsb -u    # solo usuario web inicial
-sudo bash install/install_jsb -s    # solo servicios jsbach_srv y jsbach-arranque
-sudo bash install/install_jsb -t    # regenerar el certificado HTTPS (p. ej. tras cambiar el nombre del PC)
-sudo bash install/install_jsb -d    # DESINSTALAR JSBach (pide la frase de confirmación; -d -y no pregunta)
+sudo bash install/install_dvz       # todo
+sudo bash install/install_dvz -a    # solo paquetes apt
+sudo bash install/install_dvz -f    # solo copiar ficheros
+sudo bash install/install_dvz -w    # solo Apache
+sudo bash install/install_dvz -u    # solo usuario web inicial
+sudo bash install/install_dvz -s    # solo servicios dvelazquez_srv y dvelazquez-arranque
+sudo bash install/install_dvz -t    # regenerar el certificado HTTPS (p. ej. tras cambiar el nombre del PC)
+sudo bash install/install_dvz -d    # DESINSTALAR DVelázquez (pide la frase de confirmación; -d -y no pregunta)
 ```
 
-### Desinstalar JSBach
+### Desinstalar DVelázquez
 
 Borra todo el programa y deja el PC con la configuración por defecto de Ubuntu.
 
-- **Desde la web** (solo el usuario `admin`): menú **☰ → Desinstalar JSBach**. La página muestra todo lo que se va a borrar. Pulsa **Desinstalar JSBach...**, escribe exactamente
+- **Desde la web** (solo el usuario `admin`): menú **☰ → Desinstalar DVelázquez**. La página muestra todo lo que se va a borrar. Pulsa **Desinstalar DVelázquez...**, escribe exactamente
   `Si estoy seguro de que deseo borrarlo` y pulsa el botón rojo **OK** (no se activa hasta que la frase coincide). La web pasa a una pantalla de "Desinstalando..." y deja de responder en unos segundos.
 - **Desde la terminal**, con el instalador:
 
   ```bash
   cd JSBach
   git pull                              # el desinstalador más reciente
-  sudo bash install/install_jsb -d      # o --uninstall
+  sudo bash install/install_dvz -d      # o --uninstall
   ```
 
-  Muestra qué hará y pide la misma frase. Con `-d -y` no pregunta. También `sudo bash install/uninstall_jsb`.
-  **Sirve para versiones antiguas**: si instalaste una versión vieja (sin desinstalador), haz `git pull` y `install_jsb -d`; el desinstalador nuevo desinstala la versión instalada.
+  Muestra qué hará y pide la misma frase. Con `-d -y` no pregunta. También `sudo bash install/uninstall_dvz`.
+  **Sirve para versiones antiguas**: si instalaste una versión vieja (sin desinstalador), haz `git pull` y `install_dvz -d`; el desinstalador nuevo desinstala la versión instalada.
 
 Qué hace:
 
 1. Para el router: quita el NAT y los bridges (`br0`...), `ip_forward=0`, vuelve a activar el IPv6 y **NetworkManager**.
-2. Para y borra el servicio `jsbach_srv`.
+2. Para y borra el servicio `dvelazquez_srv`.
 3. Quita la web de Apache, el certificado, la clave de sesión y los logs.
-4. Borra `/usr/local/JSBach`, `/etc/jsbach` y `/var/log/jsbach`.
-5. Desinstala **solo los paquetes que instaló JSBach** (normalmente `apache2`, `apache2-utils`, `socat`, `sqlite3`) y las dependencias que instaló con ellos y que ya no usa nada. Nunca hace un `apt autoremove` general ni quita paquetes que no instaló JSBach: antes de cada borrado lo simula, y si se llevaría otro programa, ese paquete se queda. Si Apache ya estaba antes en el PC, no lo desinstala: desactiva los módulos que activó JSBach y vuelve a activar la página por defecto.
+4. Borra `/usr/local/DVelazquez`, `/etc/dvelazquez` y `/var/log/dvelazquez`.
+5. Desinstala **solo los paquetes que instaló DVelázquez** (normalmente `apache2`, `apache2-utils`, `socat`, `sqlite3`) y las dependencias que instaló con ellos y que ya no usa nada. Nunca hace un `apt autoremove` general ni quita paquetes que no instaló DVelázquez: antes de cada borrado lo simula, y si se llevaría otro programa, ese paquete se queda. Si Apache ya estaba antes en el PC, no lo desinstala: desactiva los módulos que activó DVelázquez y vuelve a activar la página por defecto.
 
-El instalador apunta lo que cambia en `/etc/jsbach/instalacio.conf`. Si JSBach se instaló con una versión anterior a la 0.5.0 (sin ese registro), el desinstalador lo reconstruye del **historial de apt** (`/var/log/apt/history.log`): el instalador siempre ha usado `apt-get install -y <paquetes>`, y ahí consta exactamente qué paquetes y dependencias se instalaron. Si el historial ya no lo tiene, usa los valores por defecto de Ubuntu 24.04. El resultado queda en `/var/log/jsbach-desinstalacio.log`. La carpeta del `git clone` no se borra.
+El instalador apunta lo que cambia en `/etc/dvelazquez/instalacio.conf`. Si DVelázquez se instaló con una versión anterior a la 0.5.0 (sin ese registro), el desinstalador lo reconstruye del **historial de apt** (`/var/log/apt/history.log`): el instalador siempre ha usado `apt-get install -y <paquetes>`, y ahí consta exactamente qué paquetes y dependencias se instalaron. Si el historial ya no lo tiene, usa los valores por defecto de Ubuntu 24.04. El resultado queda en `/var/log/dvelazquez-desinstalacio.log`. La carpeta del `git clone` no se borra.
 
 ---
 
@@ -373,16 +375,16 @@ El instalador apunta lo que cambia en `/etc/jsbach/instalacio.conf`. Si JSBach s
 
 | Síntoma | Solución |
 |---|---|
-| `$'\r': command not found` al instalar | Ficheros con saltos de línia de Windows: `sed -i 's/\r$//' install/install_jsb install/install_variables.conf` y vuelve a instalar. |
+| `$'\r': command not found` al instalar | Ficheros con saltos de línia de Windows: `sed -i 's/\r$//' install/install_dvz install/install_variables.conf` y vuelve a instalar. |
 | "La conexión no es privada" / `NET::ERR_CERT_AUTHORITY_INVALID` | Normal: el certificado es autofirmado. Configuración avanzada → Continuar. Ver paso 4. |
-| Sale la página por defecto de Apache o un **404** | Reinstala la parte web: `sudo bash install/install_jsb -w` (desactiva el sitio por defecto `000-default` y activa `jsbach`). |
-| El login vuelve a salir aunque la contraseña es correcta | La sesión caduca en 1 hora o se ha cambiado la contraseña: vuelve a entrar. Si sigue, revisa `sudo tail /var/log/apache2/error_jsbach.log`. |
-| La web se queda en blanco o da error 500 | `systemctl status jsbach_srv apache2` y `sudo tail /var/log/apache2/error_jsbach.log` |
-| No aparecen los puertos | Se muestran las tarjetas **cableadas** (también las de una VM: virtio, e1000, Hyper-V), no la Wi-Fi ni las interfaces virtuales (bridges, veth, docker). Si falta alguna, lístalas a mano en `/usr/local/JSBach/scripts/utils/variables.conf`: `INTERFICIES_FISIQUES="enp1s0 enp2s0 ..."` |
+| Sale la página por defecto de Apache o un **404** | Reinstala la parte web: `sudo bash install/install_dvz -w` (desactiva el sitio por defecto `000-default` y activa `dvelazquez`). |
+| El login vuelve a salir aunque la contraseña es correcta | La sesión caduca en 1 hora o se ha cambiado la contraseña: vuelve a entrar. Si sigue, revisa `sudo tail /var/log/apache2/error_dvelazquez.log`. |
+| La web se queda en blanco o da error 500 | `systemctl status dvelazquez_srv apache2` y `sudo tail /var/log/apache2/error_dvelazquez.log` |
+| No aparecen los puertos | Se muestran las tarjetas **cableadas** (también las de una VM: virtio, e1000, Hyper-V), no la Wi-Fi ni las interfaces virtuales (bridges, veth, docker). Si falta alguna, lístalas a mano en `/usr/local/DVelazquez/scripts/utils/variables.conf`: `INTERFICIES_FISIQUES="enp1s0 enp2s0 ..."` |
 | En una VM los equipos de la LAN no llegan a `10.0.x.1` | El hipervisor descarta las tramas que no son para la MAC de la tarjeta: activa el **modo promiscuo** (VirtualBox) o la **suplantación de MAC** (Hyper-V) en las tarjetas LAN. Ver la sección 6. |
 | He perdido la red al iniciar la WAN | Es normal (para NetworkManager). **WAN → Detener** lo devuelve. Revisa que el puerto WAN elegido sea el del cable de Internet. |
 | WAN en DHCP pero "Inactivo" | El cable no llega a un router con DHCP, o el DNS no responde. Mira el detalle en **WAN → Estado**. |
-| He olvidado la contraseña de admin | `sudo htpasswd -B /usr/local/JSBach/auth/jsbach.htpasswd admin` |
+| He olvidado la contraseña de admin | `sudo htpasswd -B /usr/local/DVelazquez/auth/dvelazquez.htpasswd admin` |
 
 ---
 
@@ -412,7 +414,7 @@ Imprescindible en las tarjetas **LAN** (2, 3, 4), o el bridge no recibirá el tr
 **Clientes**: otra VM (o varias) conectada a `lan1`, `lan2`… con IP fija de la VLAN (paso 9). Para probar un trunk, en un cliente Linux en `trunk`:
 `sudo ip link add link eth0 name eth0.10 type vlan id 10 && sudo ip addr add 10.0.10.30/24 dev eth0.10 && sudo ip link set eth0.10 up`.
 
-**Pasos**: instala JSBach (sección 2) y sigue los pasos 4 a 9. Consejos:
+**Pasos**: instala DVelázquez (sección 2) y sigue los pasos 4 a 9. Consejos:
 
 - Trabaja desde la **consola de la VM**: al iniciar la WAN se para NetworkManager y una sesión SSH por la WAN se puede cortar.
 - La tarjeta 1 es la WAN: en **WAN → Configuración** elige ese puerto (normalmente `enp0s3` en VirtualBox, `eth0` en Hyper-V).
@@ -423,7 +425,7 @@ Imprescindible en las tarjetas **LAN** (2, 3, 4), o el bridge no recibirá el tr
 `test/lab_wsl.sh` simula los 6 puertos con interfaces virtuales (veth) conectadas a 5 "PCs" y a un "ISP" con DHCP, cada uno en su propio namespace de red. No toca la red real de la máquina.
 
 ```bash
-sudo bash install/install_jsb          # instalar
+sudo bash install/install_dvz          # instalar
 sudo bash test/lab_wsl.sh crear        # puertos wan0 + port1..port5
 sudo bash test/proves.sh               # batería de pruebas (~180)
 sudo bash test/lab_wsl.sh destruir     # borrar el laboratorio
@@ -433,22 +435,22 @@ sudo bash test/lab_wsl.sh destruir     # borrar el laboratorio
 > Solo se ejecuta si existe el laboratorio, y no hay que usar la web mientras corre.
 
 > El laboratorio no sobrevive a un reinicio: vuelve a ejecutar `lab_wsl.sh crear`.
-> Tras reinstalar (`install_jsb`) también hay que volver a crearlo.
+> Tras reinstalar (`install_dvz`) también hay que volver a crearlo.
 
 ---
 
 ## 7. Versiones
 
-La versión instalada se ve en la barra superior de la web. Los cambios de cada versión están en [`CHANGELOG.md`](CHANGELOG.md) y cada una tiene su etiqueta git (`v0.1.0`, `v0.2.0`, …). El proyecto está en **beta** (`0.x.y`). Para instalar una versión concreta: `git checkout v0.3.0 && sudo bash install/install_jsb`.
+La versión instalada se ve en la barra superior de la web. Los cambios de cada versión están en [`CHANGELOG.md`](CHANGELOG.md) y cada una tiene su etiqueta git (`v0.1.0`, `v0.2.0`, …). El proyecto está en **beta** (`0.x.y`). Para instalar una versión concreta: `git checkout v0.3.0 && sudo bash install/install_dvz`.
 
 ## 8. Seguridad (léelo antes de conectarlo a Internet)
 
 - **Cambia la contraseña `admin`** nada más instalar (paso 4): por defecto la web se puede abrir desde cualquier interfaz, **también desde la WAN**. Si el router da a Internet, limita `APACHE_IPS` (ver [administrar desde otro equipo](#administrar-desde-otro-equipo)).
-- Login propio (formulario de Apache `mod_auth_form`): la sesión va en una galeta **cifrada**, `HttpOnly`, `Secure` y `SameSite=Strict`, y caduca en 1 hora. Si se cambia o se borra un usuario, sus sesiones abiertas dejan de valer. La clave de la sesión está en `/etc/jsbach/sessio.key` (solo root).
-- El servicio `jsbach_srv` escucha en el **puerto 1234 de todas las interfaces** sin autenticación y ejecuta órdenes como root (`bind=*` en `install/jsbach_srv.service`). La web solo lo usa en local, así que lo recomendable es limitarlo **antes de instalar**:
+- Login propio (formulario de Apache `mod_auth_form`): la sesión va en una galeta **cifrada**, `HttpOnly`, `Secure` y `SameSite=Strict`, y caduca en 1 hora. Si se cambia o se borra un usuario, sus sesiones abiertas dejan de valer. La clave de la sesión está en `/etc/dvelazquez/sessio.key` (solo root).
+- El servicio `dvelazquez_srv` escucha en el **puerto 1234 de todas las interfaces** sin autenticación y ejecuta órdenes como root (`bind=*` en `install/dvelazquez_srv.service`). La web solo lo usa en local, así que lo recomendable es limitarlo **antes de instalar**:
 
   ```bash
-  sed -i 's/bind=\*/bind=127.0.0.1/' install/jsbach_srv.service
+  sed -i 's/bind=\*/bind=127.0.0.1/' install/dvelazquez_srv.service
   ```
 
-- La web va por **HTTPS** (solo TLS 1.2 y 1.3) con certificado autofirmado: el puerto 80 solo redirige y nunca pide la contraseña, así que usuario y contraseña viajan siempre cifrados. La clave privada está en `/etc/jsbach/tls/jsbach.key` (solo root) y se conserva al reinstalar.
+- La web va por **HTTPS** (solo TLS 1.2 y 1.3) con certificado autofirmado: el puerto 80 solo redirige y nunca pide la contraseña, así que usuario y contraseña viajan siempre cifrados. La clave privada está en `/etc/dvelazquez/tls/dvelazquez.key` (solo root) y se conserva al reinstalar.

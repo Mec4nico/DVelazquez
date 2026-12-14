@@ -1,16 +1,16 @@
 #!/bin/bash
 
-# Pruebas de extremo a extremo de JSBach sobre el laboratorio (lab_wsl.sh).
-# Requiere JSBach instalado (install_jsb), el laboratorio creado y
+# Pruebas de extremo a extremo de DVelázquez sobre el laboratorio (lab_wsl.sh).
+# Requiere DVelázquez instalado (install_dvz), el laboratorio creado y
 # el usuario web admin con contraseña admin.
 #
 # Uso: sudo ./proves.sh
 
-JSBACH="${JSBACH:-/usr/local/JSBach}"
-WEB="https://127.0.0.1/jsbach"
+DVELAZQUEZ="${DVELAZQUEZ:-/usr/local/DVelazquez}"
+WEB="https://127.0.0.1/dvelazquez"
 AUTH="admin:admin"
 ORIGIN="Origin: https://127.0.0.1"
-TLS_CERT="/etc/jsbach/tls/jsbach.crt"
+TLS_CERT="/etc/dvelazquez/tls/dvelazquez.crt"
 
 # El certificado es autofirmado: curl lo verifica contra el propio certificado
 curl() { command curl --cacert "$TLS_CERT" "$@"; }
@@ -99,11 +99,13 @@ cli wan aturar >/dev/null 2>&1
 ######################################################################
 seccio "1. Servicio e instalación"
 ######################################################################
-comprova "servicio jsbach_srv activo" systemctl is-active --quiet jsbach_srv
-comprova "el servicio responde (prompt)" grep -q JSBACH <<< "$(cli prompt)"
+comprova "servicio dvelazquez_srv activo" systemctl is-active --quiet dvelazquez_srv
+comprova "el servicio responde (prompt)" grep -q DVELAZQUEZ <<< "$(cli prompt)"
 comprova "Apache activo" systemctl is-active --quiet apache2
-comprova "fichero de usuarios con permisos 640 www-data" test "$(stat -c '%a %U' "$JSBACH/auth/jsbach.htpasswd")" = "640 www-data"
-comprova "CGIs ejecutables" test -x "$JSBACH/cgi-bin/lan/lan_modificar_vlan.cgi"
+comprova "fichero de usuarios con permisos 640 www-data" test "$(stat -c '%a %U' "$DVELAZQUEZ/auth/dvelazquez.htpasswd")" = "640 www-data"
+comprova "CGIs ejecutables" test -x "$DVELAZQUEZ/cgi-bin/lan/lan_modificar_vlan.cgi"
+comprova "nombre DVelázquez: no queda nada del nombre anterior (JSBach) instalado" bash -c "! test -e /usr/local/JSBach && ! test -e /etc/jsbach && ! test -e /etc/systemd/system/jsbach_srv.service && ! test -e /etc/apache2/sites-enabled/jsbach.conf && ! systemctl is-active --quiet jsbach_srv && ! iptables-save | grep -qi jsbach"
+comprova "nombre DVelázquez: login con el nombre y el logo nuevos" bash -c "curl -sk https://127.0.0.1/dvelazquez/login/login.cgi | grep -q 'login-nom\">DVelázquez<' && curl -sk https://127.0.0.1/dvelazquez/login/login.cgi | grep -q 'login-logo\">D<'"
 
 ######################################################################
 seccio "2. Puertos físicos"
@@ -121,26 +123,26 @@ comprova "eth0 de WSL no aparece como puerto" bash -c "! grep -q '^eth0|' <<< \"
 seccio "2b. HTTPS"
 ######################################################################
 comprova "certificado con localhost y 127.0.0.1" bash -c "openssl x509 -in $TLS_CERT -noout -ext subjectAltName | grep -q 'DNS:localhost' && openssl x509 -in $TLS_CERT -noout -ext subjectAltName | grep -q 'IP Address:127.0.0.1'"
-comprova "clave privada solo legible por root (600)" test "$(stat -c '%a %U' /etc/jsbach/tls/jsbach.key)" = "600 root"
+comprova "clave privada solo legible por root (600)" test "$(stat -c '%a %U' /etc/dvelazquez/tls/dvelazquez.key)" = "600 root"
 comprova "HTTPS con el certificado verificado: 200" test "$(web_codi main/main.cgi)" = 200
-comprova "https://localhost verifica el nombre del certificado" test "$(curl -s -o /dev/null -w '%{http_code}' -b "$(sessio $AUTH https://localhost/jsbach)" https://localhost/jsbach/main/main.cgi)" = 200
+comprova "https://localhost verifica el nombre del certificado" test "$(curl -s -o /dev/null -w '%{http_code}' -b "$(sessio $AUTH https://localhost/dvelazquez)" https://localhost/dvelazquez/main/main.cgi)" = 200
 r=$(command curl -s -o /dev/null -w '%{http_code} %{redirect_url}' http://127.0.0.1/)
 comprova "http://IP/ (raíz) lleva a HTTPS" test "$r" = "301 https://127.0.0.1/"
 r=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' https://localhost/)
-comprova "https://localhost/ lleva a la web (no a la página de Apache)" test "$r" = "302 https://localhost/jsbach/main/main.cgi"
+comprova "https://localhost/ lleva a la web (no a la página de Apache)" test "$r" = "302 https://localhost/dvelazquez/main/main.cgi"
 r=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' https://localhost/index.html)
-comprova "cualquier otra ruta también lleva a la web" test "$r" = "302 https://localhost/jsbach/main/main.cgi"
+comprova "cualquier otra ruta también lleva a la web" test "$r" = "302 https://localhost/dvelazquez/main/main.cgi"
 r=$(curl -s -L -o /dev/null -w '%{http_code} %{url_effective}' http://localhost)
-comprova "http://localhost acaba en el login por HTTPS" test "$r" = "200 https://localhost/jsbach/login/login.cgi"
+comprova "http://localhost acaba en el login por HTTPS" test "$r" = "200 https://localhost/dvelazquez/login/login.cgi"
 IP_EXT=$(hostname -I | awk '{print $1}')
 r=$(command curl -sk -L -o /dev/null -w '%{http_code} %{url_effective}' "http://$IP_EXT")
-comprova "por la IP del PC ($IP_EXT) también se llega al login" test "$r" = "200 https://$IP_EXT/jsbach/login/login.cgi"
+comprova "por la IP del PC ($IP_EXT) también se llega al login" test "$r" = "200 https://$IP_EXT/dvelazquez/login/login.cgi"
 comprova "el sitio por defecto de Apache está desactivado" test ! -e /etc/apache2/sites-enabled/000-default.conf
-r=$(command curl -s -o /dev/null -w '%{http_code} %{redirect_url}' http://127.0.0.1/jsbach/main/main.cgi)
-comprova "HTTP redirige a HTTPS (301)" test "$r" = "301 https://127.0.0.1/jsbach/main/main.cgi"
-r=$(command curl -s -o /dev/null -w '%{http_code} %{redirect_url}' 'http://localhost/jsbach/lan/lan.cgi?comand=estat')
-comprova "la redirección conserva el host y la consulta" test "$r" = "301 https://localhost/jsbach/lan/lan.cgi?comand=estat"
-comprova "por HTTP no se pide la contraseña (no hay 401)" bash -c "! command curl -s -D - -o /dev/null http://127.0.0.1/jsbach/main/main.cgi | grep -qi 'WWW-Authenticate'"
+r=$(command curl -s -o /dev/null -w '%{http_code} %{redirect_url}' http://127.0.0.1/dvelazquez/main/main.cgi)
+comprova "HTTP redirige a HTTPS (301)" test "$r" = "301 https://127.0.0.1/dvelazquez/main/main.cgi"
+r=$(command curl -s -o /dev/null -w '%{http_code} %{redirect_url}' 'http://localhost/dvelazquez/lan/lan.cgi?comand=estat')
+comprova "la redirección conserva el host y la consulta" test "$r" = "301 https://localhost/dvelazquez/lan/lan.cgi?comand=estat"
+comprova "por HTTP no se pide la contraseña (no hay 401)" bash -c "! command curl -s -D - -o /dev/null http://127.0.0.1/dvelazquez/main/main.cgi | grep -qi 'WWW-Authenticate'"
 comprova "TLS 1.3 aceptado" bash -c "openssl s_client -connect 127.0.0.1:443 -tls1_3 </dev/null 2>&1 | grep -q 'TLSv1.3'"
 comprova "TLS 1.2 aceptado" bash -c "openssl s_client -connect 127.0.0.1:443 -tls1_2 </dev/null 2>&1 | grep -q 'TLSv1.2'"
 comprova "TLS 1.1 rechazado por el servidor" bash -c "openssl s_client -connect 127.0.0.1:443 -tls1_1 -cipher 'DEFAULT:@SECLEVEL=0' </dev/null 2>&1 | grep -q 'alert protocol version'"
@@ -152,15 +154,15 @@ comprova "cabecera X-Frame-Options" grep -qi '^X-Frame-Options: SAMEORIGIN' <<< 
 ######################################################################
 seccio "3. Autenticación web"
 ######################################################################
-LOGIN="https://127.0.0.1/jsbach/login/login.cgi"
+LOGIN="https://127.0.0.1/dvelazquez/login/login.cgi"
 comprova "sin sesión: redirige al login" test "$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' $WEB/main/main.cgi)" = "302 $LOGIN"
 comprova "la página de login se abre sin sesión" grep -q 'name="httpd_password"' <<< "$(curl -s $LOGIN)"
 comprova "el login tiene el estilo de la web" grep -q 'class="card login-card"' <<< "$(curl -s $LOGIN)"
 comprova "el navegador no muestra la ventana de autenticación" bash -c "! curl -s -D - -o /dev/null $WEB/main/main.cgi | grep -qi 'WWW-Authenticate'"
 r=$(curl -s -D - -o /dev/null --data 'httpd_username=admin&httpd_password=admin' $WEB/entrar)
-comprova "login correcto: cookie HttpOnly, Secure y SameSite" grep -qiE '^Set-Cookie: jsbach_sessio=.*HttpOnly.*Secure.*SameSite=Strict' <<< "$r"
-comprova "login correcto: entra en la web" grep -qi '^Location: /jsbach/main/main.cgi' <<< "$r"
-valor=$(sed -n 's/^Set-Cookie: jsbach_sessio=\([^;]*\).*/\1/Ip' <<< "$r")
+comprova "login correcto: cookie HttpOnly, Secure y SameSite" grep -qiE '^Set-Cookie: dvelazquez_sessio=.*HttpOnly.*Secure.*SameSite=Strict' <<< "$r"
+comprova "login correcto: entra en la web" grep -qi '^Location: /dvelazquez/main/main.cgi' <<< "$r"
+valor=$(sed -n 's/^Set-Cookie: dvelazquez_sessio=\([^;]*\).*/\1/Ip' <<< "$r")
 comprova "la cookie va cifrada (no contiene usuario ni contraseña)" bash -c "[ \${#1} -gt 40 ] && ! grep -qi 'admin\|httpd' <<< \"\$1\"" _ "$valor"
 comprova "admin:admin entra: 200" test "$(web_codi main/main.cgi)" = 200
 r=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' --data 'httpd_username=admin&httpd_password=dolenta' $WEB/entrar)
@@ -171,8 +173,8 @@ j=$(sessio $AUTH)
 r=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' -b "$j" -c "$j" $WEB/sortir)
 comprova "cerrar sesión vuelve al login" grep -qxE "30[27] $LOGIN\?sortit=1" <<< "$r"
 comprova "después de cerrar la sesión ya no se entra" test "$(curl -s -o /dev/null -w '%{http_code}' -b "$j" $WEB/main/main.cgi)" = 302
-comprova "el menú tiene la opción Cerrar sesión" grep -q '/jsbach/sortir' <<< "$(web main/main.cgi)"
-comprova "ficheros estáticos (jsbach.js): 200" test "$(web_codi utils/jsbach.js)" = 200
+comprova "el menú tiene la opción Cerrar sesión" grep -q '/dvelazquez/sortir' <<< "$(web main/main.cgi)"
+comprova "ficheros estáticos (dvelazquez.js): 200" test "$(web_codi utils/dvelazquez.js)" = 200
 r=$(web_post usuaris/usuaris-gestio.cgi "accio=crear&usuari=prova&nova=Prova1234&repeteix=Prova1234")
 comprova "admin crea el usuario prova" grep -q "^200" <<< "$r"
 comprova "prova entra en la web" test "$(web_codi main/main.cgi prova:Prova1234)" = 200
@@ -269,7 +271,7 @@ for pg in main/main.cgi main/index-admin.cgi main/estat.cgi main/blanc.cgi wan/w
 	codi=$(web_codi "$pg")
 	[ "$codi" = 200 ] && ok "página $pg (200)" || ko "página $pg ($codi)"
 done
-comprova "ningún error de CGI en el log de Apache" bash -c "! grep -E 'AH01215|syntax error|command not found' /var/log/apache2/error_jsbach.log 2>/dev/null | grep -q ."
+comprova "ningún error de CGI en el log de Apache" bash -c "! grep -E 'AH01215|syntax error|command not found' /var/log/apache2/error_dvelazquez.log 2>/dev/null | grep -q ."
 
 ######################################################################
 seccio "6. WAN (DHCP del laboratorio)"
@@ -287,10 +289,10 @@ comprova "estado WAN: ACTIVAT" test "$(cli wan estat | head -1)" = ACTIVAT
 comprova "la web muestra la WAN activa" grep -q "badge-ok" <<< "$(web wan/wan.cgi?comand=estat)"
 comprova "IPv6 desactivado en wan0" test "$(cat /proc/sys/net/ipv6/conf/wan0/disable_ipv6)" = 1
 comprova "IPv6 activo en el loopback (web local por ::1)" test "$(cat /proc/sys/net/ipv6/conf/lo/disable_ipv6)" = 0
-comprova "la web responde por localhost con la WAN activa" test "$(curl -s -o /dev/null -w '%{http_code}' -b "$(sessio $AUTH https://localhost/jsbach)" 'https://localhost/jsbach/main/main.cgi')" = 200
-# Si Apache escucha en IPv6 (arrancado antes de la WAN), ::1 debe dar JSBach y no el sitio por defecto
+comprova "la web responde por localhost con la WAN activa" test "$(curl -s -o /dev/null -w '%{http_code}' -b "$(sessio $AUTH https://localhost/dvelazquez)" 'https://localhost/dvelazquez/main/main.cgi')" = 200
+# Si Apache escucha en IPv6 (arrancado antes de la WAN), ::1 debe dar DVelázquez y no el sitio por defecto
 if ss -ltn | grep -qE '\[::(1)?\]:443 '; then
-	comprova "por [::1] responde JSBach (no el 404 del sitio por defecto)" test "$(curl -s -o /dev/null -w '%{http_code}' -b "$(sessio $AUTH 'https://[::1]/jsbach')" 'https://[::1]/jsbach/main/main.cgi')" = 200
+	comprova "por [::1] responde DVelázquez (no el 404 del sitio por defecto)" test "$(curl -s -o /dev/null -w '%{http_code}' -b "$(sessio $AUTH 'https://[::1]/dvelazquez')" 'https://[::1]/dvelazquez/main/main.cgi')" = 200
 fi
 
 ######################################################################
@@ -341,7 +343,7 @@ comprova "configurar: STP 2 rechazado" grep -qi error <<< "$(cli lan bridge conf
 comprova "configurar: memoria 5 s rechazada" grep -qi error <<< "$(cli lan bridge configurar 0 5)"
 comprova "configurar: memoria 'abc' rechazada" grep -qi error <<< "$(cli lan bridge configurar 0 abc)"
 comprova "configurar: inyección rechazada" grep -qi error <<< "$(cli 'lan bridge configurar 0;id 300')"
-comprova "bridge.conf intacto después de los errores" grep -qx 'BRIDGE_AGEING=300' /usr/local/JSBach/scripts/lan/bridge.conf
+comprova "bridge.conf intacto después de los errores" grep -qx 'BRIDGE_AGEING=300' /usr/local/DVelazquez/scripts/lan/bridge.conf
 html=$(web lan/lan_bridge.cgi)
 comprova "página Bridge: esquema con br0 activo" grep -q 'class="topo-bus"' <<< "$html"
 comprova "página Bridge: una interfaz por VLAN" test "$(grep -cE 'class="topo-if( is-off)?"' <<< "$html")" -eq "$(cli lan configurar vlan mostrar | grep -c '|')"
@@ -374,8 +376,8 @@ comprova "menú LAN: sección Switch (puertos físicos) con Puertos y DHCP justo
 comprova "páginas de puertos físicos y de interfaces bridge marcadas" bash -c "grep -q 'tipus-fisic' <<< \"\$1\" && grep -q 'tipus-bridge' <<< \"\$2\"" _ "$(web lan/lan_configurar_bridge.cgi)" "$(web lan/lan_bridge.cgi)"
 
 # Un puerto que no se ha configurado nunca entra en el bridge en la VLAN 1
-fila4=$(sqlite3 "$JSBACH/scripts/bd/jsbach.db" "SELECT vlan_untag, vlans_tag FROM bridge_ports WHERE interface='port4'")
-sqlite3 "$JSBACH/scripts/bd/jsbach.db" "DELETE FROM bridge_ports WHERE interface='port4'"
+fila4=$(sqlite3 "$DVELAZQUEZ/scripts/bd/dvelazquez.db" "SELECT vlan_untag, vlans_tag FROM bridge_ports WHERE interface='port4'")
+sqlite3 "$DVELAZQUEZ/scripts/bd/dvelazquez.db" "DELETE FROM bridge_ports WHERE interface='port4'"
 comprova "puerto sin configurar: VLAN 1 untagged por defecto" grep -q "^port4|lan|.*|1|0|br0$" <<< "$(cli lan configurar bridge mostrar ports)"
 cli lan reiniciar >/dev/null 2>&1
 comprova "al iniciar la LAN el puerto sin configurar entra en br0" bash -c "ip link show port4 | grep -q 'master br0'"
@@ -394,7 +396,7 @@ comprova "port4 vuelve a su configuración (pc4 llega a 10.0.10.1)" ping_pc pc4 
 ######################################################################
 seccio "7d. Varios bridges: interfaces de bridge independientes (LAN → Bridge)"
 ######################################################################
-BDJ="$JSBACH/scripts/bd/jsbach.db"
+BDJ="$DVELAZQUEZ/scripts/bd/dvelazquez.db"
 fila4=$(sqlite3 "$BDJ" "SELECT vlan_untag, vlans_tag, bridge FROM bridge_ports WHERE interface='port4'")
 cli lan configurar vlan esborrar br1.10 >/dev/null 2>&1
 cli lan configurar vlan esborrar br1.20 >/dev/null 2>&1
@@ -410,7 +412,7 @@ INSERT INTO lan VALUES (1,'10.0.1.0/24','10.0.1.1/24','br0.1'),(2,'10.0.2.0/24',
 INSERT INTO vlan VALUES (1,1,'Admin',1),(2,2,'DMZ',2),(3,10,'Convidats',3);
 INSERT INTO bridge_ports VALUES ('port4',10,'0');
 INSERT INTO dhcp VALUES (10,1,'10.0.10.100','10.0.10.150',12,'1.1.1.1');"
-DIR_BD="$dir_mig" BD=vella.db bash -c "source '$JSBACH/scripts/bd/lan_bd'; fnc_lan_inici_bd; fnc_lan_inici_bd"
+DIR_BD="$dir_mig" BD=vella.db bash -c "source '$DVELAZQUEZ/scripts/bd/lan_bd'; fnc_lan_inici_bd; fnc_lan_inici_bd"
 comprova "migración: las VLANs quedan en br0" test "$(sqlite3 "$dir_mig/vella.db" 'SELECT group_concat(bridge || "." || vid) FROM vlan ORDER BY vid')" = "br0.1,br0.2,br0.10"
 comprova "migración: el puerto queda en br0" test "$(sqlite3 "$dir_mig/vella.db" "SELECT vlan_untag || '|' || bridge FROM bridge_ports")" = "10|br0"
 comprova "migración: el DHCP pasa a ir por interfaz (br0.10)" test "$(sqlite3 "$dir_mig/vella.db" 'SELECT iface || "|" || inici FROM dhcp')" = "br0.10|10.0.10.100"
@@ -443,7 +445,7 @@ comprova "lan iniciar: port4 en br1 (no en br0)" bash -c "ip link show port4 | g
 comprova "lan iniciar: port4 sin etiquetar en la VLAN 10 de br1" bash -c "bridge vlan show dev port4 | grep -qE '\s10 PVID Egress Untagged'"
 comprova "bridge estat: lista los dos bridges" grep -qx "bridges|br0,br1" <<< "$(cli lan bridge estat)"
 comprova "bridge interficies: br1.10" grep -q "^br1.10|10|10.0.110.1/24|" <<< "$(cli lan bridge interficies)"
-comprova "DHCP: sirve también en br1.10" grep -qx "interface=br1.10" /run/jsbach/dhcp.conf
+comprova "DHCP: sirve también en br1.10" grep -qx "interface=br1.10" /run/dvelazquez/dhcp.conf
 # Misma VLAN 10, otro bridge: a nivel 2 son redes distintas
 pc pc4 ip -4 addr flush dev eth0
 pc pc4 ip addr add 10.0.10.41/24 dev eth0
@@ -496,7 +498,7 @@ comprova "estado enrutar: ACTIVAT" test "$(cli enrutar estat)" = ACTIVAT
 comprova "pc1 (VLAN 1) llega a Internet con NAT" ping_pc pc1 203.0.113.1
 comprova "pc4 (VLAN 10) llega a Internet con NAT" ping_pc pc4 203.0.113.1
 comprova "pc1 → pc2 entre VLANs (enrutado)" ping_pc pc1 10.0.2.20
-comprova "regla MASQUERADE en wan0" iptables -t nat -C POSTROUTING -o wan0 -m comment --comment jsbach-nat -j MASQUERADE
+comprova "regla MASQUERADE en wan0" iptables -t nat -C POSTROUTING -o wan0 -m comment --comment dvelazquez-nat -j MASQUERADE
 comprova "el NAT traduce el origen a la IP de la WAN" bash -c "grep -q 'src=10.0.1.10 dst=203.0.113.1 .*dst=203.0.113.1[0-9][0-9]' /proc/net/nf_conntrack"
 comprova "enrutar estado detalle: nat|1" grep -qx 'nat|1' <<< "$(cli enrutar estat detall)"
 comprova "la página Enrutar muestra MASQUERADE activo" grep -q 'MASQUERADE</span><span class="badge badge-ok"' <<< "$(web enrutar/enrutar.cgi)"
@@ -510,14 +512,14 @@ seccio "8b. Servidor DHCP (LAN → DHCP)"
 # pc5 está en port5: VLAN 2 (DMZ) untagged y VLAN 10 tagged
 pc pc5 ip -4 addr flush dev eth0
 # Se parte de ningún DHCP configurado
-sqlite3 "$JSBACH/scripts/bd/jsbach.db" "DELETE FROM dhcp; DELETE FROM dhcp_reserva;"
+sqlite3 "$DVELAZQUEZ/scripts/bd/dvelazquez.db" "DELETE FROM dhcp; DELETE FROM dhcp_reserva;"
 cli lan dhcp aplicar >/dev/null
 pg=$(web lan/lan_dhcp.cgi)
 comprova "página DHCP: una tarjeta por VLAN (1, 2, 10)" bash -c "grep -q 'id=\"if-br0_1\"' <<< \"\$1\" && grep -q 'id=\"if-br0_2\"' <<< \"\$1\" && grep -q 'id=\"if-br0_10\"' <<< \"\$1\"" _ "$pg"
 comprova "página DHCP: dice qué puertos reciben IP (VLAN 2: puertos 3 y 6 del frontal)" grep -q 'Reciben IP los puertos <b>3, 6</b> (untagged)' <<< "$pg"
 comprova "menú LAN (sección Switch) con la entrada DHCP" grep -q 'lan_dhcp.cgi' <<< "$(web lan/lan-menu.cgi)"
 comprova "rango por defecto .100 - .200" grep -qx 'br0.2|0|10.0.2.100|10.0.2.200|12|1.1.1.1,8.8.8.8' <<< "$(cli lan dhcp mostrar)"
-comprova "sin ninguna VLAN activada no hay servidor" bash -c "! systemctl is-active --quiet jsbach-dhcp"
+comprova "sin ninguna VLAN activada no hay servidor" bash -c "! systemctl is-active --quiet dvelazquez-dhcp"
 comprova "rango fuera de la red rechazado" grep -q "dentro de la red" <<< "$(cli lan dhcp guardar 2 1 10.0.3.100 10.0.3.150 12 1.1.1.1)"
 comprova "rango con la puerta de enlace rechazado" grep -q "puerta de enlace" <<< "$(cli lan dhcp guardar 2 1 10.0.2.1 10.0.2.50 12 1.1.1.1)"
 comprova "rango al revés rechazado" grep -q "menor o igual" <<< "$(cli lan dhcp guardar 2 1 10.0.2.150 10.0.2.100 12 1.1.1.1)"
@@ -531,8 +533,8 @@ r=$(curl -s -b "$(sessio "$AUTH")" --data "accio=desar&vid=2&actiu=1&inici=10.0.
 comprova "web: POST sin origen rechazado (CSRF)" grep -q "origen no válido" <<< "$r"
 r=$(web_post lan/lan_dhcp.cgi "accio=desar&vid=2&actiu=1&inici=10.0.2.100&fi=10.0.2.150&hores=12&dns=1.1.1.1%2C8.8.8.8")
 comprova "web: activar DHCP en la DMZ (303)" grep -q "^303 .*ok=desat" <<< "$r"
-comprova "servidor DHCP activo (unidad jsbach-dhcp)" systemctl is-active --quiet jsbach-dhcp
-comprova "solo sirve a las VLANs activadas" bash -c "grep -qx 'interface=br0.2' /run/jsbach/dhcp.conf && ! grep -qx 'interface=br0.1' /run/jsbach/dhcp.conf"
+comprova "servidor DHCP activo (unidad dvelazquez-dhcp)" systemctl is-active --quiet dvelazquez-dhcp
+comprova "solo sirve a las VLANs activadas" bash -c "grep -qx 'interface=br0.2' /run/dvelazquez/dhcp.conf && ! grep -qx 'interface=br0.1' /run/dvelazquez/dhcp.conf"
 ip5=$(dhcp_pc pc5 eth0)
 comprova "pc5 (port5, VLAN 2 untagged) recibe IP del rango ($ip5)" grep -qE '^10\.0\.2\.(1[0-4][0-9]|150)/24$' <<< "$ip5"
 comprova "pc5 recibe la puerta de enlace 10.0.2.1" grep -q "default via 10.0.2.1" <<< "$(pc pc5 ip -4 route)"
@@ -557,31 +559,31 @@ comprova "web: la reserva sale en la lista" grep -q "10.0.2.50" <<< "$(web lan/l
 comprova "el panel muestra el DHCP activo" grep -q "Activo · 2 VLAN" <<< "$(web main/estat.cgi)"
 cli lan configurar vlan guardar 31 Temp 10.0.31.0/24 10.0.31.1/24 >/dev/null
 cli lan dhcp guardar 31 1 10.0.31.100 10.0.31.110 12 1.1.1.1 >/dev/null
-comprova "VLAN nueva (sin interfaz hasta reiniciar): el servidor sigue activo" systemctl is-active --quiet jsbach-dhcp
+comprova "VLAN nueva (sin interfaz hasta reiniciar): el servidor sigue activo" systemctl is-active --quiet dvelazquez-dhcp
 cli lan configurar vlan esborrar 31 >/dev/null
-comprova "borrar la VLAN borra su DHCP" test -z "$(sqlite3 "$JSBACH/scripts/bd/jsbach.db" "SELECT iface FROM dhcp WHERE iface='br0.31'")"
+comprova "borrar la VLAN borra su DHCP" test -z "$(sqlite3 "$DVELAZQUEZ/scripts/bd/dvelazquez.db" "SELECT iface FROM dhcp WHERE iface='br0.31'")"
 cli lan reiniciar >/dev/null 2>&1
-comprova "lan reiniciar: el DHCP vuelve a arrancar" systemctl is-active --quiet jsbach-dhcp
-systemctl restart jsbach_srv; sleep 1
-comprova "reiniciar jsbach_srv no detiene el DHCP" systemctl is-active --quiet jsbach-dhcp
-comprova "reiniciar jsbach_srv no mata el dhcpcd de la WAN" pgrep -f "dhcpcd.*wan0"
+comprova "lan reiniciar: el DHCP vuelve a arrancar" systemctl is-active --quiet dvelazquez-dhcp
+systemctl restart dvelazquez_srv; sleep 1
+comprova "reiniciar dvelazquez_srv no detiene el DHCP" systemctl is-active --quiet dvelazquez-dhcp
+comprova "reiniciar dvelazquez_srv no mata el dhcpcd de la WAN" pgrep -f "dhcpcd.*wan0"
 r=$(web_post lan/lan_dhcp.cgi "accio=alliberar&mac=$M5")
 comprova "web: borrar la reserva (303)" grep -q "^303 .*ok=alliberat" <<< "$r"
 comprova "reserva borrada" test -z "$(cli lan dhcp reserves)"
-comprova "DEBUG-LOG: registra el arranque del DHCP (systemd-run)" grep -q "systemd-run.*jsbach-dhcp" /var/log/jsbach/debug.log
+comprova "DEBUG-LOG: registra el arranque del DHCP (systemd-run)" grep -q "systemd-run.*dvelazquez-dhcp" /var/log/dvelazquez/debug.log
 
 ######################################################################
 seccio "8c. Guardar Config (configuración de arranque)"
 ######################################################################
 # La configuración guardada del router se aparta y se devuelve al final
-CONFIG_GUARDADA=/etc/jsbach/config
+CONFIG_GUARDADA=/etc/dvelazquez/config
 COPIA_CONFIG=$(mktemp -d)
 [ -d "$CONFIG_GUARDADA" ] && cp -a "$CONFIG_GUARDADA" "$COPIA_CONFIG/usuari"
 espera_wan() { local i; for i in $(seq 1 15); do [ "$(cli wan estat | head -1)" = ACTIVAT ] && return 0; sleep 2; done; return 1; }
 vlans() { cli lan configurar vlan mostrar | cut -d'|' -f2 | sort -n | tr '\n' ' '; }
 
-comprova "servicio de arranque jsbach-arranque habilitado" test "$(systemctl is-enabled jsbach-arranque)" = enabled
-comprova "detener jsbach-arranque no mata los demonios que ha lanzado (KillMode=process)" test "$(systemctl show -p KillMode --value jsbach-arranque)" = process
+comprova "servicio de arranque dvelazquez-arranque habilitado" test "$(systemctl is-enabled dvelazquez-arranque)" = enabled
+comprova "detener dvelazquez-arranque no mata los demonios que ha lanzado (KillMode=process)" test "$(systemctl show -p KillMode --value dvelazquez-arranque)" = process
 comprova "barra superior: botón Guardar Config a la izquierda del menú" bash -c "grep -q 'Guardar Config' <<< \"\$1\" && [ \$(grep -n 'id=\"desa-config\"' <<< \"\$1\" | head -1 | cut -d: -f1) -lt \$(grep -n 'class=\"compte-boto\"' <<< \"\$1\" | head -1 | cut -d: -f1) ]" _ "$(web main/index-admin.cgi)"
 comprova "config guardar" grep -q "^OK Configuración guardada" <<< "$(cli config guardar)"
 comprova "recién guardada: sin cambios pendientes" grep -qx 'canvis|0' <<< "$(cli config estat)"
@@ -603,22 +605,22 @@ cli lan bridge configurar 0 200 >/dev/null; cli lan bridge configurar 0 300 >/de
 comprova "deshacer un cambio no deja cambios pendientes" grep -qx 'canvis|0' <<< "$(cli config estat)"
 cli lan configurar vlan guardar 41 SinGuardar 10.0.41.0/24 10.0.41.1/24 >/dev/null
 cli lan bridge configurar 1 120 >/dev/null
-systemctl restart jsbach_srv; sleep 1
-comprova "reiniciar jsbach_srv no carga la configuración guardada (VLAN 41 sigue)" grep -q " 41 " <<< " $(vlans)"
+systemctl restart dvelazquez_srv; sleep 1
+comprova "reiniciar dvelazquez_srv no carga la configuración guardada (VLAN 41 sigue)" grep -q " 41 " <<< " $(vlans)"
 
-# Reinicio del PC: lo que hace jsbach-arranque.service al encender
+# Reinicio del PC: lo que hace dvelazquez-arranque.service al encender
 r=$(cli config arrencar)
 comprova "arranque: carga la configuración guardada" grep -q "^Cargando la configuración guardada" <<< "$r"
 comprova "arranque: el cambio sin guardar (VLAN 41) se pierde" bash -c "! grep -q ' 41 ' <<< \" \$1\"" _ "$(vlans)"
 comprova "arranque: el cambio guardado (VLAN 40) se mantiene" grep -q " 40 " <<< " $(vlans)"
-comprova "arranque: bridge.conf vuelve al guardado (300 s)" grep -qx 'BRIDGE_AGEING=300' /usr/local/JSBach/scripts/lan/bridge.conf
+comprova "arranque: bridge.conf vuelve al guardado (300 s)" grep -qx 'BRIDGE_AGEING=300' /usr/local/DVelazquez/scripts/lan/bridge.conf
 comprova "arranque: LAN en marcha" test "$(cli lan estat | head -1)" = ACTIVAT
 comprova "arranque: ENRUTAR en marcha" test "$(cli enrutar estat | head -1)" = ACTIVAT
 comprova "arranque: WAN en marcha" espera_wan
-comprova "arranque: el DHCP vuelve a funcionar" systemctl is-active --quiet jsbach-dhcp
+comprova "arranque: el DHCP vuelve a funcionar" systemctl is-active --quiet dvelazquez-dhcp
 comprova "arranque: pc1 llega a Internet" ping_pc pc1 203.0.113.1
 comprova "arranque: sin cambios pendientes" grep -qx 'canvis|0' <<< "$(cli config estat)"
-comprova "DEBUG-LOG: registra el arranque" grep -q "|REQ|.*|config arrencar" /var/log/jsbach/debug.log
+comprova "DEBUG-LOG: registra el arranque" grep -q "|REQ|.*|config arrencar" /var/log/dvelazquez/debug.log
 
 # Sin nada guardado: configuración por defecto
 cp -a "$CONFIG_GUARDADA" "$COPIA_CONFIG/proves"
@@ -628,7 +630,7 @@ comprova "panel: avisa de que no hay nada guardado" grep -q "No hay ninguna conf
 r=$(cli config arrencar)
 comprova "arranque sin guardar: configuración por defecto" grep -q "configuración por defecto" <<< "$r"
 comprova "por defecto: solo las VLANs Admin (1) y DMZ (2)" test "$(vlans)" = "1 2 "
-comprova "por defecto: wan.conf de fábrica" cmp -s /usr/local/JSBach/scripts/config/fabrica/wan.conf /usr/local/JSBach/scripts/wan/wan.conf
+comprova "por defecto: wan.conf de fábrica" cmp -s /usr/local/DVelazquez/scripts/config/fabrica/wan.conf /usr/local/DVelazquez/scripts/wan/wan.conf
 comprova "por defecto: LAN parada" test "$(cli lan estat | head -1)" = DESACTIVAT
 comprova "por defecto: ENRUTAR parado" test "$(cli enrutar estat | head -1)" = DESACTIVAT
 comprova "por defecto: WAN parada (IPv6 activo)" test "$(cat /proc/sys/net/ipv6/conf/all/disable_ipv6)" = 0
@@ -662,15 +664,15 @@ comprova "barra superior: pestaña GESTIÓN entre LAN y DEBUG-LOG" bash -c "tr -
 comprova "barra superior: GESTIÓN abre el menú y la página del TFTP" bash -c "grep -q 'gestio/gestio-menu.cgi' <<< \"\$1\" && grep -q 'gestio/gestio_tftp.cgi' <<< \"\$1\"" _ "$barra"
 comprova "barra superior: interruptor sol / luna a la izquierda de Guardar Config" bash -c "grep -q 'tema-sol' <<< \"\$1\" && grep -q 'tema-lluna' <<< \"\$1\" && [ \$(grep -n 'id=\"tema-switch\"' <<< \"\$1\" | cut -d: -f1) -lt \$(grep -n 'id=\"desa-config\"' <<< \"\$1\" | cut -d: -f1) ]" _ "$barra"
 comprova "modo oscuro: paleta en todas las páginas" grep -q 'html\[data-tema="fosc"\]' <<< "$(web lan/lan_bridge.cgi)"
-comprova "modo oscuro: se aplica antes de pintar (localStorage)" grep -q "localStorage.getItem('jsbach-tema')" <<< "$(web main/estat.cgi)"
-comprova "modo oscuro: también en el login" grep -q "jsbach-tema" <<< "$(curl -s "$WEB/login/login.cgi")"
+comprova "modo oscuro: se aplica antes de pintar (localStorage)" grep -q "localStorage.getItem('dvelazquez-tema')" <<< "$(web main/estat.cgi)"
+comprova "modo oscuro: también en el login" grep -q "dvelazquez-tema" <<< "$(curl -s "$WEB/login/login.cgi")"
 comprova "menú Gestión: TFTP" grep -q 'gestio_tftp.cgi' <<< "$(web gestio/gestio-menu.cgi)"
 pg=$(web gestio/gestio_tftp.cgi)
 comprova "página TFTP: estado, acceso, archivos, configuración y registro" bash -c "for i in acces fitxers configuracio registre; do grep -q \"id=\\\"\$i\\\"\" <<< \"\$1\" || exit 1; done; grep -q 'Gestión interna · TFTP' <<< \"\$1\"" _ "$pg"
 comprova "página TFTP: solo VLAN Admin (br0.1)" grep -q "br0.1" <<< "$pg"
 
 # Parámetros (no se guarda nada si no son válidos)
-TFTP_CONF="$JSBACH/scripts/gestio/tftp.conf"
+TFTP_CONF="$DVELAZQUEZ/scripts/gestio/tftp.conf"
 cp -a "$TFTP_CONF" /tmp/proves-tftp.conf
 comprova "TFTP: puerto 67 (DHCP) rechazado" grep -q "^Error: port" <<< "$(cli gestio tftp guardar port=67)"
 comprova "TFTP: carpeta /etc rechazada" grep -q "^Error: carpeta" <<< "$(cli gestio tftp guardar carpeta=/etc)"
@@ -680,7 +682,7 @@ comprova "TFTP: clientes fuera de la VLAN Admin rechazados" grep -q "dentro de l
 comprova "TFTP: nombre de archivo con carpeta rechazado" grep -q "^Error: fitxer_pujada" <<< "$(cli gestio tftp guardar fitxer_pujada=../x)"
 comprova "TFTP: opción desconocida rechazada" grep -q "^Error: rebutja" <<< "$(cli gestio tftp guardar rebutja=foo)"
 comprova "TFTP: los errores no cambian tftp.conf" cmp -s "$TFTP_CONF" /tmp/proves-tftp.conf
-r=$(web_post gestio/gestio_tftp.cgi "accio=desar&ip_mode=auto&clients_mode=auto&port=67&carpeta=/srv/tftp/jsbach&pujada=0&publica=1&fitxer_baixada=a.tgz&fitxer_pujada=b.tgz&autoaplica=0&umask=022&bloc=0&reintent=1000&ports_dades=&detall=1&permissiu=0")
+r=$(web_post gestio/gestio_tftp.cgi "accio=desar&ip_mode=auto&clients_mode=auto&port=67&carpeta=/srv/tftp/dvelazquez&pujada=0&publica=1&fitxer_baixada=a.tgz&fitxer_pujada=b.tgz&autoaplica=0&umask=022&bloc=0&reintent=1000&ports_dades=&detall=1&permissiu=0")
 comprova "web: error al guardar → vuelve a la página con el error (303)" grep -qE "^303 .*gestio_tftp.cgi\?m=.*&e=%.*#configuracio" <<< "$r"
 r=$(curl -s -o /dev/null -w '%{http_code}' -b "$(sessio "$AUTH")" --data accio=activar "$WEB/gestio/gestio_tftp.cgi")
 comprova "web: activar sin origen rechazado (CSRF)" bash -c "test '$r' = 200 && grep -qx 'actiu|0' <<< \"\$(echo 'gestio tftp mostrar' | nc 127.0.0.1 1234)\""
@@ -688,7 +690,7 @@ comprova "web: activar sin origen rechazado (CSRF)" bash -c "test '$r' = 200 && 
 # Exportar e importar: un paquete subido por TFTP no es de fiar
 P=$(mktemp -d)
 comprova "config exportar: paquete .tgz" grep -q "^OK" <<< "$(cli config exportar $P/ok.tgz)"
-comprova "el paquete tiene la base de datos y los .conf (sin la huella)" test "$(tar -tzf $P/ok.tgz | sort | tr '\n' ' ')" = "bridge.conf data jsbach.db moduls tftp.conf versio wan.conf "
+comprova "el paquete tiene la base de datos y los .conf (sin la huella)" test "$(tar -tzf $P/ok.tgz | sort | tr '\n' ' ')" = "bridge.conf data dvelazquez.db moduls tftp.conf versio wan.conf "
 comprova "config importar comprovar: paquete válido" grep -q "^OK Paquete válido" <<< "$(cli config importar comprovar $P/ok.tgz)"
 # Paquete para modificar: $1 (por defecto el exportado al principio)
 mal() { rm -rf $P/x; mkdir $P/x; tar -xzf "${1:-$P/ok.tgz}" -C $P/x; }
@@ -699,40 +701,45 @@ mal; rm $P/x/data; ln -s /etc/shadow $P/x/data
 comprova "importar: enlace simbólico rechazado" grep -q "^Error: el paquete contiene" <<< "$(empaqueta)"
 mal; echo id > $P/x/evil.sh
 comprova "importar: archivo extra rechazado" grep -q "^Error: el paquete contiene" <<< "$(empaqueta)"
-mal; sqlite3 $P/x/jsbach.db "CREATE TRIGGER t AFTER INSERT ON vlan BEGIN SELECT 1; END;"
+mal; sqlite3 $P/x/dvelazquez.db "CREATE TRIGGER t AFTER INSERT ON vlan BEGIN SELECT 1; END;"
 comprova "importar: base de datos con disparador rechazada" grep -q "^Error: la base de datos del paquete tiene objetos" <<< "$(empaqueta)"
-mal; sqlite3 $P/x/jsbach.db "UPDATE vlan SET nom='a;b' WHERE vid=2;"
+mal; sqlite3 $P/x/dvelazquez.db "UPDATE vlan SET nom='a;b' WHERE vid=2;"
 comprova "importar: valor con ; en la base de datos rechazado" grep -q "^Error: base de datos no válida" <<< "$(empaqueta)"
 mal; sed -i 's#^TFTP_CARPETA=.*#TFTP_CARPETA=/etc#' $P/x/tftp.conf
 comprova "importar: tftp.conf con carpeta /etc rechazado" grep -q "^Error: tftp.conf" <<< "$(empaqueta)"
+mal; mv $P/x/dvelazquez.db $P/x/jsbach.db
+comprova "importar: paquete exportado con JSBach (jsbach.db) aceptado" grep -q "^OK Paquete válido" <<< "$(empaqueta)"
+mal; cp $P/x/dvelazquez.db $P/x/jsbach.db
+comprova "importar: paquete con dos bases de datos rechazado" grep -q "^Error: el paquete tiene dos bases de datos" <<< "$(empaqueta)"
+comprova "modo oscuro: la preferencia guardada con JSBach se conserva" grep -q "localStorage.getItem('jsbach-tema')" <<< "$(curl -s "$WEB/login/login.cgi")"
 echo hola > $P/mal.tgz
 comprova "importar: archivo que no es .tgz rechazado" grep -q "^Error: no es un paquete" <<< "$(cli config importar comprovar $P/mal.tgz)"
 comprova "importar: no se ha ejecutado nada" test ! -e /tmp/proves-pwn
 
 if [ -x /usr/sbin/in.tftpd ] && id tftp >/dev/null 2>&1; then
 	espera_wan() { local i; for i in $(seq 1 15); do [ "$(cli wan estat | head -1)" = ACTIVAT ] && return 0; sleep 2; done; return 1; }
-	CARPETA=/srv/tftp/jsbach-proves
+	CARPETA=/srv/tftp/dvelazquez-proves
 	rm -rf "$CARPETA"
 	# pc5 está en la VLAN 2 (DMZ): llega al router por br0.2
 	pc pc5 ip -4 addr flush dev eth0; pc pc5 ip addr add 10.0.2.60/24 dev eth0; pc pc5 ip route replace default via 10.0.2.1
 	tftp_get() { pc "$1" curl -s --max-time 6 -o "$3" "tftp://$2"; }
 	tftp_put() { pc "$1" curl -s --max-time 6 -T "$2" "tftp://$3"; }
 
-	r=$(web_post gestio/gestio_tftp.cgi "accio=desar&ip_mode=auto&clients_mode=auto&port=69&carpeta=$CARPETA&pujada=1&publica=1&fitxer_baixada=jsbach-config.tgz&fitxer_pujada=jsbach-subida.tgz&autoaplica=0&umask=077&bloc=0&reintent=1000&ports_dades=&detall=1&permissiu=0")
+	r=$(web_post gestio/gestio_tftp.cgi "accio=desar&ip_mode=auto&clients_mode=auto&port=69&carpeta=$CARPETA&pujada=1&publica=1&fitxer_baixada=dvelazquez-config.tgz&fitxer_pujada=dvelazquez-subida.tgz&autoaplica=0&umask=077&bloc=0&reintent=1000&ports_dades=&detall=1&permissiu=0")
 	comprova "web: guardar la configuración del TFTP (303)" grep -q "^303" <<< "$r"
 	comprova "web: activar el TFTP (303)" grep -q "^303" <<< "$(web_post gestio/gestio_tftp.cgi accio=activar)"
-	comprova "TFTP: servidor en marcha (jsbach-tftp)" systemctl is-active --quiet jsbach-tftp
+	comprova "TFTP: servidor en marcha (dvelazquez-tftp)" systemctl is-active --quiet dvelazquez-tftp
 	comprova "TFTP: escucha solo en la IP Admin (10.0.1.1:69)" bash -c "ss -Hulpn 'sport = :69' | grep -q '10.0.1.1:69' && ! ss -Hulpn 'sport = :69' | grep -qE '(0.0.0.0|\*):69'"
-	comprova "TFTP: cortafuegos (cadena JSBACH_TFTP solo para br0.1)" bash -c "iptables -S JSBACH_TFTP | grep -q -- '-s 10.0.1.0/24 -d 10.0.1.1/32 -i br0.1 -j ACCEPT' && iptables -S JSBACH_TFTP | grep -q -- '-A JSBACH_TFTP -j DROP' && iptables -S INPUT | grep -q -- '--dport 69 .*-j JSBACH_TFTP'"
-	comprova "TFTP: configuración publicada en la carpeta" test -s "$CARPETA/jsbach-config.tgz"
+	comprova "TFTP: cortafuegos (cadena DVELAZQUEZ_TFTP solo para br0.1)" bash -c "iptables -S DVELAZQUEZ_TFTP | grep -q -- '-s 10.0.1.0/24 -d 10.0.1.1/32 -i br0.1 -j ACCEPT' && iptables -S DVELAZQUEZ_TFTP | grep -q -- '-A DVELAZQUEZ_TFTP -j DROP' && iptables -S INPUT | grep -q -- '--dport 69 .*-j DVELAZQUEZ_TFTP'"
+	comprova "TFTP: configuración publicada en la carpeta" test -s "$CARPETA/dvelazquez-config.tgz"
 	rm -f /tmp/proves-baixada.tgz
-	tftp_get pc1 10.0.1.1/jsbach-config.tgz /tmp/proves-baixada.tgz
-	comprova "TFTP: pc1 (VLAN Admin) descarga la configuración" grep -q jsbach.db <<< "$(tar -tzf /tmp/proves-baixada.tgz 2>/dev/null)"
+	tftp_get pc1 10.0.1.1/dvelazquez-config.tgz /tmp/proves-baixada.tgz
+	comprova "TFTP: pc1 (VLAN Admin) descarga la configuración" grep -q dvelazquez.db <<< "$(tar -tzf /tmp/proves-baixada.tgz 2>/dev/null)"
 	comprova "TFTP: lo descargado es un paquete válido" grep -q "^OK" <<< "$(cli config importar comprovar /tmp/proves-baixada.tgz)"
 	comprova "TFTP: pc5 (DMZ) llega al router (10.0.2.1)" ping_pc pc5 10.0.2.1
-	comprova_no "TFTP: pc5 (DMZ) NO puede descargar (enrutado a 10.0.1.1)" tftp_get pc5 10.0.1.1/jsbach-config.tgz /tmp/proves-dmz.tgz
-	comprova_no "TFTP: pc5 tampoco por la IP de su VLAN (10.0.2.1)" tftp_get pc5 10.0.2.1/jsbach-config.tgz /tmp/proves-dmz.tgz
-	comprova "TFTP: el cortafuegos ha descartado lo de pc5" test "$(iptables -L JSBACH_TFTP -v -n -x | awk '$3=="DROP" {print $1}')" -gt 0
+	comprova_no "TFTP: pc5 (DMZ) NO puede descargar (enrutado a 10.0.1.1)" tftp_get pc5 10.0.1.1/dvelazquez-config.tgz /tmp/proves-dmz.tgz
+	comprova_no "TFTP: pc5 tampoco por la IP de su VLAN (10.0.2.1)" tftp_get pc5 10.0.2.1/dvelazquez-config.tgz /tmp/proves-dmz.tgz
+	comprova "TFTP: el cortafuegos ha descartado lo de pc5" test "$(iptables -L DVELAZQUEZ_TFTP -v -n -x | awk '$3=="DROP" {print $1}')" -gt 0
 
 	# Subida: solo el nombre configurado
 	comprova_no "TFTP: subir con otro nombre se rechaza" tftp_put pc1 $P/ok.tgz 10.0.1.1/otro.tgz
@@ -740,11 +747,11 @@ if [ -x /usr/sbin/in.tftpd ] && id tftp >/dev/null 2>&1; then
 	# Paquete con una VLAN nueva (77), exportado con el TFTP en marcha (si no, el
 	# tftp.conf del paquete lo apagaría)
 	cli config exportar $P/actiu.tgz >/dev/null
-	mal $P/actiu.tgz; sqlite3 $P/x/jsbach.db "INSERT INTO lan (ip_xarxa, ip_gateway, if_lan) VALUES ('10.0.77.0/24','10.0.77.1/24','br0.77'); INSERT INTO vlan (vid, nom, lan_id, bridge) VALUES (77, 'Tftp77', last_insert_rowid(), 'br0');"
+	mal $P/actiu.tgz; sqlite3 $P/x/dvelazquez.db "INSERT INTO lan (ip_xarxa, ip_gateway, if_lan) VALUES ('10.0.77.0/24','10.0.77.1/24','br0.77'); INSERT INTO vlan (vid, nom, lan_id, bridge) VALUES (77, 'Tftp77', last_insert_rowid(), 'br0');"
 	tar -czf $P/v77.tgz -C $P/x .
-	comprova "TFTP: pc1 sube jsbach-subida.tgz" tftp_put pc1 $P/v77.tgz 10.0.1.1/jsbach-subida.tgz
-	comprova "TFTP: el archivo subido está en la carpeta" cmp -s $P/v77.tgz "$CARPETA/jsbach-subida.tgz"
-	comprova "TFTP: el archivo subido no lo pueden leer otros clientes (umask 077)" test "$(stat -c '%a %U' "$CARPETA/jsbach-subida.tgz")" = "600 tftp"
+	comprova "TFTP: pc1 sube dvelazquez-subida.tgz" tftp_put pc1 $P/v77.tgz 10.0.1.1/dvelazquez-subida.tgz
+	comprova "TFTP: el archivo subido está en la carpeta" cmp -s $P/v77.tgz "$CARPETA/dvelazquez-subida.tgz"
+	comprova "TFTP: el archivo subido no lo pueden leer otros clientes (umask 077)" test "$(stat -c '%a %U' "$CARPETA/dvelazquez-subida.tgz")" = "600 tftp"
 	comprova "página TFTP: muestra el archivo recibido con Aplicar ahora" grep -q 'value="ara"' <<< "$(web gestio/gestio_tftp.cgi)"
 	comprova "web: comprobar el archivo subido" grep -qE "^303 .*m=" <<< "$(web_post gestio/gestio_tftp.cgi accio=comprovar)"
 	r=$(web_post gestio/gestio_tftp.cgi accio=ara)
@@ -752,41 +759,41 @@ if [ -x /usr/sbin/in.tftpd ] && id tftp >/dev/null 2>&1; then
 	comprova "web: aplicar ahora (303)" grep -q "^303" <<< "$r"
 	comprova "importado: la VLAN 77 existe y br0.77 está creada" bash -c "echo 'lan configurar vlan mostrar' | nc 127.0.0.1 1234 | grep -q '^Tftp77|77|' && ip link show br0.77"
 	comprova "importado: queda como cambio sin guardar" grep -qx 'canvis|1' <<< "$(cli config estat)"
-	comprova "importado: el TFTP vuelve a estar en marcha (va con la LAN)" systemctl is-active --quiet jsbach-tftp
-	comprova "importado: se apunta el resultado y el archivo pasa al historial" bash -c "echo 'gestio tftp estat' | nc 127.0.0.1 1234 | grep -q '^darrera|[0-9]*|ara|ok|' && test ! -e $CARPETA/jsbach-subida.tgz && ls /var/lib/jsbach/tftp/importats/*-ara.tgz"
+	comprova "importado: el TFTP vuelve a estar en marcha (va con la LAN)" systemctl is-active --quiet dvelazquez-tftp
+	comprova "importado: se apunta el resultado y el archivo pasa al historial" bash -c "echo 'gestio tftp estat' | nc 127.0.0.1 1234 | grep -q '^darrera|[0-9]*|ara|ok|' && test ! -e $CARPETA/dvelazquez-subida.tgz && ls /var/lib/dvelazquez/tftp/importats/*-ara.tgz"
 	comprova "importado: pc1 sigue llegando a Internet" ping_pc pc1 203.0.113.1
 
 	# Aplicación automática: al acabar la subida se carga sola
 	cli gestio tftp guardar autoaplica=1 >/dev/null
-	comprova "aplicación automática: vigila el archivo de subida (jsbach-tftp-auto.path)" systemctl is-active --quiet jsbach-tftp-auto.path
+	comprova "aplicación automática: vigila el archivo de subida (dvelazquez-tftp-auto.path)" systemctl is-active --quiet dvelazquez-tftp-auto.path
 	cli config exportar $P/auto.tgz >/dev/null
-	mal $P/auto.tgz; sqlite3 $P/x/jsbach.db "INSERT INTO lan (ip_xarxa, ip_gateway, if_lan) VALUES ('10.0.78.0/24','10.0.78.1/24','br0.78'); INSERT INTO vlan (vid, nom, lan_id, bridge) VALUES (78, 'Tftp78', last_insert_rowid(), 'br0');"
+	mal $P/auto.tgz; sqlite3 $P/x/dvelazquez.db "INSERT INTO lan (ip_xarxa, ip_gateway, if_lan) VALUES ('10.0.78.0/24','10.0.78.1/24','br0.78'); INSERT INTO vlan (vid, nom, lan_id, bridge) VALUES (78, 'Tftp78', last_insert_rowid(), 'br0');"
 	tar -czf $P/v78.tgz -C $P/x .
-	tftp_put pc1 $P/v78.tgz 10.0.1.1/jsbach-subida.tgz
+	tftp_put pc1 $P/v78.tgz 10.0.1.1/dvelazquez-subida.tgz
 	for i in $(seq 1 20); do cli lan configurar vlan mostrar | grep -q '^Tftp78|' && break; sleep 1; done
 	espera_wan
 	comprova "aplicación automática: la VLAN 78 se carga sola" grep -q '^Tftp78|78|' <<< "$(cli lan configurar vlan mostrar)"
-	comprova "aplicación automática: queda en el DEBUG-LOG" grep -q "|REQ|.*|gestio tftp importar auto" /var/log/jsbach/debug.log
-	for i in $(seq 1 10); do systemctl is-active --quiet jsbach-tftp-auto.path && break; sleep 1; done
-	comprova "aplicación automática: sigue vigilando después" systemctl is-active --quiet jsbach-tftp-auto.path
+	comprova "aplicación automática: queda en el DEBUG-LOG" grep -q "|REQ|.*|gestio tftp importar auto" /var/log/dvelazquez/debug.log
+	for i in $(seq 1 10); do systemctl is-active --quiet dvelazquez-tftp-auto.path && break; sleep 1; done
+	comprova "aplicación automática: sigue vigilando después" systemctl is-active --quiet dvelazquez-tftp-auto.path
 	mal; sed -i 's/^WAN_INT=.*/WAN_INT=wan0;touch \/tmp\/proves-pwn/' $P/x/wan.conf; tar -czf $P/mal.tgz -C $P/x .
-	tftp_put pc1 $P/mal.tgz 10.0.1.1/jsbach-subida.tgz
+	tftp_put pc1 $P/mal.tgz 10.0.1.1/dvelazquez-subida.tgz
 	for i in $(seq 1 15); do cli gestio tftp estat | grep -q '^darrera|[0-9]*|auto|error|' && break; sleep 1; done
 	comprova "aplicación automática: un paquete malicioso no se carga" bash -c "echo 'gestio tftp estat' | nc 127.0.0.1 1234 | grep -q '^darrera|[0-9]*|auto|error|.*wan.conf' && test ! -e /tmp/proves-pwn"
-	comprova "aplicación automática: el paquete rechazado se borra" test ! -e /var/lib/jsbach/tftp/rebut.tgz
+	comprova "aplicación automática: el paquete rechazado se borra" test ! -e /var/lib/dvelazquez/tftp/rebut.tgz
 
 	# IP y puerto propios
 	r=$(cli gestio tftp guardar ip=10.0.1.250 port=6969 autoaplica=0)
 	comprova "TFTP: IP propia 10.0.1.250 y puerto 6969" bash -c "ip -4 addr show dev br0.1 | grep -q '10.0.1.250/24' && ss -Hulpn 'sport = :6969' | grep -q '10.0.1.250:6969'" 
 	rm -f /tmp/proves-baixada.tgz
-	tftp_get pc1 10.0.1.250:6969/jsbach-config.tgz /tmp/proves-baixada.tgz
-	comprova "TFTP: pc1 descarga por 10.0.1.250:6969" grep -q jsbach.db <<< "$(tar -tzf /tmp/proves-baixada.tgz 2>/dev/null)"
+	tftp_get pc1 10.0.1.250:6969/dvelazquez-config.tgz /tmp/proves-baixada.tgz
+	comprova "TFTP: pc1 descarga por 10.0.1.250:6969" grep -q dvelazquez.db <<< "$(tar -tzf /tmp/proves-baixada.tgz 2>/dev/null)"
 	comprova "web: desactivar (303)" grep -q "^303" <<< "$(web_post gestio/gestio_tftp.cgi accio=desactivar)"
-	comprova "desactivado: servidor parado, sin cortafuegos ni IP propia" bash -c "! systemctl is-active --quiet jsbach-tftp && ! iptables -S JSBACH_TFTP 2>/dev/null && ! ip -4 addr show dev br0.1 | grep -q 10.0.1.250"
+	comprova "desactivado: servidor parado, sin cortafuegos ni IP propia" bash -c "! systemctl is-active --quiet dvelazquez-tftp && ! iptables -S DVELAZQUEZ_TFTP 2>/dev/null && ! ip -4 addr show dev br0.1 | grep -q 10.0.1.250"
 
 	# Limpieza
 	cli lan configurar vlan esborrar 78 >/dev/null; cli lan configurar vlan esborrar 77 >/dev/null
-	rm -rf "$CARPETA" /tmp/proves-baixada.tgz /tmp/proves-dmz.tgz /var/lib/jsbach/tftp/darrera_importacio /var/lib/jsbach/tftp/importats
+	rm -rf "$CARPETA" /tmp/proves-baixada.tgz /tmp/proves-dmz.tgz /var/lib/dvelazquez/tftp/darrera_importacio /var/lib/dvelazquez/tftp/importats
 	pc pc5 ip -4 addr flush dev eth0
 else
 	printf '  \e[33m(omitido: falta tftpd-hpa; las transferencias TFTP no se prueban)\e[0m\n'
@@ -812,7 +819,7 @@ comprova "enrutar aturar: DESACTIVAT" test "$(cli enrutar estat)" = DESACTIVAT
 comprova "enrutar aturar quita la regla MASQUERADE" test "$(iptables -t nat -S POSTROUTING | grep -c MASQUERADE)" = 0
 cli lan aturar >/dev/null 2>&1
 comprova "LAN aturar: br0 borrado" bash -c "! ip link show br0"
-comprova "LAN aturar detiene también el DHCP" bash -c "! systemctl is-active --quiet jsbach-dhcp"
+comprova "LAN aturar detiene también el DHCP" bash -c "! systemctl is-active --quiet dvelazquez-dhcp"
 comprova "página Bridge con la LAN detenida" grep -q "La LAN está detenida" <<< "$(web lan/lan_bridge.cgi)"
 comprova "LAN aturar dos veces: 'Ya está desactivado'" grep -q "Ya está desactivado" <<< "$(cli lan aturar)"
 cli wan aturar >/dev/null 2>&1
@@ -838,7 +845,7 @@ comprova "las consultas se marcan como C" grep -q '|REQ|[0-9]*|C||wan estat$' <<
 comprova "fin de cada orden con código y duración" grep -qE '\|END\|[0-9]+\|A\|[0-9]+\|[0-9]+$' <<< "$log"
 comprova "mostrar acciones excluye las consultas" bash -c "! echo 'log mostrar 5000 accions' | nc 127.0.0.1 1234 | grep -q '|C|'"
 comprova "la orden log no se registra" bash -c "! echo 'log mostrar 5000' | nc 127.0.0.1 1234 | grep -q '|REQ|.*|log '"
-comprova "las respuestas no cambian con el registro" test "$(cli prompt)" = "JSBACH_v$(sed -n 's/^VERSIO=//p' /usr/local/JSBach/scripts/utils/variables.conf)"
+comprova "las respuestas no cambian con el registro" test "$(cli prompt)" = "DVELAZQUEZ_v$(sed -n 's/^VERSIO=//p' /usr/local/DVelazquez/scripts/utils/variables.conf)"
 html=$(web "debug/debug-dades.cgi?n=5000&veure=accions")
 comprova "terminal: un bloque por orden con el prompt" grep -q 'class="t-req"' <<< "$html"
 comprova "terminal: el texto se escapa (HTML)" grep -q '&quot;br0&quot; does not exist' <<< "$html"
@@ -853,13 +860,13 @@ comprova "después de vaciar, el log está vacío" test "$(cli log mida)" -lt 20
 seccio "11. Desinstalación (sin ejecutarla)"
 ######################################################################
 FRASE="Si estoy seguro de que deseo borrarlo"
-comprova "el desinstalador existe en la instalación" test -f "$JSBACH/install/uninstall_jsb"
-comprova "registro de la instalación" test -f /etc/jsbach/instalacio.conf
+comprova "el desinstalador existe en la instalación" test -f "$DVELAZQUEZ/install/uninstall_dvz"
+comprova "registro de la instalación" test -f /etc/dvelazquez/instalacio.conf
 pla=$(cli desinstalar pla)
 comprova "plan: detiene el router" grep -q '^router|' <<< "$pla"
-comprova "plan: borra $JSBACH" grep -qx "fitxers|$JSBACH" <<< "$pla"
-comprova "plan: borra también el servicio de arranque y la configuración guardada" grep -q "^servei|.*jsbach-arranque.*configuración guardada" <<< "$pla"
-comprova "plan: borra /etc/jsbach" grep -qx "fitxers|/etc/jsbach" <<< "$pla"
+comprova "plan: borra $DVELAZQUEZ" grep -qx "fitxers|$DVELAZQUEZ" <<< "$pla"
+comprova "plan: borra también el servicio de arranque y la configuración guardada" grep -q "^servei|.*dvelazquez-arranque.*configuración guardada" <<< "$pla"
+comprova "plan: borra /etc/dvelazquez" grep -qx "fitxers|/etc/dvelazquez" <<< "$pla"
 comprova "CLI: frase incorrecta rechazada" grep -q "no es correcta" <<< "$(cli desinstalar confirmar si)"
 comprova "CLI: frase sin mayúscula rechazada" grep -q "no es correcta" <<< "$(cli desinstalar confirmar si estoy seguro de que deseo borrarlo)"
 comprova "CLI: sin frase rechazado" grep -q "no es correcta" <<< "$(cli desinstalar confirmar)"
@@ -867,18 +874,18 @@ pg=$(web usuaris/usuaris-desinstalar.cgi)
 comprova "web: página de desinstalación para admin" grep -q 'Zona peligrosa' <<< "$pg"
 comprova "web: diálogo con la frase a escribir" grep -q "class=\"frase\">$FRASE<" <<< "$pg"
 comprova "web: botón OK rojo desactivado hasta escribir la frase" grep -q 'class="btn-perill" id="ok-desinstal" disabled' <<< "$pg"
-comprova "web: lista lo que se borrará" grep -q "$JSBACH" <<< "$pg"
-comprova "web: menú ☰ con Desinstalar JSBach (admin)" grep -q "usuaris-desinstalar.cgi" <<< "$(web main/main.cgi)"
+comprova "web: lista lo que se borrará" grep -q "$DVELAZQUEZ" <<< "$pg"
+comprova "web: menú ☰ con Desinstalar DVelázquez (admin)" grep -q "usuaris-desinstalar.cgi" <<< "$(web main/main.cgi)"
 r=$(curl -s -b "$(sessio "$AUTH")" -H "$ORIGIN" --data-urlencode accio=desinstalar --data-urlencode "confirmacio=si" "$WEB/usuaris/usuaris-desinstalar.cgi")
 comprova "web: frase incorrecta → no se desinstala" grep -q "no es correcta: no se ha desinstalado nada" <<< "$r"
 r=$(curl -s -b "$(sessio "$AUTH")" --data-urlencode accio=desinstalar --data-urlencode "confirmacio=$FRASE" "$WEB/usuaris/usuaris-desinstalar.cgi")
 comprova "web: POST sin origen rechazado (CSRF)" grep -q "origen no válido" <<< "$r"
 r=$(curl -s -b "$(sessio "$AUTH")" -H 'Origin: https://evil.test' --data-urlencode accio=desinstalar --data-urlencode "confirmacio=$FRASE" "$WEB/usuaris/usuaris-desinstalar.cgi")
 comprova "web: POST de otro origen rechazado (CSRF)" grep -q "origen no válido" <<< "$r"
-comprova "después de todo, JSBach sigue instalado" bash -c "test -d $JSBACH && systemctl is-active --quiet jsbach_srv && ! systemctl is-active --quiet jsbach-desinstalacio"
+comprova "después de todo, DVelázquez sigue instalado" bash -c "test -d $DVELAZQUEZ && systemctl is-active --quiet dvelazquez_srv && ! systemctl is-active --quiet dvelazquez-desinstalacio"
 
 # Limpieza de los clientes (y de las concesiones DHCP de las pruebas: la LAN está detenida)
-rm -f /var/lib/jsbach/dhcp.leases /var/lib/dhcpcd/eth0*.lease*
+rm -f /var/lib/dvelazquez/dhcp.leases /var/lib/dhcpcd/eth0*.lease*
 for n in pc1 pc2 pc3 pc4 pc5; do
 	pc "$n" ip -4 addr flush dev eth0 2>/dev/null
 	pc "$n" ip link del eth0.10 2>/dev/null

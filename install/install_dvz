@@ -1,8 +1,8 @@
 #!/bin/bash
 
-# Instalador de JSBach para Ubuntu 24.04
-# Uso: sudo ./install_jsb [-f|-a|-w|-u|-s|-t]   (sin opciones: todo)
-#      sudo ./install_jsb -d [-y]                desinstala JSBach (uninstall_jsb)
+# Instalador de DVelázquez para Ubuntu 24.04
+# Uso: sudo ./install_dvz [-f|-a|-w|-u|-s|-t]   (sin opciones: todo)
+#      sudo ./install_dvz -d [-y]                desinstala DVelázquez (uninstall_dvz)
 
 # Trabajamos siempre desde el directorio del instalador
 cd "$(dirname "$(readlink -f "$0")")" || exit 1
@@ -33,7 +33,7 @@ fnc_copia_fitxers() {
 		# Se copia todo menos el .git y la base de datos del repositorio: una
 		# instalación nueva empieza limpia (VLANs Admin y DMZ por defecto)
 		mkdir -p "$DESTI_FINAL"
-		tar -C "$origen_abs" --exclude=./.git --exclude=./scripts/bd/jsbach.db -cf - . | tar -C "$DESTI_FINAL" -xf -
+		tar -C "$origen_abs" --exclude=./.git --exclude=./scripts/bd/dvelazquez.db -cf - . | tar -C "$DESTI_FINAL" -xf -
 
 		for f in $FITXERS_CONSERVAR; do
 			if [ -f "$tmp/$f" ]; then
@@ -60,18 +60,18 @@ fnc_copia_fitxers() {
 	find "$DESTI_FINAL"/cgi-bin "$DESTI_FINAL"/scripts "$DESTI_FINAL"/system "$DESTI_FINAL"/install -type f -exec chmod 644 {} +
 	find "$DESTI_FINAL"/cgi-bin -type f -name '*.cgi' -exec chmod 755 {} +
 	find "$DESTI_FINAL"/scripts "$DESTI_FINAL"/system -type f -not -name '*.conf' -not -name '*.db' -exec chmod 755 {} +
-	chmod 755 "$DESTI_FINAL"/install/install_jsb
-	# La base de datos solo la toca jsbach_srv (root)
-	[ -f "$DESTI_FINAL/scripts/bd/jsbach.db" ] && chmod 600 "$DESTI_FINAL/scripts/bd/jsbach.db"
+	chmod 755 "$DESTI_FINAL"/install/install_dvz
+	# La base de datos solo la toca dvelazquez_srv (root)
+	[ -f "$DESTI_FINAL/scripts/bd/dvelazquez.db" ] && chmod 600 "$DESTI_FINAL/scripts/bd/dvelazquez.db"
 
 	# Base de datos nueva si no había ninguna (tablas + VLANs Admin y DMZ)
-	if [ ! -f "$DESTI_FINAL/scripts/bd/jsbach.db" ] && command -v sqlite3 >/dev/null; then
+	if [ ! -f "$DESTI_FINAL/scripts/bd/dvelazquez.db" ] && command -v sqlite3 >/dev/null; then
 		(
 			source "$DESTI_FINAL/scripts/utils/variables.conf"
 			source "$DESTI_FINAL/scripts/bd/lan_bd"
 			fnc_lan_inici_bd
 		)
-		chmod 600 "$DESTI_FINAL/scripts/bd/jsbach.db"
+		chmod 600 "$DESTI_FINAL/scripts/bd/dvelazquez.db"
 		echo "   base de datos nueva: VLANs Admin (1) y DMZ (2)"
 	fi
 
@@ -79,7 +79,7 @@ fnc_copia_fitxers() {
 }
 
 ######################################################################
-###  Registro de cambios en el sistema (para uninstall_jsb)
+###  Registro de cambios en el sistema (para uninstall_dvz)
 ######################################################################
 
 # Añade "tipo valor" al registro si no está
@@ -87,21 +87,147 @@ fnc_registra() {
 	grep -qxF "$1 $2" "$REGISTRE" 2>/dev/null || echo "$1 $2" >> "$REGISTRE"
 }
 
-# Crea el registro. Si JSBach ya estaba instalado de antes sin registro,
+# Crea el registro. Si DVelázquez ya estaba instalado de antes sin registro,
 # no se sabe qué había: se pone lo que Ubuntu no trae de serie
 fnc_registre_inicial() {
 	local p m
 	[ -f "$REGISTRE" ] && return 0
 	mkdir -p "$(dirname "$REGISTRE")"
-	echo "# Cambios del instalador de JSBach en el sistema (los deshace uninstall_jsb)" > "$REGISTRE"
+	echo "# Cambios del instalador de DVelázquez en el sistema (los deshace uninstall_dvz)" > "$REGISTRE"
 	chmod 644 "$REGISTRE"
-	if [ -e "$APACHE_SITE" ] || [ -e "$SERVICE_DEST" ]; then
+	if [ -e "$APACHE_SITE" ] || [ -e "$SERVICE_DEST" ] || [ "$MIGRACIO" = 1 ]; then
 		echo "# Instalación anterior sin registro: valores por defecto de Ubuntu" >> "$REGISTRE"
 		for p in $PAQUETS_NO_UBUNTU; do fnc_registra paquet "$p"; done
 		for p in $DEPENDENCIES_NO_UBUNTU; do fnc_registra dep "$p"; done
 		for m in $MODULS_NO_UBUNTU; do fnc_registra modul "$m"; done
 		fnc_registra lloc 000-default
 	fi
+}
+
+######################################################################
+###  Migración desde JSBach (nombre anterior del proyecto, hasta la 0.11.0)
+######################################################################
+
+ANTIC_DESTI="$DESTI/JSBach"
+ANTIC_ETC="/etc/jsbach"
+MIGRACIO=0
+MIGRAT_MODULS=""
+
+# Hay una instalación con el nombre anterior por migrar
+fnc_cal_migrar() {
+	[ -e "$ANTIC_DESTI/system/jsbach_cli" ] || [ -e /etc/systemd/system/jsbach_srv.service ] || \
+		[ -e /etc/apache2/sites-available/jsbach.conf ] || [ -d "$ANTIC_ETC" ]
+}
+
+# Valores por defecto del TFTP con el nombre anterior → los nuevos
+fnc_migra_tftp_conf() {
+	[ -f "$1" ] || return 0
+	sed -i -e 's#^TFTP_CARPETA=/srv/tftp/jsbach$#TFTP_CARPETA=/srv/tftp/dvelazquez#' \
+		-e 's#^TFTP_FITXER_BAIXADA=jsbach-config\.tgz$#TFTP_FITXER_BAIXADA=dvelazquez-config.tgz#' \
+		-e 's#^TFTP_FITXER_PUJADA=jsbach-subida\.tgz$#TFTP_FITXER_PUJADA=dvelazquez-subida.tgz#' "$1"
+}
+
+fnc_migra_jsbach() {
+	local m f origen_abs cli="$ANTIC_DESTI/system/jsbach_cli" ordre=""
+	MIGRACIO=1
+	echo "🔁 Instalación anterior con el nombre JSBach: se migra a DVelázquez"
+	echo "   (se conservan la configuración en uso y la guardada, los usuarios y el certificado)"
+
+	# 1. El router se para con el programa anterior (sus reglas de iptables y sus
+	#    servicios llevan el nombre antiguo) y al final lo arranca el nuevo
+	if [ -x "$cli" ]; then
+		for m in wan lan enrutar; do
+			[ "$(echo "$m estat" | "$cli" 2>/dev/null | head -n 1)" = ACTIVAT ] && MIGRAT_MODULS+="$m "
+		done
+		for m in $MIGRAT_MODULS; do ordre="$m $ordre"; done
+		for m in $ordre; do
+			echo "$m aturar" | "$cli" >/dev/null 2>&1
+		done
+		[ -n "$MIGRAT_MODULS" ] && echo "   router parado ($MIGRAT_MODULS): se vuelve a arrancar al acabar"
+	fi
+
+	# 2. Servicios y sitio web antiguos
+	systemctl stop jsbach-arranque jsbach_srv jsbach-dhcp jsbach-tftp jsbach-tftp-auto.path \
+		jsbach-tftp-auto jsbach-tftp-importacio 2>/dev/null
+	systemctl disable -q jsbach_srv jsbach-arranque 2>/dev/null
+	rm -f /etc/systemd/system/jsbach_srv.service /etc/systemd/system/jsbach-arranque.service
+	systemctl daemon-reload
+	systemctl reset-failed jsbach_srv jsbach-arranque jsbach-dhcp jsbach-tftp jsbach-tftp-auto 2>/dev/null
+	if [ -e /etc/apache2/sites-available/jsbach.conf ]; then
+		a2dissite -q jsbach 2>/dev/null
+		rm -f /etc/apache2/sites-available/jsbach.conf
+	fi
+	for f in /var/log/apache2/*_jsbach.log*; do
+		[ -e "$f" ] && mv "$f" "${f/_jsbach.log/_dvelazquez.log}"
+	done
+	# Restos del TFTP si el programa anterior no los ha quitado
+	while iptables -D INPUT -p udp -m comment --comment jsbach-tftp -j JSBACH_TFTP 2>/dev/null; do :; done
+	iptables -S INPUT 2>/dev/null | grep -- '-j JSBACH_TFTP' | sed 's/^-A /-D /' | while read -r f; do iptables $f 2>/dev/null; done
+	iptables -F JSBACH_TFTP 2>/dev/null && iptables -X JSBACH_TFTP 2>/dev/null
+
+	# 3. Datos fuera del programa: /etc, /var/log y /var/lib
+	#    De /etc/jsbach solo lo que es de este programa (otro router con el mismo
+	#    nombre podría tener ahí sus archivos): si queda vacía, se borra
+	if [ -d "$ANTIC_ETC" ]; then
+		mkdir -p /etc/dvelazquez
+		for f in config tls sessio.key instalacio.conf; do
+			[ -e "$ANTIC_ETC/$f" ] && [ ! -e "/etc/dvelazquez/$f" ] && mv "$ANTIC_ETC/$f" "/etc/dvelazquez/$f"
+		done
+		rmdir "$ANTIC_ETC" 2>/dev/null || echo "   $ANTIC_ETC tiene archivos que no son de este programa: no se borra"
+	fi
+	[ -f /etc/dvelazquez/tls/jsbach.crt ] && [ ! -e "$TLS_CERT" ] && mv /etc/dvelazquez/tls/jsbach.crt "$TLS_CERT"
+	[ -f /etc/dvelazquez/tls/jsbach.key ] && [ ! -e "$TLS_CLAU" ] && mv /etc/dvelazquez/tls/jsbach.key "$TLS_CLAU"
+	if [ -f "$CONFIG_GUARDADA/jsbach.db" ]; then
+		mv "$CONFIG_GUARDADA/jsbach.db" "$CONFIG_GUARDADA/dvelazquez.db"
+		fnc_migra_tftp_conf "$CONFIG_GUARDADA/tftp.conf"
+		# La huella de la configuración guardada se recalcula con los nombres nuevos
+		[ -f "$CONFIG_GUARDADA/empremta" ] && touch "$CONFIG_GUARDADA/recalcula"
+	fi
+	[ -f "$REGISTRE" ] && sed -i 's/de JSBach en el sistema (los deshace uninstall_jsb)/de DVelázquez en el sistema (los deshace uninstall_dvz)/' "$REGISTRE"
+	[ -d /var/log/jsbach ] && [ ! -e /var/log/dvelazquez ] && mv /var/log/jsbach /var/log/dvelazquez
+	[ -f /var/log/jsbach-desinstalacio.log ] && mv /var/log/jsbach-desinstalacio.log "$LOG_DESINSTALAR"
+	[ -d /var/lib/jsbach ] && [ ! -e /var/lib/dvelazquez ] && mv /var/lib/jsbach /var/lib/dvelazquez
+	rm -rf /run/jsbach
+
+	# 4. Datos del programa: base de datos, .conf y usuarios de la web
+	if [ -d "$ANTIC_DESTI" ]; then
+		mkdir -p "$DESTI_FINAL"
+		[ -f "$ANTIC_DESTI/scripts/bd/jsbach.db" ] && [ ! -e "$DESTI_FINAL/scripts/bd/dvelazquez.db" ] && \
+			install -D -m 600 "$ANTIC_DESTI/scripts/bd/jsbach.db" "$DESTI_FINAL/scripts/bd/dvelazquez.db"
+		for f in scripts/wan/wan.conf scripts/lan/bridge.conf scripts/gestio/tftp.conf; do
+			[ -f "$ANTIC_DESTI/$f" ] && [ ! -e "$DESTI_FINAL/$f" ] && install -D -m 600 "$ANTIC_DESTI/$f" "$DESTI_FINAL/$f"
+		done
+		# Carpeta del TFTP por defecto: el archivo publicado se vuelve a publicar en la nueva
+		if grep -qx 'TFTP_CARPETA=/srv/tftp/jsbach' "$DESTI_FINAL/scripts/gestio/tftp.conf" 2>/dev/null; then
+			rm -f /srv/tftp/jsbach/jsbach-config.tgz
+			rmdir /srv/tftp/jsbach 2>/dev/null
+		fi
+		fnc_migra_tftp_conf "$DESTI_FINAL/scripts/gestio/tftp.conf"
+		if [ -f "$ANTIC_DESTI/auth/jsbach.htpasswd" ] && [ ! -e "$AUTH_FITXER" ]; then
+			mkdir -p "$AUTH_DIR"
+			cp -a "$ANTIC_DESTI/auth/jsbach.htpasswd" "$AUTH_FITXER"
+		fi
+		# El programa anterior se borra (salvo si el instalador se ejecuta desde ahí)
+		origen_abs=$(readlink -f "$ORIGEN")
+		if [ "$origen_abs" = "$(readlink -f "$ANTIC_DESTI")" ]; then
+			echo "⚠️ El instalador se ejecuta desde $ANTIC_DESTI: no se borra (bórralo tú después)"
+		else
+			rm -rf "${ANTIC_DESTI:?}"
+			echo "   $ANTIC_DESTI borrado: el programa queda en $DESTI_FINAL"
+		fi
+	fi
+	echo "✅ Migración de JSBach a DVelázquez hecha"
+}
+
+# Después de migrar: el router vuelve a arrancar como estaba (con el programa nuevo)
+fnc_migra_arrenca() {
+	local m
+	[ -n "$MIGRAT_MODULS" ] || return 0
+	for m in wan lan enrutar; do
+		[[ " $MIGRAT_MODULS " == *" $m "* ]] || continue
+		echo "$m iniciar" | nc 127.0.0.1 1234 2>&1 | grep -iE "^error" | sed 's/^/   /'
+	done
+	echo "✅ Router en marcha otra vez ($MIGRAT_MODULS)"
 }
 
 # Activa módulos de Apache. Si se activa alguno nuevo hace falta un restart (no
@@ -204,7 +330,7 @@ fnc_configura_tls() {
 	mkdir -p "$TLS_DIR"
 	chmod 755 "$TLS_DIR"
 	if ! openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
-		-days "$TLS_DIES" -subj "/CN=$host/O=JSBach" \
+		-days "$TLS_DIES" -subj "/CN=$host/O=DVelazquez" \
 		-addext "subjectAltName=$san" -addext "extendedKeyUsage=serverAuth" \
 		-addext "basicConstraints=critical,CA:FALSE" -addext "keyUsage=critical,digitalSignature" \
 		-keyout "$TLS_CLAU" -out "$TLS_CERT" 2>/dev/null; then
@@ -235,7 +361,7 @@ fnc_configura_apache() {
 	chown root:root "$SESSIO_CLAU"
 	chmod 600 "$SESSIO_CLAU"
 
-	# Sin los sitios por defecto: por cualquier dirección se llega a JSBach
+	# Sin los sitios por defecto: por cualquier dirección se llega a DVelázquez
 	[ -e /etc/apache2/sites-enabled/000-default.conf ] && fnc_registra lloc 000-default
 	[ -e /etc/apache2/sites-enabled/default-ssl.conf ] && fnc_registra lloc default-ssl
 	a2dissite -q 000-default default-ssl 2>/dev/null
@@ -293,16 +419,16 @@ fnc_configura_apache() {
 	# La página de login (un CGI) debe responder
 	if command -v curl >/dev/null; then
 		local codi
-		codi=$(curl -sk -m 10 -o /dev/null -w '%{http_code}' "https://127.0.0.1:$APACHE_PORT_HTTPS/jsbach/login/login.cgi")
+		codi=$(curl -sk -m 10 -o /dev/null -w '%{http_code}' "https://127.0.0.1:$APACHE_PORT_HTTPS/dvelazquez/login/login.cgi")
 		if [ "$codi" != 200 ] && [ "$codi" != 000 ]; then
 			systemctl restart apache2
 			sleep 1
-			codi=$(curl -sk -m 10 -o /dev/null -w '%{http_code}' "https://127.0.0.1:$APACHE_PORT_HTTPS/jsbach/login/login.cgi")
+			codi=$(curl -sk -m 10 -o /dev/null -w '%{http_code}' "https://127.0.0.1:$APACHE_PORT_HTTPS/dvelazquez/login/login.cgi")
 		fi
 		if [ "$codi" = 200 ]; then
 			echo "✅ Página de login: OK"
 		elif [ "$codi" != 000 ]; then
-			echo "⚠️ La página de login responde $codi: revisa /var/log/apache2/error_jsbach.log"
+			echo "⚠️ La página de login responde $codi: revisa /var/log/apache2/error_dvelazquez.log"
 		fi
 	fi
 	if [ "$APACHE_IPS" = "*" ]; then
@@ -340,8 +466,8 @@ fnc_configura_auth() {
 }
 
 fnc_instala_servei() {
-	### activar JSBach
-	echo "✅ Activando JSBach..."
+	### activar DVelázquez
+	echo "✅ Activando DVelázquez..."
 
 	install -m 644 -o root -g root "$SERVICE_SOURCE" "$SERVICE_DEST"
 	# Arranque del router al encender el PC: solo se habilita, no se ejecuta
@@ -349,23 +475,23 @@ fnc_instala_servei() {
 	install -m 644 -o root -g root "$ARRANQUE_SOURCE" "$ARRANQUE_DEST"
 	systemctl daemon-reload
 	# El paquete tftpd-hpa trae su propio servicio, que escucha en todas las
-	# interfaces: JSBach arranca el suyo solo en la VLAN Admin (Gestión → TFTP)
+	# interfaces: DVelázquez arranca el suyo solo en la VLAN Admin (Gestión → TFTP)
 	# (es un script SysV: "disable --now" no lo para, se para aparte)
 	if systemctl is-enabled --quiet tftpd-hpa 2>/dev/null || systemctl is-active --quiet tftpd-hpa 2>/dev/null; then
 		systemctl stop tftpd-hpa 2>/dev/null
 		systemctl disable -q tftpd-hpa 2>/dev/null
 		fnc_registra servei tftpd-hpa
-		echo "   desactivado el servicio tftpd-hpa del sistema (JSBach usa el suyo, solo en la VLAN Admin)"
+		echo "   desactivado el servicio tftpd-hpa del sistema (DVelázquez usa el suyo, solo en la VLAN Admin)"
 	fi
-	systemctl enable -q jsbach_srv jsbach-arranque
-	systemctl restart jsbach_srv
+	systemctl enable -q dvelazquez_srv dvelazquez-arranque
+	systemctl restart dvelazquez_srv
 
 	sleep 1
-	if systemctl is-active --quiet jsbach_srv; then
-		echo "✅ Servicio jsbach_srv activo ($(echo prompt | nc 127.0.0.1 1234))"
+	if systemctl is-active --quiet dvelazquez_srv; then
+		echo "✅ Servicio dvelazquez_srv activo ($(echo prompt | nc 127.0.0.1 1234))"
 	else
-		echo "❌ Error: el servicio jsbach_srv no se ha podido iniciar"
-		systemctl status jsbach_srv --no-pager
+		echo "❌ Error: el servicio dvelazquez_srv no se ha podido iniciar"
+		systemctl status dvelazquez_srv --no-pager
 		exit 1
 	fi
 
@@ -394,9 +520,16 @@ fi
 case "$1" in
 -d|--uninstall|--desinstalar)
 	shift
-	exec bash ./uninstall_jsb "$@"
+	exec bash ./uninstall_dvz "$@"
 	;;
 esac
+
+# Instalación anterior con el nombre JSBach: se migra y se hace la instalación
+# completa (los servicios y el sitio web antiguos ya no están)
+if fnc_cal_migrar; then
+	fnc_migra_jsbach
+	set --
+fi
 
 fnc_registre_inicial
 
@@ -407,8 +540,9 @@ if [ $# -lt 1 ]; then
 	fnc_configura_auth
 	fnc_configura_apache
 	fnc_instala_servei
+	fnc_migra_arrenca
 	echo ""
-	echo "🎵 JSBach instalado: https://localhost  (usuario admin / admin)"
+	echo "🎨 DVelázquez instalado: https://localhost  (usuario admin / admin)"
 	echo "   El certificado es autofirmado: el navegador avisará la primera vez."
 	exit 0
 fi
@@ -441,9 +575,9 @@ case "$OPCIO_1" in
 	echo "-f solo instala los ficheros"
 	echo "-a solo instala las aplicaciones con apt"
 	echo "-w solo configura el sitio web de Apache"
-	echo "-s solo instala los servicios jsbach_srv (lo arranca) y jsbach-arranque (al encender el PC)"
+	echo "-s solo instala los servicios dvelazquez_srv (lo arranca) y dvelazquez-arranque (al encender el PC)"
 	echo "-u solo configura la autenticación web (usuario inicial admin/admin)"
 	echo "-t regenera el certificado TLS autofirmado del HTTPS"
-	echo "-d desinstala JSBach y vuelve a la configuración por defecto de Ubuntu (-d -y: sin preguntar)"
+	echo "-d desinstala DVelázquez y vuelve a la configuración por defecto de Ubuntu (-d -y: sin preguntar)"
 	;;
 esac

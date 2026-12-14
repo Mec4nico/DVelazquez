@@ -9,7 +9,7 @@ ENLLAC_GESTIO=""
 ENLLAC_DESINSTALAR=""
 if [ "$USUARI_ACTUAL" = "$USUARI_ADMIN" ]; then
 	ENLLAC_GESTIO="<a href=\"#\" onclick=\"return obreCompte('usuaris-gestio.cgi')\">Gestionar usuarios</a>"
-	ENLLAC_DESINSTALAR="<a href=\"#\" class=\"compte-perill\" onclick=\"return obreCompte('usuaris-desinstalar.cgi')\">Desinstalar JSBach</a>"
+	ENLLAC_DESINSTALAR="<a href=\"#\" class=\"compte-perill\" onclick=\"return obreCompte('usuaris-desinstalar.cgi')\">Desinstalar DVelázquez</a>"
 fi
 
 echo "Content-type: text/html; charset=utf-8"
@@ -22,7 +22,7 @@ echo ""
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>JSBach · $(fnc_web_html "$NOM_HOST")</title>
+    <title>DVelázquez · $(fnc_web_html "$NOM_HOST")</title>
 EOM
 
 cat ../utils/styles.css
@@ -31,10 +31,10 @@ cat ../utils/styles.css
 </head>
 <body>
     <div class="container">
-        <iframe src="/jsbach/main/index-admin.cgi" name="menu-general" class="header" scrolling="no"></iframe>
+        <iframe src="/dvelazquez/main/index-admin.cgi" name="menu-general" class="header" scrolling="no"></iframe>
         <div class="main-content">
-            <iframe src="/jsbach/main/blanc.cgi" name="menu" class="sidebar"></iframe>
-            <iframe src="/jsbach/main/estat.cgi" name="body" class="body-content" onload="refrescaConfig()"></iframe>
+            <iframe src="/dvelazquez/main/blanc.cgi" name="menu" class="sidebar"></iframe>
+            <iframe src="/dvelazquez/main/estat.cgi" name="body" class="body-content" onload="refrescaConfig()"></iframe>
         </div>
     </div>
 
@@ -49,7 +49,7 @@ cat ../utils/styles.css
         $ENLLAC_GESTIO
         $ENLLAC_DESINSTALAR
         <div class="compte-sep"></div>
-        <a href="/jsbach/sortir" class="compte-sortir">Cerrar sesión</a>
+        <a href="/dvelazquez/sortir" class="compte-sortir">Cerrar sesión</a>
     </div>
 
     <script>
@@ -60,8 +60,8 @@ cat ../utils/styles.css
     function toggleCompte(){ document.documentElement.classList.toggle('compte-obert'); }
     function tancaCompte(){ document.documentElement.classList.remove('compte-obert'); }
     function obreCompte(pagina){
-        window.frames['menu'].location.href='/jsbach/usuaris/usuaris-menu.cgi';
-        window.frames['body'].location.href='/jsbach/usuaris/'+pagina;
+        window.frames['menu'].location.href='/dvelazquez/usuaris/usuaris-menu.cgi';
+        window.frames['body'].location.href='/dvelazquez/usuaris/'+pagina;
         tancaCompte();
         return false;
     }

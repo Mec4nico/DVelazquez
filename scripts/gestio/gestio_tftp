@@ -9,11 +9,11 @@
 #   - descarga: la configuración en uso se deja en la carpeta del TFTP
 #     (archivo de descarga) para que un equipo de la VLAN Admin la baje
 #   - subida:   un equipo de la VLAN Admin sube un archivo de configuración
-#     (archivo de subida) y JSBach lo comprueba y lo carga (a mano desde la
+#     (archivo de subida) y DVelázquez lo comprueba y lo carga (a mano desde la
 #     web, o solo si se activa la aplicación automática)
 #
 # Solo se puede usar desde la VLAN Admin (br0.1): el servidor se enlaza a una
-# IP de esa red y el cortafuegos (cadena JSBACH_TFTP) descarta las peticiones
+# IP de esa red y el cortafuegos (cadena DVELAZQUEZ_TFTP) descarta las peticiones
 # que lleguen por otra interfaz o de equipos que no estén en la red permitida.
 # TFTP no tiene usuarios ni contraseñas: cualquiera de la red permitida puede
 # bajar la configuración, y si la subida está activada, subir una.
@@ -39,17 +39,17 @@
 #   registre                       últimas líneas del registro del servidor
 
 TFTP_CONF="$DIR_SCRIPTS/gestio/tftp.conf"
-TFTP_UNITAT="jsbach-tftp"
-TFTP_UNITAT_AUTO="jsbach-tftp-auto"
-TFTP_UNITAT_IMPORTACIO="jsbach-tftp-importacio"
+TFTP_UNITAT="dvelazquez-tftp"
+TFTP_UNITAT_AUTO="dvelazquez-tftp-auto"
+TFTP_UNITAT_IMPORTACIO="dvelazquez-tftp-importacio"
 TFTP_DIMONI="/usr/sbin/in.tftpd"
 TFTP_USUARI="tftp"
-TFTP_CADENA="JSBACH_TFTP"
+TFTP_CADENA="DVELAZQUEZ_TFTP"
 TFTP_IFACE_ADMIN="br0.1"
-TFTP_DIR_RUN="/run/jsbach"
+TFTP_DIR_RUN="/run/dvelazquez"
 TFTP_MAPA="$TFTP_DIR_RUN/tftp.map"
 TFTP_IP_AFEGIDA="$TFTP_DIR_RUN/tftp_ip"
-TFTP_DIR_DADES="/var/lib/jsbach/tftp"
+TFTP_DIR_DADES="/var/lib/dvelazquez/tftp"
 TFTP_REBUT="$TFTP_DIR_DADES/rebut.tgz"
 TFTP_HISTORIAL="$TFTP_DIR_DADES/importats"
 TFTP_DARRERA="$TFTP_DIR_DADES/darrera_importacio"
@@ -63,8 +63,8 @@ TFTP_CARPETES_OK="/srv/ /tftpboot /var/lib/tftpboot"
 # Claves (en el CLI, en minúsculas y sin TFTP_) y valores por defecto
 TFTP_CLAUS="ACTIU IP PORT CLIENTS CARPETA PUJADA PUBLICA FITXER_BAIXADA FITXER_PUJADA AUTOAPLICA UMASK BLOC REINTENT PORTS_DADES DETALL REBUTJA PERMISSIU"
 declare -A TFTP_DEFECTE=(
-	[ACTIU]=0 [IP]=auto [PORT]=69 [CLIENTS]=auto [CARPETA]=/srv/tftp/jsbach
-	[PUJADA]=0 [PUBLICA]=1 [FITXER_BAIXADA]=jsbach-config.tgz [FITXER_PUJADA]=jsbach-subida.tgz
+	[ACTIU]=0 [IP]=auto [PORT]=69 [CLIENTS]=auto [CARPETA]=/srv/tftp/dvelazquez
+	[PUJADA]=0 [PUBLICA]=1 [FITXER_BAIXADA]=dvelazquez-config.tgz [FITXER_PUJADA]=dvelazquez-subida.tgz
 	[AUTOAPLICA]=0 [UMASK]=077 [BLOC]=0 [REINTENT]=1000 [PORTS_DADES]="" [DETALL]=1
 	[REBUTJA]="" [PERMISSIU]=0
 )
@@ -306,7 +306,7 @@ fnc_tftp_tallafocs_posa() {
 	iptables -N "$TFTP_CADENA"
 	iptables -A "$TFTP_CADENA" -i "$TFTP_IFACE_ADMIN" -s "$TFTP_CLIENTS_EF" -d "$TFTP_IP_EF" -j ACCEPT
 	iptables -A "$TFTP_CADENA" -j DROP
-	iptables -I INPUT 1 -p udp --dport "${TFTP[PORT]}" -m comment --comment jsbach-tftp -j "$TFTP_CADENA"
+	iptables -I INPUT 1 -p udp --dport "${TFTP[PORT]}" -m comment --comment dvelazquez-tftp -j "$TFTP_CADENA"
 }
 
 # Para el servidor (y la aplicación automática) sin tocar la configuración
@@ -334,7 +334,7 @@ fnc_tftp_aturar() {
 fnc_tftp_mapa() {
 	local nom="${TFTP[FITXER_PUJADA]//./\\.}"
 	{
-		echo "# Generado por JSBach (gestio tftp): no lo edites a mano"
+		echo "# Generado por DVelázquez (gestio tftp): no lo edites a mano"
 		echo "rPe ^/?($nom)\$ \\1"
 		echo "Pa .*"
 	} > "$TFTP_MAPA"
@@ -410,7 +410,7 @@ fnc_tftp_aplicar() {
 	for o in ${TFTP[REBUTJA]//,/ }; do args+=(-r "$o"); done
 
 	systemd-run --quiet --collect --unit="$TFTP_UNITAT" \
-		--description="JSBach: servidor TFTP de la VLAN Admin" \
+		--description="DVelázquez: servidor TFTP de la VLAN Admin" \
 		"$TFTP_DIMONI" "${args[@]}" "${TFTP[CARPETA]}"
 	sleep 0.5
 	if ! fnc_tftp_actiu; then
@@ -422,7 +422,7 @@ fnc_tftp_aplicar() {
 	# Aplicación automática: al acabar una subida, systemd lanza "gestio tftp rebut"
 	if [ "${TFTP[PUJADA]}" = 1 ] && [ "${TFTP[AUTOAPLICA]}" = 1 ]; then
 		systemd-run --quiet --unit="$TFTP_UNITAT_AUTO" \
-			--description="JSBach: aplica la configuración subida por TFTP" \
+			--description="DVelázquez: aplica la configuración subida por TFTP" \
 			--path-property=PathChanged="${TFTP[CARPETA]}/${TFTP[FITXER_PUJADA]}" \
 			/bin/bash "$DIR_SCRIPTS/gestio/gestio" tftp rebut
 	fi
@@ -552,8 +552,8 @@ fnc_tftp_importar() {
 }
 
 # Al acabar una subida (aplicación automática). Lo lanza systemd fuera del
-# servicio jsbach_srv: se aparta el archivo y la carga se hace en otra unidad,
-# a través de jsbach_srv (queda en el DEBUG-LOG). La carga reinicia la LAN, y
+# servicio dvelazquez_srv: se aparta el archivo y la carga se hace en otra unidad,
+# a través de dvelazquez_srv (queda en el DEBUG-LOG). La carga reinicia la LAN, y
 # con ella el propio TFTP: por eso no se hace desde esta unidad
 fnc_tftp_rebut() {
 	local f
@@ -565,7 +565,7 @@ fnc_tftp_rebut() {
 	chown root:root "$TFTP_REBUT"; chmod 600 "$TFTP_REBUT"
 	systemctl reset-failed "$TFTP_UNITAT_IMPORTACIO" 2>/dev/null
 	systemd-run --quiet --no-block --collect --unit="$TFTP_UNITAT_IMPORTACIO" \
-		--description="JSBach: carga la configuración subida por TFTP" \
+		--description="DVelázquez: carga la configuración subida por TFTP" \
 		/bin/sh -c 'sleep 1; echo "gestio tftp importar auto" | nc 127.0.0.1 1234 >/dev/null'
 }
 

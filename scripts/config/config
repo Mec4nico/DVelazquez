@@ -11,7 +11,7 @@
 ###                     (base de datos, wan.conf, bridge.conf y qué módulos
 ###                     están en marcha)
 ###    config estat     guardada|0/1, data|..., canvis|0/1, moduls|...
-###    config arrencar  lo ejecuta jsbach-arranque.service al encender el PC:
+###    config arrencar  lo ejecuta dvelazquez-arranque.service al encender el PC:
 ###                     carga la configuración guardada (o la de fábrica si
 ###                     no se ha guardado nunca) y arranca los módulos
 ###    config exportar <archivo.tgz>
@@ -26,13 +26,15 @@ source "$SCRIPT_DIR/../utils/variables.conf"
 source "$SCRIPT_DIR/../utils/utils"
 
 DIR_CONFIG="$DIR_SCRIPTS/config"
-DIR_CONFIG_GUARDADA="${DIR_CONFIG_GUARDADA:-/etc/jsbach/config}"
+DIR_CONFIG_GUARDADA="${DIR_CONFIG_GUARDADA:-/etc/dvelazquez/config}"
 DIR_FABRICA="$DIR_CONFIG/fabrica"
 
 # Ficheros de configuración (relativos a $DIR_SCRIPTS)
 CONFIG_FITXERS="wan/wan.conf lan/bridge.conf gestio/tftp.conf"
 # Contenido de un paquete exportado (config exportar / importar)
 CONFIG_PAQUET="$BD wan.conf bridge.conf tftp.conf moduls data versio"
+# Base de datos de los paquetes exportados con el nombre anterior (JSBach)
+CONFIG_BD_ANTIGA="jsbach.db"
 CONFIG_PAQUET_MAX=5242880
 # Orden de arranque (al parar, al revés)
 CONFIG_MODULS="wan lan enrutar"
@@ -200,9 +202,12 @@ fnc_config_estat() {
 	for f in $CONFIG_FITXERS; do
 		[ -f "$DIR_CONFIG_GUARDADA/empremta" ] && [ ! -f "$DIR_CONFIG_GUARDADA/$(basename "$f")" ] && falta=1
 	done
+	# "recalcula": la deja el instalador al migrar desde JSBach (nombres nuevos)
+	[ -f "$DIR_CONFIG_GUARDADA/recalcula" ] && falta=1
 	if { fnc_config_al_dia "$DIR_CONFIG_GUARDADA" || [ "$falta" = 1 ]; } && [ -f "$DIR_CONFIG_GUARDADA/empremta" ]; then
 		fnc_config_empremta_guardada "$DIR_CONFIG_GUARDADA" > "$DIR_CONFIG_GUARDADA/empremta"
 	fi
+	rm -f "$DIR_CONFIG_GUARDADA/recalcula"
 	if [ -f "$DIR_CONFIG_GUARDADA/empremta" ]; then
 		echo "guardada|1"
 		echo "data|$(cat "$DIR_CONFIG_GUARDADA/data" 2>/dev/null)"
@@ -310,7 +315,7 @@ fnc_config_valida_bd() {
 	local REGEX_IF='^[A-Za-z0-9._-]{1,15}$' REGEX_MAC='^[0-9a-f]{2}(:[0-9a-f]{2}){5}$' REGEX_NOM='^[A-Za-z0-9_.-]{0,63}$'
 
 	# Ningún valor puede tener caracteres raros (separadores, saltos de línea,
-	# comillas...): todos los valores de JSBach son nombres, números, IPs y listas
+	# comillas...): todos los valores de DVelázquez son nombres, números, IPs y listas
 	for t in lan vlan bridge_ports dhcp dhcp_reserva; do
 		for col in $(sqlite3 "$bd" "SELECT name FROM pragma_table_info('$t');"); do
 			[[ "$col" =~ ^[a-z_]+$ ]] || { echo "columna no válida en $t"; return 1; }
@@ -369,7 +374,7 @@ fnc_config_prepara_paquet() {
 	fi
 	# Solo archivos normales con los nombres conocidos, sin carpetas ni enlaces
 	if ! llista=$(timeout 15 tar -tvzf "$paquet" 2>/dev/null); then
-		echo "Error: no es un paquete de configuración de JSBach (.tgz)"
+		echo "Error: no es un paquete de configuración de DVelázquez (.tgz)"
 		return 1
 	fi
 	while read -r linia; do
@@ -378,30 +383,36 @@ fnc_config_prepara_paquet() {
 		nom=${original#./}
 		# La carpeta "./" (paquetes hechos con tar -C carpeta .)
 		[ -z "$nom" ] && [[ "$permisos" == d* ]] && continue
-		if [[ "$permisos" != -* ]] || [[ "$nom" == */* ]] || [[ " $CONFIG_PAQUET " != *" $nom "* ]] || [[ " $noms " == *" $nom "* ]]; then
-			echo "Error: el paquete contiene algo que no es de una configuración de JSBach: ${nom:0:60}"
+		if [[ "$permisos" != -* ]] || [[ "$nom" == */* ]] || [[ " $CONFIG_PAQUET $CONFIG_BD_ANTIGA " != *" $nom "* ]] || [[ " $noms " == *" $nom "* ]]; then
+			echo "Error: el paquete contiene algo que no es de una configuración de DVelázquez: ${nom:0:60}"
 			return 1
 		fi
 		[ "$mida" -le "$CONFIG_PAQUET_MAX" ] || { echo "Error: $nom es demasiado grande"; return 1; }
 		noms+=" $nom"
 		originals+=("$original")
 	done <<< "$llista"
-	if [[ " $noms " != *" $BD "* ]]; then
+	if [[ " $noms " == *" $BD "* ]] && [[ " $noms " == *" $CONFIG_BD_ANTIGA "* ]]; then
+		echo "Error: el paquete tiene dos bases de datos ($BD y $CONFIG_BD_ANTIGA)"
+		return 1
+	fi
+	if [[ " $noms " != *" $BD "* ]] && [[ " $noms " != *" $CONFIG_BD_ANTIGA "* ]]; then
 		echo "Error: el paquete no tiene la base de datos ($BD)"
 		return 1
 	fi
 	tar -xzf "$paquet" -C "$dir" --no-same-owner --no-same-permissions -- "${originals[@]}" 2>/dev/null || {
 		echo "Error: no se ha podido abrir el paquete"; return 1; }
 	chmod 600 "$dir"/*
+	# Paquete de JSBach: la base de datos se llama ahora $BD
+	[ -f "$dir/$CONFIG_BD_ANTIGA" ] && mv "$dir/$CONFIG_BD_ANTIGA" "$dir/$BD"
 
-	# Base de datos: íntegra, solo las tablas de JSBach, sin disparadores ni vistas
+	# Base de datos: íntegra, solo las tablas de DVelázquez, sin disparadores ni vistas
 	if [ "$(sqlite3 "$dir/$BD" 'PRAGMA integrity_check;' 2>/dev/null)" != ok ]; then
 		echo "Error: la base de datos del paquete está dañada"
 		return 1
 	fi
 	obj=$(sqlite3 "$dir/$BD" "SELECT type || ' ' || name FROM sqlite_master WHERE NOT (type = 'table' AND name IN ('lan', 'vlan', 'bridge_ports', 'dhcp', 'dhcp_reserva', 'sqlite_sequence')) AND NOT (type = 'index' AND name LIKE 'sqlite_autoindex_%');")
 	if [ -n "$obj" ]; then
-		echo "Error: la base de datos del paquete tiene objetos que no son de JSBach: $(head -n 1 <<< "$obj")"
+		echo "Error: la base de datos del paquete tiene objetos que no son de DVelázquez: $(head -n 1 <<< "$obj")"
 		return 1
 	fi
 	# Paquetes de versiones anteriores: se pone al día

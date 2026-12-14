@@ -6,7 +6,7 @@
 
 source "$(dirname "${BASH_SOURCE[0]}")/web_comu"
 
-# Carga las interfaces de bridge (VLANs) y los puertos del servicio jsbach_srv:
+# Carga las interfaces de bridge (VLANs) y los puertos del servicio dvelazquez_srv:
 #   IF_LIST (interfaces <bridge>.<vid> por bridge y VID)
 #   IF_NOM/IF_VID/IF_BR/IF_XARXA/IF_GW[interfaz]
 #   BRIDGES (br0 primero), BR_IFACES[bridge] (sus interfaces separadas por espacios)
@@ -31,7 +31,7 @@ fnc_lan_carregar() {
 		IF_XARXA[$iface]="$xarxa"
 		IF_GW[$iface]="$gw"
 		BR_IFACES[$br]+="${BR_IFACES[$br]:+ }$iface"
-	done < <(fnc_jsbach lan configurar vlan mostrar)
+	done < <(fnc_dvelazquez lan configurar vlan mostrar)
 
 	while IFS='|' read -r iface rol estat vel untag tags br; do
 		[ -n "$iface" ] && [ -n "$rol" ] || continue
@@ -44,7 +44,7 @@ fnc_lan_carregar() {
 		PORT_UNTAG[$iface]="${untag:-0}"
 		PORT_TAGS[$iface]="${tags:-0}"
 		PORT_BR[$iface]="${br:-br0}"
-	done < <(fnc_jsbach lan configurar bridge mostrar ports)
+	done < <(fnc_dvelazquez lan configurar bridge mostrar ports)
 
 	mapfile -t BRIDGES < <( {
 		echo br0
@@ -185,7 +185,7 @@ fnc_lan_frontal_resum() {
 		if [ "$estat" = "W" ]; then
 			fnc_lan_port div "$iface" W "WAN"
 		else
-			fnc_lan_port a "$iface" "$estat" "$(fnc_lan_text_port "$iface")" "href=\"/jsbach/lan/lan_modificar_bridge.cgi?interface=$(fnc_web_html "$iface")\""
+			fnc_lan_port a "$iface" "$estat" "$(fnc_lan_text_port "$iface")" "href=\"/dvelazquez/lan/lan_modificar_bridge.cgi?interface=$(fnc_web_html "$iface")\""
 		fi
 	done
 	[ ${#PORT_IFACES[@]} -eq 0 ] && echo "<span class=\"muted\">No se ha detectado ningún puerto físico.</span>"
@@ -194,9 +194,9 @@ fnc_lan_frontal_resum() {
 
 # Aviso: la LAN está activa y hay que reiniciarla para aplicar los cambios guardados
 fnc_lan_avis_aplicar() {
-	if [ "$(fnc_jsbach lan estat | head -n 1)" = "ACTIVAT" ]; then
+	if [ "$(fnc_dvelazquez lan estat | head -n 1)" = "ACTIVAT" ]; then
 		echo "<div class=\"msg-avis\">La LAN está activa: los cambios que guardes se aplican al reiniciarla."
-		echo " <a class=\"btn btn-sm\" href=\"/jsbach/lan/lan.cgi?comand=reiniciar\">Aplicar ahora</a></div>"
+		echo " <a class=\"btn btn-sm\" href=\"/dvelazquez/lan/lan.cgi?comand=reiniciar\">Aplicar ahora</a></div>"
 	fi
 }
 
@@ -353,5 +353,5 @@ fnc_lan_desar_ports_vlan() {
 		args+=("$port:$estat")
 	done
 	[ ${#args[@]} -eq 0 ] && return 0
-	fnc_jsbach lan configurar vlan ports "$iface" "${args[@]}"
+	fnc_dvelazquez lan configurar vlan ports "$iface" "${args[@]}"
 }

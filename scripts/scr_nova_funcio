@@ -19,13 +19,13 @@ find "$NOU_NOM" -type f -exec sed -i \
 	-e "s/MODEL/$NOU_NOM_UPPER/g" \
 	{} +
 
-#Añadir a jsbach_cli
+#Añadir a dvelazquez_cli
 sed -i "/#nova funcio/i\\
 \t\"$NOU_NOM\")\\
 \t\t\"\$DIR_$NOU_NOM_UPPER/$NOU_NOM\" \$Arguments\\
 \t\t;;
-" ../system/jsbach_cli
-sed -i "s/]\"#nou_comand/ $NOU_NOM ]\"#nou_comand/" ../system/jsbach_cli
+" ../system/dvelazquez_cli
+sed -i "s/]\"#nou_comand/ $NOU_NOM ]\"#nou_comand/" ../system/dvelazquez_cli
 
 
 #Añadir a variables

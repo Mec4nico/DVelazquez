@@ -1,7 +1,7 @@
 #!/bin/bash
 
 # Página de login (accesible sin sesión). El formulario se envía a
-# /jsbach/entrar, que Apache valida (mod_auth_form) contra el archivo de usuarios.
+# /dvelazquez/entrar, que Apache valida (mod_auth_form) contra el archivo de usuarios.
 
 source ../../scripts/utils/web_comu
 
@@ -24,7 +24,7 @@ echo ""
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Iniciar sesión · JSBach</title>
+<title>Iniciar sesión · DVelázquez</title>
 <script>
 // Si la sesión ha caducado dentro de un marco (menú o página), el login ocupa toda la ventana
 if (window.top !== window.self) { window.top.location.href = window.location.href; }
@@ -38,9 +38,9 @@ cat ../utils/styles.css
 <body class="login">
   <main class="login-caixa">
     <div class="login-marca">
-      <span class="brand-logo login-logo">J</span>
+      <span class="brand-logo login-logo">D</span>
       <div>
-        <div class="login-nom">JSBach</div>
+        <div class="login-nom">DVelázquez</div>
         <div class="muted">$(fnc_web_html "$NOM_HOST") · Router</div>
       </div>
     </div>
@@ -48,7 +48,7 @@ cat ../utils/styles.css
     <div class="card login-card">
       <h3>Iniciar sesión</h3>
       $missatge
-      <form method="post" action="/jsbach/entrar" class="login-form">
+      <form method="post" action="/dvelazquez/entrar" class="login-form">
         <label for="usuari">Usuario</label>
         <input type="text" id="usuari" name="httpd_username" autocomplete="username" autocapitalize="none" spellcheck="false" required autofocus>
         <label for="contrasenya">Contraseña</label>
@@ -57,7 +57,7 @@ cat ../utils/styles.css
       </form>
     </div>
 
-    <p class="login-peu muted"><span class="login-cadenat">&#128274;</span> Conexión cifrada (HTTPS) · JSBach v$(fnc_web_html "$VERSIO")</p>
+    <p class="login-peu muted"><span class="login-cadenat">&#128274;</span> Conexión cifrada (HTTPS) · DVelázquez v$(fnc_web_html "$VERSIO")</p>
   </main>
 </body>
 </html>
