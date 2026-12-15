@@ -57,6 +57,9 @@ web_post_html() { curl -s -b "$(sessio "$AUTH")" -H "$ORIGIN" --data "$2" "$WEB/
 conte() { grep -q -- "$2" <<< "$1"; }
 pc() { local n="$1"; shift; ip netns exec "$n" "$@"; }
 ping_pc() { pc "$1" ping -c 2 -W 1 -i 0.3 "$2"; }
+# Después de reiniciar la LAN el bridge y el DHCP tardan unos segundos: espera
+# (hasta 8 s) a que el PC llegue a la IP; no comprueba nada, solo espera
+espera_ping() { local _; for _ in 1 2 3 4 5 6 7 8; do ping_pc "$1" "$2" >/dev/null 2>&1 && return 0; sleep 1; done; return 0; }
 # Pide IP por DHCP desde un PC del laboratorio (dhcpcd sin scripts: no toca
 # el resolv.conf de la máquina). Escribe la dirección obtenida (vacía si ninguna)
 dhcp_pc() {
@@ -391,6 +394,7 @@ comprova "puerto sin VLANs: fuera del bridge" bash -c "! ip link show port4 | gr
 IFS='|' read -r u4 t4 <<< "$fila4"
 cli lan configurar bridge establir port4 "${u4:-0}" "${t4:-0}" >/dev/null
 cli lan reiniciar >/dev/null 2>&1
+espera_ping pc4 10.0.10.1
 comprova "port4 vuelve a su configuración (pc4 llega a 10.0.10.1)" ping_pc pc4 10.0.10.1
 
 ######################################################################
@@ -1122,6 +1126,7 @@ v=$(cli firewall vistes)
 comprova "IPs vistas: la IP de Internet con su interfaz, zona y puertos" grep -qE '^198\.51\.100\.66\|[0-9]+\|[0-9]+\|0\|Internet\|inet\|wan0\|.*6/22:1.*\|-\|' <<< "$v"
 comprova "IPs vistas: el panel (127.0.0.1) no cuenta" bash -c "! grep -q '^127\.' <<< \"\$1\"" _ "$v"
 if [ -n "$PC1_IP" ]; then
+	espera_ping pc1 10.0.1.1
 	pc pc1 nc -z -w 1 10.0.1.1 443 >/dev/null 2>&1
 	comprova "IPs vistas: un PC de la LAN sale con el nombre de su VLAN" grep -qE "^${PC1_IP//./\\.}\|[0-9]+\|[1-9][0-9]*\|[0-9]+\|VLAN Admin\|lan\|br0\.1\|" <<< "$(cli firewall vistes)"
 fi
@@ -2288,6 +2293,8 @@ comprova "web: sin el mismo origen se rechaza" bash -c "grep -q 'origen no váli
 
 # LAN: arranca y para el DNS local
 cli lan reiniciar >/dev/null 2>&1
+espera_ping pc1 10.0.1.1
+for _ in 1 2 3 4 5; do [ "$(ip netns exec pc1 python3 /tmp/proves-dns.py q 10.0.1.1 ads.proves8o.test 2>/dev/null)" = 'NOERROR 0.0.0.0' ] && break; sleep 1; done
 comprova "lan reiniciar: el DNS local vuelve a arrancar y contesta" bash -c "systemctl is-active --quiet dvelazquez-dns && test \"\$(ip netns exec pc1 python3 /tmp/proves-dns.py q $D_GW1 ads.proves8o.test)\" = 'NOERROR 0.0.0.0'"
 comprova "desinstalación: para el DNS local y borra su tabla" bash -c "grep -q 'dvelazquez-dns-llistes.timer' '$DVELAZQUEZ/install/uninstall_dvz' && grep -q 'inet dvelazquez_dns' '$DVELAZQUEZ/install/uninstall_dvz'"
 comprova "instalador: conserva dns.conf al reinstalar" grep -q 'scripts/gestio/dns.conf' "$DVELAZQUEZ/install/install_variables.conf"
