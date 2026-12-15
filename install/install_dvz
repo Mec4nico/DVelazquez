@@ -33,7 +33,7 @@ fnc_copia_fitxers() {
 		# Se copia todo menos el .git y la base de datos del repositorio: una
 		# instalación nueva empieza limpia (configuración de fábrica)
 		mkdir -p "$DESTI_FINAL"
-		tar -C "$origen_abs" --exclude=./.git --exclude=./scripts/bd/dvelazquez.db -cf - . | tar -C "$DESTI_FINAL" -xf -
+		tar -C "$origen_abs" --exclude=./.git --exclude=./.claude --exclude=./scripts/bd/dvelazquez.db -cf - . | tar -C "$DESTI_FINAL" -xf -
 
 		for f in $FITXERS_CONSERVAR; do
 			if [ -f "$tmp/$f" ]; then
