@@ -116,10 +116,37 @@ fnc_interfaces_fisiques() {
 	} | grep -vxF -f <(printf '%s\n' $INTERFICIES_RESERVADES __cap__)
 }
 
+# Nombre de interfaz de red (como el kernel: máx. 15, sin espacios ni '/'),
+# que no empieza por '-' (nunca se confunde con una opción)
+fnc_valida_iface() {
+	[[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,14}$ ]]
+}
+
+# Lee wan.conf SIN ejecutarlo (nunca con source: se ejecuta como root).
+# Deja WAN_MODE, WAN_INT, WAN_IP_MASC, WAN_PE y WAN_DNS; un valor que no
+# es válido se ignora (queda vacío)
+fnc_wan_llegir_conf() {
+	local f="${1:-$DIR_WAN/wan.conf}" linia clau valor
+	WAN_MODE=""; WAN_INT=""; WAN_IP_MASC=""; WAN_PE=""; WAN_DNS=""
+	[ -f "$f" ] || return 1
+	while IFS= read -r linia || [ -n "$linia" ]; do
+		[[ "$linia" =~ ^(WAN_MODE|WAN_INT|WAN_IP_MASC|WAN_PE|WAN_DNS)=\"?([^\"]*)\"?$ ]] || continue
+		clau="${BASH_REMATCH[1]}"; valor="${BASH_REMATCH[2]}"
+		case "$clau" in
+		WAN_MODE) [[ "$valor" =~ ^(dhcp|manual)$ ]] || continue ;;
+		WAN_INT) fnc_valida_iface "$valor" || continue ;;
+		WAN_IP_MASC) fnc_valida_ip_cidr "$valor" || continue ;;
+		WAN_PE|WAN_DNS) fnc_valida_ip "$valor" || continue ;;
+		esac
+		printf -v "$clau" '%s' "$valor"
+	done < "$f"
+	return 0
+}
+
 # Interfaz WAN configurada (vacía si no hay ninguna)
 fnc_interface_wan() {
 	(
-		source "$DIR_WAN/wan.conf" 2>/dev/null
+		fnc_wan_llegir_conf 2>/dev/null
 		echo "$WAN_INT"
 	)
 }

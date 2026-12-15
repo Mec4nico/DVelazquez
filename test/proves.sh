@@ -37,7 +37,7 @@ comprova_no() {
 }
 
 cli() {
-	echo "$*" | nc 127.0.0.1 1234
+	echo "$*" | nc -U /run/dvelazquez-srv/ordres.sock
 	# Después de (re)arrancar la LAN el bridge tarda unos segundos en reenviar:
 	# se espera (hasta 8 s, sin comprobar nada) a que pc1 llegue al router
 	case "$*" in
@@ -199,14 +199,14 @@ comprova "admin borra el usuario prova: ya no puede entrar" test "$(web_codi mai
 comprova "la sesión abierta de prova también queda cerrada" test "$(curl -s -o /dev/null -w '%{http_code}' -b "$jp" $WEB/main/main.cgi)" = 302
 
 ######################################################################
-seccio "4. Validación (CLI puerto 1234)"
+seccio "4. Validación (CLI por el socket de órdenes)"
 ######################################################################
 comprova "VID 4095 rechazado" grep -q "VID no válido" <<< "$(cli lan configurar vlan guardar 4095 X 10.9.0.0/24 10.9.0.1/24)"
 comprova "VID 0 rechazado" grep -q "VID no válido" <<< "$(cli lan configurar vlan guardar 0 X 10.9.0.0/24 10.9.0.1/24)"
 comprova "CIDR /33 rechazado" grep -q "no válida" <<< "$(cli lan configurar vlan guardar 9 X 10.9.0.0/33 10.9.0.1/24)"
 comprova "IP 256.x rechazada" grep -q "no válida" <<< "$(cli lan configurar vlan guardar 9 X 256.9.0.0/24 10.9.0.1/24)"
-comprova "inyección SQL en el VID rechazada" grep -q "VID no válido" <<< "$(cli "lan configurar vlan esborrar 1');DROP")"
-comprova "nombre con comilla rechazado" grep -q "nombre no válido" <<< "$(cli "lan configurar vlan guardar 9 a'b 10.9.0.0/24 10.9.0.1/24")"
+comprova "inyección SQL en el VID rechazada" grep -qE "VID no válido|caracteres no permitidos" <<< "$(cli "lan configurar vlan esborrar 1');DROP")"
+comprova "nombre con comilla rechazado" grep -qE "nombre no válido|caracteres no permitidos" <<< "$(cli "lan configurar vlan guardar 9 a'b 10.9.0.0/24 10.9.0.1/24")"
 comprova "lista de tags 10,5000 rechazada" grep -q "no válidas" <<< "$(cli lan configurar bridge establir port1 0 10,5000)"
 comprova "no se puede poner la WAN en el bridge" grep -q "no es un puerto LAN" <<< "$(cli lan configurar bridge establir wan0 1 0)"
 comprova "estado de puerto no válido rechazado" grep -q "estado no válido" <<< "$(cli lan configurar vlan ports 1 port1:X)"
@@ -231,7 +231,7 @@ r=$(web_post_html lan/lan_nova_vlan.cgi "accio=desar&nom=Dup&vid=10&ip_xarxa=10.
 comprova "VID duplicado: mensaje de error" grep -q "Ya existe la VLAN 10 en br0" <<< "$r"
 r=$(web_post_html lan/lan_nova_vlan.cgi "accio=desar&nom=Dup&vid=3901&ip_xarxa=10.0.10.0%2F24&ip_gateway=10.0.10.1%2F24")
 comprova "red duplicada: mensaje de error" grep -q "ya la usa br0.10" <<< "$r"
-comprova "red duplicada: la VLAN 3901 no se crea" bash -c "! echo 'lan configurar vlan mostrar' | nc 127.0.0.1 1234 | grep -q '|3901|'"
+comprova "red duplicada: la VLAN 3901 no se crea" bash -c "! echo 'lan configurar vlan mostrar' | nc -U /run/dvelazquez-srv/ordres.sock | grep -q '|3901|'"
 r=$(web_post_html lan/lan_modificar_vlan.cgi "accio=desar&vid=10&nom=Convidats&ip_xarxa=10.0.1.0%2F24&ip_gateway=10.0.10.1%2F24")
 comprova "modificar con red de otra VLAN: error" grep -q "ya la usa br0.1" <<< "$r"
 
@@ -262,7 +262,7 @@ cli lan configurar vlan guardar 30 Temp 10.0.30.0/24 10.0.30.1/24 >/dev/null
 cli lan configurar vlan ports 30 port4:T port5:T >/dev/null
 r=$(web_post lan/lan_configurar_vlan.cgi "accio=esborrar&vid=30")
 comprova "borrar VLAN 30 desde la web (303)" grep -q "^303 .*ok=esborrada" <<< "$r"
-comprova "VLAN 30 eliminada de los puertos" bash -c "! echo 'lan configurar bridge mostrar ports' | nc 127.0.0.1 1234 | grep -q '30'"
+comprova "VLAN 30 eliminada de los puertos" bash -c "! echo 'lan configurar bridge mostrar ports' | nc -U /run/dvelazquez-srv/ordres.sock | grep -q '30'"
 comprova "las VLANs 1 y 2 no se pueden borrar" grep -q "protegidas" <<< "$(web_post_html lan/lan_configurar_vlan.cgi 'accio=esborrar&vid=1')"
 
 # Páginas
@@ -438,7 +438,7 @@ comprova "editar: CIDR /31 rechazado" grep -q "CIDR" <<< "$(cli lan configurar v
 comprova "editar: red de otra interfaz rechazada" grep -q "ya la usa br0.1" <<< "$(cli lan configurar vlan editar nova br1 10 Lab 10.0.1.5/24)"
 comprova "editar: Admin (br0.1) no puede cambiar de bridge" grep -q "protegida" <<< "$(cli lan configurar vlan editar br0.1 br1 1 Admin 10.0.1.1/24)"
 comprova "borrar: Admin (br0.1) protegida" grep -q "protegida" <<< "$(cli lan configurar vlan esborrar br0.1)"
-comprova "interfaz con inyección rechazada" grep -q "VID no válido" <<< "$(cli "lan configurar vlan esborrar br1.10';DROP")"
+comprova "interfaz con inyección rechazada" grep -qE "VID no válido|caracteres no permitidos" <<< "$(cli "lan configurar vlan esborrar br1.10';DROP")"
 
 # Web: crear br1.10 (misma VLAN 10 que br0, otra red) con port4 untagged en un bridge nuevo
 r=$(web_post lan/lan_bridge.cgi "accio=iface_desar&iface=&nom=Lab&bridge=nou&bridge_nou=br1&vid=10&ip=10.0.110.1&cidr=24&p_port1=N&p_port2=N&p_port3=N&p_port4=U&p_port5=N")
@@ -546,7 +546,7 @@ comprova "rango fuera de la red rechazado" grep -q "dentro de la red" <<< "$(cli
 comprova "rango con la puerta de enlace rechazado" grep -q "puerta de enlace" <<< "$(cli lan dhcp guardar 2 1 10.0.2.1 10.0.2.50 12 1.1.1.1)"
 comprova "rango al revés rechazado" grep -q "menor o igual" <<< "$(cli lan dhcp guardar 2 1 10.0.2.150 10.0.2.100 12 1.1.1.1)"
 comprova "broadcast en el rango rechazado" grep -q "dentro de la red" <<< "$(cli lan dhcp guardar 2 1 10.0.2.100 10.0.2.255 12 1.1.1.1)"
-comprova "DNS con órdenes rechazado" grep -q "DNS no válidos" <<< "$(cli 'lan dhcp guardar 2 1 10.0.2.100 10.0.2.150 12 1.1.1.1;reboot')"
+comprova "DNS con órdenes rechazado" grep -qE "DNS no válidos|caracteres no permitidos" <<< "$(cli 'lan dhcp guardar 2 1 10.0.2.100 10.0.2.150 12 1.1.1.1;reboot')"
 comprova "duración 0 rechazada" grep -q "duración" <<< "$(cli lan dhcp guardar 2 1 10.0.2.100 10.0.2.150 0 1.1.1.1)"
 comprova "VLAN inexistente rechazada" grep -q "no existe" <<< "$(cli lan dhcp guardar 77 1 10.0.2.100 10.0.2.150 12 1.1.1.1)"
 r=$(web_post_html lan/lan_dhcp.cgi "accio=desar&vid=2&actiu=1&inici=10.0.3.100&fi=10.0.3.150&hores=12&dns=1.1.1.1")
@@ -685,7 +685,7 @@ comprova "fábrica: arranca ENRUTAR" test "$(cli enrutar estat | head -1)" = ACT
 comprova "fábrica: arranca la WAN" espera_wan
 comprova "fábrica: la WAN no entra en el bridge" bash -c "! ip link show wan0 | grep -q 'master br0'"
 comprova "fábrica: port1 sin etiquetar en la VLAN 1 del bridge" bash -c "bridge vlan show dev port1 | grep -qE '\s1 PVID Egress Untagged'"
-comprova "fábrica: DHCP activo en las 4 VLANs" bash -c "systemctl is-active --quiet dvelazquez-dhcp && test \"\$(echo 'lan dhcp mostrar' | nc 127.0.0.1 1234 | awk -F'|' '\$2 == 1' | wc -l)\" = 4"
+comprova "fábrica: DHCP activo en las 4 VLANs" bash -c "systemctl is-active --quiet dvelazquez-dhcp && test \"\$(echo 'lan dhcp mostrar' | nc -U /run/dvelazquez-srv/ordres.sock | awk -F'|' '\$2 == 1' | wc -l)\" = 4"
 comprova "fábrica: pc1 (port1) recibe IP de Admins (10.0.1.x)" test "$(xarxa_pc pc1)" = 10.0.1
 comprova "fábrica: pc2 (port2) recibe IP de Usuarios (10.0.10.x)" test "$(xarxa_pc pc2)" = 10.0.10
 comprova "fábrica: pc3 (port3) recibe IP de SCADA (10.0.2.x)" test "$(xarxa_pc pc3)" = 10.0.2
@@ -703,7 +703,7 @@ restaura_pcs
 cp -a "$COPIA_CONFIG/proves" "$CONFIG_GUARDADA"
 cli config arrencar >/dev/null
 espera_wan
-comprova "se recupera la configuración guardada (VLAN 40 y LAN en marcha)" bash -c "grep -q ' 40 ' <<< \" \$1\" && [ \"\$(echo 'lan estat' | nc 127.0.0.1 1234 | head -1)\" = ACTIVAT ]" _ "$(vlans)"
+comprova "se recupera la configuración guardada (VLAN 40 y LAN en marcha)" bash -c "grep -q ' 40 ' <<< \" \$1\" && [ \"\$(echo 'lan estat' | nc -U /run/dvelazquez-srv/ordres.sock | head -1)\" = ACTIVAT ]" _ "$(vlans)"
 cli lan configurar vlan esborrar 40 >/dev/null
 rm -rf "$CONFIG_GUARDADA"
 [ -d "$COPIA_CONFIG/usuari" ] && cp -a "$COPIA_CONFIG/usuari" "$CONFIG_GUARDADA"
@@ -738,15 +738,24 @@ comprova "TFTP: los errores no cambian tftp.conf" cmp -s "$TFTP_CONF" /tmp/prove
 r=$(web_post gestio/gestio_tftp.cgi "accio=desar&ip_mode=auto&clients_mode=auto&port=67&carpeta=/srv/tftp/dvelazquez&pujada=0&publica=1&fitxer_baixada=a.tgz&fitxer_pujada=b.tgz&autoaplica=0&umask=022&bloc=0&reintent=1000&ports_dades=&detall=1&permissiu=0")
 comprova "web: error al guardar → vuelve a la página con el error (303)" grep -qE "^303 .*gestio_tftp.cgi\?m=.*&e=%.*#configuracio" <<< "$r"
 r=$(curl -s -o /dev/null -w '%{http_code}' -b "$(sessio "$AUTH")" --data accio=activar "$WEB/gestio/gestio_tftp.cgi")
-comprova "web: activar sin origen rechazado (CSRF)" bash -c "test '$r' = 200 && grep -qx 'actiu|0' <<< \"\$(echo 'gestio tftp mostrar' | nc 127.0.0.1 1234)\""
+comprova "web: activar sin origen rechazado (CSRF)" bash -c "test '$r' = 200 && grep -qx 'actiu|0' <<< \"\$(echo 'gestio tftp mostrar' | nc -U /run/dvelazquez-srv/ordres.sock)\""
 
 # Exportar e importar: un paquete subido por TFTP no es de fiar
 P=$(mktemp -d)
 comprova "config exportar: paquete .tgz" grep -q "^OK" <<< "$(cli config exportar $P/ok.tgz)"
-comprova "el paquete tiene la base de datos y los .conf (sin la huella)" test "$(tar -tzf $P/ok.tgz | sort | tr '\n' ' ')" = "alertes.conf bridge.conf data ddns.conf dns.conf dvelazquez.db firewall.conf moduls tftp.conf versio vigila.conf vpn.conf wan.conf "
+comprova "el paquete tiene la base de datos y los .conf (sin la huella)" test "$(tar -tzf $P/ok.tgz | sort | tr '\n' ' ')" = "alertes.conf bridge.conf data ddns.conf dns.conf dvelazquez.db firewall.conf firma moduls tftp.conf versio vigila.conf vpn.conf wan.conf "
 comprova "config importar comprovar: paquete válido" grep -q "^OK Paquete válido" <<< "$(cli config importar comprovar $P/ok.tgz)"
 # Paquete para modificar: $1 (por defecto el exportado al principio)
 mal() { rm -rf $P/x; mkdir $P/x; tar -xzf "${1:-$P/ok.tgz}" -C $P/x; }
+# Firma un paquete preparado en $1 con la clave del router (como si lo hubiera exportado él)
+signa() {
+	local f h
+	rm -f "$1/firma"
+	h=$(for f in $(cd "$1" && LC_ALL=C ls -1); do
+		printf '%s %s\n' "$f" "$(sha256sum < "$1/$f" | cut -d' ' -f1)"
+	done | openssl dgst -sha256 -mac HMAC -macopt "hexkey:$(cat /etc/dvelazquez/config-firma.key)" -r | cut -d' ' -f1)
+	echo "$h" > "$1/firma"
+}
 empaqueta() { tar -czf $P/mal.tgz -C $P/x . 2>/dev/null; cli config importar comprovar $P/mal.tgz; }
 mal; sed -i 's/^WAN_INT=.*/WAN_INT=wan0;touch \/tmp\/proves-pwn/' $P/x/wan.conf
 comprova "importar: wan.conf con órdenes rechazado" grep -q "^Error: wan.conf" <<< "$(empaqueta)"
@@ -810,10 +819,10 @@ if [ -x /usr/sbin/in.tftpd ] && id tftp >/dev/null 2>&1; then
 	r=$(web_post gestio/gestio_tftp.cgi accio=ara)
 	espera_wan
 	comprova "web: aplicar ahora (303)" grep -q "^303" <<< "$r"
-	comprova "importado: la VLAN 77 existe y br0.77 está creada" bash -c "echo 'lan configurar vlan mostrar' | nc 127.0.0.1 1234 | grep -q '^Tftp77|77|' && ip link show br0.77"
+	comprova "importado: la VLAN 77 existe y br0.77 está creada" bash -c "echo 'lan configurar vlan mostrar' | nc -U /run/dvelazquez-srv/ordres.sock | grep -q '^Tftp77|77|' && ip link show br0.77"
 	comprova "importado: queda como cambio sin guardar" grep -qx 'canvis|1' <<< "$(cli config estat)"
 	comprova "importado: el TFTP vuelve a estar en marcha (va con la LAN)" systemctl is-active --quiet dvelazquez-tftp
-	comprova "importado: se apunta el resultado y el archivo pasa al historial" bash -c "echo 'gestio tftp estat' | nc 127.0.0.1 1234 | grep -q '^darrera|[0-9]*|ara|ok|' && test ! -e $CARPETA/dvelazquez-subida.tgz && ls /var/lib/dvelazquez/tftp/importats/*-ara.tgz"
+	comprova "importado: se apunta el resultado y el archivo pasa al historial" bash -c "echo 'gestio tftp estat' | nc -U /run/dvelazquez-srv/ordres.sock | grep -q '^darrera|[0-9]*|ara|ok|' && test ! -e $CARPETA/dvelazquez-subida.tgz && ls /var/lib/dvelazquez/tftp/importats/*-ara.tgz"
 	comprova "importado: pc1 sigue llegando a Internet" ping_pc pc1 203.0.113.1
 
 	# Aplicación automática: al acabar la subida se carga sola
@@ -821,7 +830,14 @@ if [ -x /usr/sbin/in.tftpd ] && id tftp >/dev/null 2>&1; then
 	comprova "aplicación automática: vigila el archivo de subida (dvelazquez-tftp-auto.path)" systemctl is-active --quiet dvelazquez-tftp-auto.path
 	cli config exportar $P/auto.tgz >/dev/null
 	mal $P/auto.tgz; sqlite3 $P/x/dvelazquez.db "INSERT INTO lan (ip_xarxa, ip_gateway, if_lan) VALUES ('10.0.78.0/24','10.0.78.1/24','br0.78'); INSERT INTO vlan (vid, nom, lan_id, bridge) VALUES (78, 'Tftp78', last_insert_rowid(), 'br0');"
-	tar -czf $P/v78.tgz -C $P/x .
+	rm -f $P/x/firma; tar -czf $P/v78.tgz -C $P/x .
+	# Sin la firma del router (lo ha hecho otro equipo): no se aplica solo
+	tftp_put pc1 $P/v78.tgz 10.0.1.1/dvelazquez-subida.tgz
+	for i in $(seq 1 15); do cli gestio tftp estat | grep -q '^darrera|[0-9]*|auto|error|.*firmado' && break; sleep 1; done
+	comprova "aplicación automática: un paquete sin la firma del router no se aplica" bash -c "echo 'gestio tftp estat' | nc -U /run/dvelazquez-srv/ordres.sock | grep -q '^darrera|[0-9]*|auto|error|.*firmado' && ! echo 'lan configurar vlan mostrar' | nc -U /run/dvelazquez-srv/ordres.sock | grep -q '^Tftp78|'"
+	for i in $(seq 1 10); do systemctl is-active --quiet dvelazquez-tftp-auto.path && break; sleep 1; done
+	# Firmado por el router: se aplica solo
+	signa $P/x; tar -czf $P/v78.tgz -C $P/x .
 	tftp_put pc1 $P/v78.tgz 10.0.1.1/dvelazquez-subida.tgz
 	for i in $(seq 1 20); do cli lan configurar vlan mostrar | grep -q '^Tftp78|' && break; sleep 1; done
 	espera_wan
@@ -829,13 +845,14 @@ if [ -x /usr/sbin/in.tftpd ] && id tftp >/dev/null 2>&1; then
 	comprova "aplicación automática: queda en el DEBUG-LOG" bash -c "cat /var/log/dvelazquez/debug.log.1 /var/log/dvelazquez/debug.log 2>/dev/null | grep -q '|REQ|.*|gestio tftp importar auto'"
 	for i in $(seq 1 10); do systemctl is-active --quiet dvelazquez-tftp-auto.path && break; sleep 1; done
 	comprova "aplicación automática: sigue vigilando después" systemctl is-active --quiet dvelazquez-tftp-auto.path
-	mal; sed -i 's/^WAN_INT=.*/WAN_INT=wan0;touch \/tmp\/proves-pwn/' $P/x/wan.conf; tar -czf $P/mal.tgz -C $P/x .
+	# Aunque esté firmado, lo que no es válido se rechaza igual
+	mal; sed -i 's/^WAN_INT=.*/WAN_INT=wan0;touch \/tmp\/proves-pwn/' $P/x/wan.conf; signa $P/x; tar -czf $P/mal.tgz -C $P/x .
 	# Si la subida llega justo cuando el TFTP se reinicia (tras la carga anterior), se repite
 	for intent in 1 2; do
 		tftp_put pc1 $P/mal.tgz 10.0.1.1/dvelazquez-subida.tgz
-		for i in $(seq 1 15); do cli gestio tftp estat | grep -q '^darrera|[0-9]*|auto|error|' && break 2; sleep 1; done
+		for i in $(seq 1 15); do cli gestio tftp estat | grep -q '^darrera|[0-9]*|auto|error|.*wan.conf' && break 2; sleep 1; done
 	done
-	comprova "aplicación automática: un paquete malicioso no se carga" bash -c "echo 'gestio tftp estat' | nc 127.0.0.1 1234 | grep -q '^darrera|[0-9]*|auto|error|.*wan.conf' && test ! -e /tmp/proves-pwn"
+	comprova "aplicación automática: un paquete malicioso no se carga" bash -c "echo 'gestio tftp estat' | nc -U /run/dvelazquez-srv/ordres.sock | grep -q '^darrera|[0-9]*|auto|error|.*wan.conf' && test ! -e /tmp/proves-pwn"
 	comprova "aplicación automática: el paquete rechazado se borra" test ! -e /var/lib/dvelazquez/tftp/rebut.tgz
 
 	# IP y puerto propios
@@ -883,7 +900,7 @@ comprova "página Firewall: tabla ip nat con enlace a sus reglas" grep -q 'firew
 comprova "página Firewall: reglas de una tabla (?taula=ip+nat)" bash -c "grep -q 'masquerade' <<< \"\$1\" && grep -q 'Ver todas' <<< \"\$1\"" _ "$(web 'firewall/firewall.cgi?taula=ip+nat')"
 comprova "CLI firewall regles: tabla que no existe rechazada" grep -q "^Error: tabla no válida" <<< "$(cli firewall regles ip noexisteix)"
 comprova "CLI firewall regles: familia no válida rechazada" grep -q "^Error: tabla no válida" <<< "$(cli firewall regles foo nat)"
-comprova "CLI firewall regles: nombre con ; rechazado" grep -q "^Error: tabla no válida" <<< "$(cli 'firewall regles ip nat;touch /tmp/proves-fw')"
+comprova "CLI firewall regles: nombre con ; rechazado" grep -qE "^Error: (tabla no válida|la orden contiene caracteres no permitidos)" <<< "$(cli 'firewall regles ip nat;touch /tmp/proves-fw')"
 comprova "página Firewall: ?taula con órdenes se ignora" bash -c "! grep -q 'Ver todas' <<< \"\$1\" && test ! -e /tmp/proves-fw" _ "$(web 'firewall/firewall.cgi?taula=ip+nat%0Awan+aturar')"
 comprova "página Firewall: la WAN sigue igual tras la URL maliciosa" test "$(cli wan estat | head -1)" = "$wan_fw"
 comprova "Firewall: consultar no cambia ninguna regla" test "$abans" = "$(nft -s -t list ruleset 2>/dev/null | sha256sum)"
@@ -903,8 +920,10 @@ comprova "CLI config fabrica pla (laboratorio): wan0 WAN, port1 Admins ... port5
 T=$(mktemp -d)
 bash -c 'source '"$DVELAZQUEZ"'/scripts/utils/variables.conf; DIR_BD=$1; source $DIR_SCRIPTS/bd/lan_bd; fnc_lan_inici_bd; fnc_lan_inici_bd' _ "$T"
 comprova "base de datos nueva: las 4 VLANs de fábrica, sin duplicarse" test "$(sqlite3 $T/dvelazquez.db 'SELECT COUNT(*) FROM vlan; SELECT COUNT(*) FROM dhcp WHERE actiu=1;' | tr '\n' ' ')" = "4 4 "
+sqlite3 $T/dvelazquez.db "DELETE FROM vlan WHERE vid <> 1;"
+bash -c 'source '"$DVELAZQUEZ"'/scripts/utils/variables.conf; DIR_BD=$1; source $DIR_SCRIPTS/bd/lan_bd; fnc_lan_inici_bd' _ "$T"
+comprova "base de datos existente: no se añaden VLANs de fábrica" test "$(sqlite3 $T/dvelazquez.db 'SELECT COUNT(*) FROM vlan;')" = 1
 rm -rf "$T"
-comprova "base de datos existente: no se añaden VLANs de fábrica" bash -c "! echo 'lan configurar vlan mostrar' | nc 127.0.0.1 1234 | grep -q '^Camaras|'"
 
 # Diagnóstico sobre la configuración de las pruebas
 BD_PROVES="$DVELAZQUEZ/scripts/bd/dvelazquez.db"
@@ -946,9 +965,9 @@ comprova "web fábrica: muestra el plan de este PC" bash -c "grep -q 'WAN: wan0'
 comprova "menú de la cuenta: Configuración de fábrica" grep -q "usuaris-fabrica.cgi" <<< "$(web main/main.cgi)"
 abans_fb=$(cli lan configurar vlan mostrar)
 r=$(web_post_html usuaris/usuaris-fabrica.cgi "accio=aplicar")
-comprova "web fábrica: sin confirmar no cambia nada" bash -c "grep -q 'Marca la casilla' <<< \"\$1\" && test \"\$(echo 'lan configurar vlan mostrar' | nc 127.0.0.1 1234)\" = \"\$2\"" _ "$r" "$abans_fb"
+comprova "web fábrica: sin confirmar no cambia nada" bash -c "grep -q 'Marca la casilla' <<< \"\$1\" && test \"\$(echo 'lan configurar vlan mostrar' | nc -U /run/dvelazquez-srv/ordres.sock)\" = \"\$2\"" _ "$r" "$abans_fb"
 r=$(curl -s -b "$(sessio "$AUTH")" --data "accio=aplicar&confirmacio=1" "$WEB/usuaris/usuaris-fabrica.cgi")
-comprova "web fábrica: sin origen rechazado (CSRF)" bash -c "grep -q 'origen no válido' <<< \"\$1\" && test \"\$(echo 'lan configurar vlan mostrar' | nc 127.0.0.1 1234)\" = \"\$2\"" _ "$r" "$abans_fb"
+comprova "web fábrica: sin origen rechazado (CSRF)" bash -c "grep -q 'origen no válido' <<< \"\$1\" && test \"\$(echo 'lan configurar vlan mostrar' | nc -U /run/dvelazquez-srv/ordres.sock)\" = \"\$2\"" _ "$r" "$abans_fb"
 comprova "Apache: la página de fábrica solo para admin" grep -q 'usuaris-(gestio|desinstalar|fabrica)' "$DVELAZQUEZ/install/dvelazquez_cgi_bin_site.conf"
 
 ######################################################################
@@ -972,7 +991,7 @@ comprova "qué hace falta: con IP pública en la WAN no pide redirigir puertos" 
 comprova "guardar: puerto 67 rechazado" grep -q '^Error: port' <<< "$(cli gestio vpn guardar port=67)"
 comprova "guardar: red de la VPN que pisa la VLAN Admin rechazada" grep -q 'se solapa con la VLAN' <<< "$(cli gestio vpn guardar xarxa=10.0.1.0/24)"
 comprova "guardar: red que no es dirección de red rechazada" grep -q '^Error: xarxa' <<< "$(cli gestio vpn guardar xarxa=10.8.0.5/24)"
-comprova "guardar: dirección pública con caracteres raros rechazada" grep -q '^Error: endpoint' <<< "$(cli 'gestio vpn guardar endpoint=a;touch/tmp/proves-vpn')"
+comprova "guardar: dirección pública con caracteres raros rechazada" grep -qE '^Error: (endpoint|la orden contiene caracteres no permitidos)' <<< "$(cli 'gestio vpn guardar endpoint=a;touch/tmp/proves-vpn')"
 comprova "guardar: DNS no válido rechazado" grep -q '^Error: dns' <<< "$(cli gestio vpn guardar dns=1.1.1)"
 comprova "guardar: activo no se cambia con guardar" grep -q '^Error: para encender' <<< "$(cli gestio vpn guardar actiu=1)"
 r=$(curl -s -b "$(sessio "$AUTH")" -o /dev/null -w '%{http_code}' --data "accio=endpoint&endpoint=203.0.113.200" "$WEB/gestio/gestio_vpn.cgi")
@@ -999,7 +1018,7 @@ comprova "CLI: clave pública no válida rechazada" grep -q '^Error: clau' <<< "
 comprova "CLI: IP fuera de la red de la VPN rechazada" grep -q '^Error: ip' <<< "$(cli gestio vpn client afegir nom=mal ip=10.9.0.2)"
 comprova "CLI: la IP del router (.1) no se puede dar a un cliente" grep -q '^Error: ip' <<< "$(cli gestio vpn client afegir nom=mal ip=10.8.0.1)"
 comprova "CLI: acceso a algo que no es una VLAN rechazado" grep -q '^Error: acces' <<< "$(cli gestio vpn client afegir nom=mal acces=router,eth0)"
-comprova "CLI: nombre con ; rechazado" bash -c "grep -q '^Error: nom' <<< \"\$(echo 'gestio vpn client afegir nom=a;touch/tmp/proves-vpn' | nc 127.0.0.1 1234)\" && test ! -e /tmp/proves-vpn"
+comprova "CLI: nombre con ; rechazado" bash -c "grep -qE '^Error: (nom|la orden contiene caracteres no permitidos)' <<< \"\$(echo 'gestio vpn client afegir nom=a;touch/tmp/proves-vpn' | nc -U /run/dvelazquez-srv/ordres.sock)\" && test ! -e /tmp/proves-vpn"
 conf=$(cli gestio vpn client config portatil)
 comprova "configuración del cliente: claves, IP, DNS, dirección y túnel completo" bash -c "grep -qE '^PrivateKey = [A-Za-z0-9+/]{43}=' <<< \"\$1\" && grep -qx 'Address = 10.8.0.2/32' <<< \"\$1\" && grep -qx 'Endpoint = $WAN_VPN:51820' <<< \"\$1\" && grep -qx 'AllowedIPs = 0.0.0.0/0, ::/0' <<< \"\$1\" && grep -q '^PresharedKey = ' <<< \"\$1\" && grep -qx \"PublicKey = \$(wg show wg0 public-key)\" <<< \"\$1\"" _ "$conf"
 conf_t=$(cli gestio vpn client config tecnic)
@@ -1090,14 +1109,14 @@ vella=$(wg show wg0 public-key)
 cli gestio vpn claus >/dev/null
 comprova "clave nueva del servidor: cambia en wg0" test "$(wg show wg0 public-key)" != "$vella"
 cli gestio vpn client oblida portatil >/dev/null
-comprova "olvidar la clave privada del cliente" bash -c "test ! -e $VPN_CLAUS/clients/portatil.key && grep -q '^PrivateKey = <pega' <<< \"\$(echo 'gestio vpn client config portatil' | nc 127.0.0.1 1234)\""
+comprova "olvidar la clave privada del cliente" bash -c "test ! -e $VPN_CLAUS/clients/portatil.key && grep -q '^PrivateKey = <pega' <<< \"\$(echo 'gestio vpn client config portatil' | nc -U /run/dvelazquez-srv/ordres.sock)\""
 r=$(web_post gestio/gestio_vpn.cgi "accio=client_esborrar&nom=tecnic")
 comprova "web: borrar un cliente" bash -c "! grep -q '^VPN_CLIENT=tecnic' '$VPN_CONF'"
 comprova "Panel: tarjeta VPN después de la del Firewall, activa, con sus clientes" bash -c "tr -d '\n' <<< \"\$1\" | grep -qE 'id=\"estat-firewall\".*id=\"estat-vpn\".*stat-label\">VPN</span><span class=\"badge badge-ok\">Activo</span>.*UDP 51820'" _ "$(web main/estat.cgi)"
 r=$(web_post gestio/gestio_vpn.cgi "accio=desactivar")
 comprova "Panel: con la VPN desactivada la tarjeta sale Inactiva" bash -c "tr -d '\n' <<< \"\$1\" | grep -qE 'stat-label\">VPN</span><span class=\"badge badge-off\">Inactivo'" _ "$(web main/estat.cgi)"
 comprova "web: desactivar la VPN quita wg0 y su tabla del cortafuegos" bash -c "! ip link show wg0 && ! nft list table inet dvelazquez_vpn"
-comprova "DEBUG-LOG: estado, clientes y requisitos son consultas (C)" bash -c "grep -qE '\|REQ\|[0-9]+\|C\|\|gestio vpn requisits' /var/log/dvelazquez/debug.log && grep -qE '\|REQ\|[0-9]+\|C\|\|gestio vpn clients' /var/log/dvelazquez/debug.log"
+comprova "DEBUG-LOG: estado, clientes y requisitos son consultas (C)" bash -c "cat /var/log/dvelazquez/debug.log.1 /var/log/dvelazquez/debug.log 2>/dev/null | grep -qE '\|REQ\|[0-9]+\|C\|\|gestio vpn requisits' && cat /var/log/dvelazquez/debug.log.1 /var/log/dvelazquez/debug.log 2>/dev/null | grep -qE '\|REQ\|[0-9]+\|C\|\|gestio vpn clients'"
 # Limpieza
 ip netns del vpncli 2>/dev/null; pc isp ip link del vc1 2>/dev/null; pc isp ip addr del 192.0.2.80/32 dev lo 2>/dev/null
 [ -n "$ruta_pc1" ] && pc pc1 ip route del 10.8.0.0/16 via 10.0.1.1 2>/dev/null
@@ -1112,6 +1131,8 @@ FW_CONF="$DVELAZQUEZ/scripts/firewall/firewall.conf"
 cp -a "$FW_CONF" /tmp/proves-fw.conf
 rm -f /run/dvelazquez/fw_temporals
 cli wan iniciar >/dev/null 2>&1; cli enrutar iniciar >/dev/null 2>&1
+# Estas pruebas abren la web desde Internet: el escudo WAN la cierra de fábrica
+cli wan escut web 1 >/dev/null
 WAN_FW=$(ip -4 -o addr show dev wan0 | awk '{print $4}' | head -1); WAN_FW=${WAN_FW%/*}
 GW_FW=$(ip -4 route show default | awk '{print $3; exit}')
 # "Atacantes" en Internet: IPs de documentación en el netns del ISP
@@ -1130,7 +1151,7 @@ cli firewall oblidar >/dev/null
 comprova "desde Internet se llega al panel por la WAN (antes de bloquear)" test "$(web_wan 198.51.100.66)" = 302
 atac 198.51.100.66 22; atac 198.51.100.66 23
 v=$(cli firewall vistes)
-comprova "IPs vistas: la IP de Internet con su interfaz, zona y puertos" grep -qE '^198\.51\.100\.66\|[0-9]+\|[0-9]+\|0\|Internet\|inet\|wan0\|.*6/22:1.*\|-\|' <<< "$v"
+comprova "IPs vistas: la IP de Internet con su interfaz, zona y puertos" grep -qE '^198\.51\.100\.66\|[0-9]+\|[0-9]+\|0\|Internet\|inet\|wan0\|.*6/22:[0-9]+.*\|-\|' <<< "$v"
 comprova "IPs vistas: el panel (127.0.0.1) no cuenta" bash -c "! grep -q '^127\.' <<< \"\$1\"" _ "$v"
 if [ -n "$PC1_IP" ]; then
 	espera_ping pc1 10.0.1.1
@@ -1171,9 +1192,9 @@ comprova "web: quitarla de la lista deja pasar otra vez" bash -c "test '$w' = 30
 # Validación
 comprova "CLI: no deja bloquear una IP del propio router" grep -q "^Error: .*propio router" <<< "$(cli firewall llista afegir adreca=$WAN_FW)"
 comprova "CLI: no deja bloquear la puerta de enlace de la WAN" grep -q "^Error: .*puerta de enlace" <<< "$(cli firewall llista afegir adreca=$GW_FW)"
-comprova "CLI: no deja bloquear una red más grande que /8 ni 0.0.0.0/0" bash -c "grep -q '^Error: la red' <<< \"\$(echo 'firewall llista afegir adreca=0.0.0.0/0' | nc 127.0.0.1 1234)\" && grep -q '^Error: la red' <<< \"\$(echo 'firewall llista afegir adreca=10.0.0.0/7' | nc 127.0.0.1 1234)\""
+comprova "CLI: no deja bloquear una red más grande que /8 ni 0.0.0.0/0" bash -c "grep -q '^Error: la red' <<< \"\$(echo 'firewall llista afegir adreca=0.0.0.0/0' | nc -U /run/dvelazquez-srv/ordres.sock)\" && grep -q '^Error: la red' <<< \"\$(echo 'firewall llista afegir adreca=10.0.0.0/7' | nc -U /run/dvelazquez-srv/ordres.sock)\""
 comprova "CLI: dirección reservada (127.x) rechazada" grep -q "^Error: dirección reservada" <<< "$(cli firewall llista afegir adreca=127.0.0.5)"
-comprova "CLI: dirección no válida rechazada" grep -q "^Error: dirección no válida" <<< "$(cli 'firewall llista afegir adreca=1.2.3.4;reboot')"
+comprova "CLI: dirección no válida rechazada" grep -qE "^Error: (dirección no válida|la orden contiene caracteres no permitidos)" <<< "$(cli 'firewall llista afegir adreca=1.2.3.4;reboot')"
 comprova "CLI: comentario con comillas rechazado" grep -q "^Error: comentario no válido" <<< "$(cli firewall llista afegir adreca=198.51.100.70 comentari=a%22b)"
 comprova "CLI: duración fuera de rango rechazada" grep -q "^Error: duración no válida" <<< "$(cli firewall llista afegir adreca=198.51.100.70 durada=5)"
 cli firewall llista afegir adreca=198.51.100.64/28 comentari=red >/dev/null
@@ -1191,7 +1212,7 @@ comprova "web: desactivar el firewall quita la tabla y deja pasar todo" bash -c 
 comprova "desactivado: las listas se conservan" grep -q "|198.51.100.64/28|" "$FW_CONF"
 comprova "desactivado: Panel muestra el Firewall Inactivo" bash -c "tr -d '\n' <<< \"\$1\" | grep -qE 'stat-label\">Firewall</span><span class=\"badge badge-off\">Inactivo'" _ "$(web main/estat.cgi)"
 comprova "desactivado: Conexiones lo dice y ofrece Activar" bash -c "grep -q 'Firewall desactivado' <<< \"\$1\" && grep -q 'value=\"fw_activar\"' <<< \"\$1\" && ! grep -q 'id=\"grafo\"' <<< \"\$1\"" _ "$(web firewall/firewall_ips.cgi)"
-comprova "desactivado: aplicar (arranque) no vuelve a cargarlo" bash -c "echo 'firewall aplicar' | nc 127.0.0.1 1234 | grep -q '^OK Firewall desactivado' && ! nft list table inet dvelazquez >/dev/null 2>&1"
+comprova "desactivado: aplicar (arranque) no vuelve a cargarlo" bash -c "echo 'firewall aplicar' | nc -U /run/dvelazquez-srv/ordres.sock | grep -q '^OK Firewall desactivado' && ! nft list table inet dvelazquez >/dev/null 2>&1"
 comprova "desactivado: añadir a la lista avisa de que se aplicará al activarlo" grep -q "^Aviso: el firewall está desactivado" <<< "$(cli firewall llista afegir adreca=198.51.100.80 durada=600)"
 cli firewall llista esborrar 198.51.100.80 >/dev/null
 r=$(web_post firewall/firewall.cgi "accio=activar")
@@ -1210,7 +1231,7 @@ comprova "web: activar el bloqueo automático (5/min, 10 min)" bash -c "grep -qx
 for i in $(seq 1 15); do atac 198.51.100.68 22; atac 198.51.100.67 22; done
 comprova "bloqueo automático: quien abre muchas conexiones queda bloqueado" grep -qE '^auto\|bloqueig\|198\.51\.100\.68\|entrada\|[0-9]+\|1\|' <<< "$(cli firewall llistes)"
 comprova "bloqueo automático: ya no llega" test "$(web_wan 198.51.100.68)" = 000
-comprova "bloqueo automático: la de confianza no se bloquea nunca" bash -c "! echo 'firewall llistes' | nc 127.0.0.1 1234 | grep -q '^auto|bloqueig|198.51.100.67|' && test \"\$(ip netns exec isp curl -sk -o /dev/null -w '%{http_code}' --max-time 3 --interface 198.51.100.67 https://$WAN_FW/dvelazquez/)\" = 302"
+comprova "bloqueo automático: la de confianza no se bloquea nunca" bash -c "! echo 'firewall llistes' | nc -U /run/dvelazquez-srv/ordres.sock | grep -q '^auto|bloqueig|198.51.100.67|' && test \"\$(ip netns exec isp curl -sk -o /dev/null -w '%{http_code}' --max-time 3 --interface 198.51.100.67 https://$WAN_FW/dvelazquez/)\" = 302"
 comprova "página: la automática sale en las listas" grep -q "Bloqueo automático" <<< "$(web firewall/firewall_ips.cgi)"
 cli firewall llista permanent 198.51.100.68 >/dev/null
 comprova "automática → permanente: pasa a firewall.conf y sale de auto4" bash -c "grep -q '^FW_ENTRADA=bloqueig|198.51.100.68|entrada|1|' '$FW_CONF' && ! nft list set inet dvelazquez auto4 | grep -q 198.51.100.68"
@@ -1238,6 +1259,7 @@ comprova "instalador: conserva firewall.conf al reinstalar" grep -q "scripts/fir
 for a in 198.51.100.66 198.51.100.67 198.51.100.68; do pc isp ip addr del $a/32 dev lo 2>/dev/null; done
 install -m 644 /tmp/proves-fw.conf "$FW_CONF"; rm -f /tmp/proves-fw.conf /run/dvelazquez/fw_temporals
 cli firewall aplicar >/dev/null; cli firewall oblidar >/dev/null
+cli wan escut web 0 >/dev/null
 cli config guardar >/dev/null 2>&1
 
 ######################################################################
@@ -1361,7 +1383,7 @@ comprova "switch: antes de copiar guarda la configuración en uso del switch" gr
 comprova "switch: le pide la copia al TFTP del router (IP de la VLAN del switch)" grep -q "CMD copy startup-config tftp ip-address ${SW_NET%.*}.1 filename dvz-sw-" /tmp/proves-sw.log
 SW_NOM=$(cli gestio tftp switch copies | head -1 | cut -d'|' -f1)
 comprova "switch: copies la lista con su IP" grep -q "^sw-$SW_IP-.*|$SW_IP$" <<< "$(cli gestio tftp switch copies)"
-comprova "switch: la copia es idéntica byte a byte y solo la lee root" bash -c "echo 'gestio tftp switch veure $SW_NOM' | nc 127.0.0.1 1234 | tail -n +2 | base64 -d | cmp -s - /tmp/proves-sw.cfg && [ \"\$(stat -c '%U %a' /var/lib/dvelazquez/tftp/switch/$SW_NOM)\" = 'root 600' ]"
+comprova "switch: la copia es idéntica byte a byte y solo la lee root" bash -c "echo 'gestio tftp switch veure $SW_NOM' | nc -U /run/dvelazquez-srv/ordres.sock | tail -n +2 | base64 -d | cmp -s - /tmp/proves-sw.cfg && [ \"\$(stat -c '%U %a' /var/lib/dvelazquez/tftp/switch/$SW_NOM)\" = 'root 600' ]"
 comprova "DEBUG-LOG: las contraseñas del switch salen como ***" grep -q "gestio tftp switch baixar ip=$SW_IP usuari=tecnic clau=\*\*\* enable=\*\*\* desa=1 metode=telnet" /var/log/dvelazquez/debug.log
 comprova_no "DEBUG-LOG: ni la contraseña ni su codificación" grep -qF -e "$(enc "$SW_PASS")" -e 'Cl@ve 1' /var/log/dvelazquez/debug.log
 comprova "DEBUG-LOG: la configuración del switch (veure) no se registra" bash -c "grep -q 'gestio tftp switch veure' /var/log/dvelazquez/debug.log && ! grep -q 'SwMarca8i' /var/log/dvelazquez/debug.log"
@@ -1595,7 +1617,7 @@ IP1=$(pc pc1 ip -4 -o addr show dev eth0 | awk '{print $4}' | cut -d/ -f1 | head
 comprova "equipos: pc1 inventariado con su IP ($IP1), VLAN 1 y puerto port1" grep -qE "^$M1\|([0-9.,]*,)?${IP1//./\\.}(,[0-9.,]*)?\|br0\.1\|port1\|" <<< "$(cli monitor equips mostrar)"
 comprova "equipos: primera recogida (inventario vacío) → un solo evento informativo" bash -c "[ \"\$(grep -c '|equips|' $EQ_ESDEV)\" -ge 1 ] && grep '|equips|' $EQ_ESDEV | tail -n 1 | grep -qE '^[0-9]+\|equips\|info\|Inventario de equipos iniciado: [0-9]+ equipo'"
 r=$(cli monitor equips aprovar tots)
-comprova "equipos: Aprobar todos → ningún equipo nuevo" bash -c "grep -q '^OK [0-9]* equipo(s) aprobado(s)' <<< \"\$1\" && grep -qx 'nous|0' <<< \"\$(echo 'monitor equips estat' | nc 127.0.0.1 1234)\"" _ "$r"
+comprova "equipos: Aprobar todos → ningún equipo nuevo" bash -c "grep -q '^OK [0-9]* equipo(s) aprobado(s)' <<< \"\$1\" && grep -qx 'nous|0' <<< \"\$(echo 'monitor equips estat' | nc -U /run/dvelazquez-srv/ordres.sock)\"" _ "$r"
 # Aparece un equipo desconocido en la VLAN 2 (macvlan: módulo del kernel)
 modprobe macvlan 2>/dev/null
 ip netns add eqnou
@@ -1612,25 +1634,25 @@ comprova "equipos: evento de aviso en el registro común (origen equips, nivel a
 cli monitor equips recollir >/dev/null
 comprova "equipos: otra recogida no repite el aviso" test "$(grep -c '|equips|avis|Equipo nuevo' "$EQ_ESDEV")" = "$((n_esdev + 1))"
 # Validación
-comprova "equipos: MAC no válida rechazada" grep -q '^Error: MAC no válida' <<< "$(cli "monitor equips aprovar 02:dd:ee:00:00:4z;reboot")"
+comprova "equipos: MAC no válida rechazada" grep -qE '^Error: (MAC no válida|la orden contiene caracteres no permitidos)' <<< "$(cli "monitor equips aprovar 02:dd:ee:00:00:4z;reboot")"
 comprova "equipos: aprobar una MAC que no está en el inventario rechazado" grep -q 'no está en el inventario' <<< "$(cli monitor equips aprovar 02:dd:ee:00:00:99)"
 comprova "equipos: etiqueta con | rechazada" grep -q '^Error: etiqueta no válida' <<< "$(cli monitor equips etiqueta $EQ_MAC "$(eq_enc 'a|b')")"
 comprova "equipos: etiqueta con salto de línea rechazada" grep -q '^Error: etiqueta no válida' <<< "$(cli monitor equips etiqueta $EQ_MAC "$(eq_enc $'a\nb')")"
 comprova "equipos: etiqueta de más de 64 caracteres rechazada" grep -q '^Error: etiqueta no válida' <<< "$(cli monitor equips etiqueta $EQ_MAC "$(eq_enc "$(printf 'x%.0s' {1..65})")")"
-comprova "equipos: etiqueta sin codificar (%XX) rechazada" grep -q '^Error: etiqueta no válida' <<< "$(cli "monitor equips etiqueta $EQ_MAC a';DROP")"
+comprova "equipos: etiqueta sin codificar (%XX) rechazada" grep -qE '^Error: (etiqueta no válida|la orden contiene caracteres no permitidos)' <<< "$(cli "monitor equips etiqueta $EQ_MAC a';DROP")"
 # Web
 pag=$(web monitor/monitor_equips.cgi)
 comprova "web: página Equipos con resumen, equipos nuevos, filtros e inventario" bash -c "grep -q 'id=\"nous\"' <<< \"\$1\" && grep -q 'id=\"eq-filtres\"' <<< \"\$1\" && grep -q 'id=\"equips\"' <<< \"\$1\" && grep -q 'Nuevos sin aprobar' <<< \"\$1\" && grep -q 'Aprobar todos' <<< \"\$1\" && grep -q 'data-mac=\"$EQ_MAC\"' <<< \"\$1\"" _ "$pag"
 comprova "web: filtro por VLAN (VLAN 1 no lista el equipo de la VLAN 2)" bash -c "! grep -q 'data-mac=\"$EQ_MAC\"' <<< \"\$1\" && grep -q 'data-mac=\"$M1\"' <<< \"\$1\"" _ "$(web 'monitor/monitor_equips.cgi?vlan=br0.1')"
 comprova "web: menú MONITOR con Equipos y botón en la barra superior" bash -c "grep -q 'monitor_equips.cgi?nous=1' <<< \"\$1\" && grep -q \"onclick='monitor()'\" <<< \"\$2\"" _ "$(web monitor/monitor-menu.cgi)" "$(web main/index-admin.cgi)"
-comprova "web: sin el mismo origen se rechaza (y no aprueba nada)" bash -c "curl -s -b '$(sessio "$AUTH")' --data 'accio=aprovar&mac=$EQ_MAC' '$WEB/monitor/monitor_equips.cgi' | grep -q 'origen no válido' && grep -qx 'nous|1' <<< \"\$(echo 'monitor equips estat' | nc 127.0.0.1 1234)\""
+comprova "web: sin el mismo origen se rechaza (y no aprueba nada)" bash -c "curl -s -b '$(sessio "$AUTH")' --data 'accio=aprovar&mac=$EQ_MAC' '$WEB/monitor/monitor_equips.cgi' | grep -q 'origen no válido' && grep -qx 'nous|1' <<< \"\$(echo 'monitor equips estat' | nc -U /run/dvelazquez-srv/ordres.sock)\""
 r=$(web_post monitor/monitor_equips.cgi "accio=etiqueta&mac=$EQ_MAC&etiqueta=$(eq_enc "$EQ_ETQ")&f_vlan=br0.2")
 comprova "web: etiqueta con caracteres especiales (303, vuelve con el filtro)" grep -q '^303 .*monitor_equips.cgi?m=.*&vlan=br0\.2#equips' <<< "$r"
 comprova "equipos: la etiqueta se guarda tal cual" grep -qF "$EQ_MAC|$EQ_IP|" <<< "$(cli monitor equips mostrar | grep -F "|$EQ_ETQ")"
 comprova "web: la etiqueta sale escapada (HTML)" grep -qF 'PLC «Línea 1» &lt;b&gt;&amp;&quot;x&quot;' <<< "$(web monitor/monitor_equips.cgi)"
 cfg0=$(cli config estat | grep '^canvis|')
 r=$(web_post monitor/monitor_equips.cgi "accio=aprovar&mac=$EQ_MAC")
-comprova "web: Aprobar (303) → aprobado y sin equipos nuevos" bash -c "grep -q '^303' <<< \"\$1\" && grep -qE '^$EQ_MAC\|.*\|1\|1\|' <<< \"\$(echo 'monitor equips mostrar' | nc 127.0.0.1 1234)\" && grep -qx 'nous|0' <<< \"\$(echo 'monitor equips estat' | nc 127.0.0.1 1234)\"" _ "$r"
+comprova "web: Aprobar (303) → aprobado y sin equipos nuevos" bash -c "grep -q '^303' <<< \"\$1\" && grep -qE '^$EQ_MAC\|.*\|1\|1\|' <<< \"\$(echo 'monitor equips mostrar' | nc -U /run/dvelazquez-srv/ordres.sock)\" && grep -qx 'nous|0' <<< \"\$(echo 'monitor equips estat' | nc -U /run/dvelazquez-srv/ordres.sock)\"" _ "$r"
 comprova "equipos: aprobar no cuenta como cambio de configuración (no va en Guardar Config)" test "$(cli config estat | grep '^canvis|')" = "$cfg0"
 comprova "equipos: el evento de aprobación queda en el registro (info)" grep -qE "\|equips\|info\|Equipo aprobado: $EQ_MAC$" "$EQ_ESDEV"
 # Un equipo aprobado que aparece en otra VLAN: aviso
@@ -1644,16 +1666,16 @@ comprova "equipos: sin verlo en unos minutos → desconectado" grep -qE "^$EQ_MA
 comprova "web: filtro Desconectados lo lista" grep -q "data-mac=\"$EQ_MAC\"" <<< "$(web 'monitor/monitor_equips.cgi?estat=offline')"
 # Olvidar: si sigue conectado vuelve a salir como nuevo (y vuelve a avisar)
 r=$(web_post monitor/monitor_equips.cgi "accio=oblidar&mac=$EQ_MAC")
-comprova "web: Olvidar (303) lo borra del inventario" bash -c "grep -q '^303' <<< \"\$1\" && ! grep -q '^$EQ_MAC|' <<< \"\$(echo 'monitor equips mostrar' | nc 127.0.0.1 1234)\"" _ "$r"
+comprova "web: Olvidar (303) lo borra del inventario" bash -c "grep -q '^303' <<< \"\$1\" && ! grep -q '^$EQ_MAC|' <<< \"\$(echo 'monitor equips mostrar' | nc -U /run/dvelazquez-srv/ordres.sock)\"" _ "$r"
 n_mac=$(grep -c "|equips|avis|Equipo nuevo en .*$EQ_MAC" "$EQ_ESDEV")
 ping_pc eqnou 10.0.2.1 >/dev/null 2>&1; cli monitor equips recollir >/dev/null
-comprova "equipos: olvidado y todavía conectado → vuelve a salir como nuevo con aviso" bash -c "grep -q '^$EQ_MAC|' <<< \"\$(echo 'monitor equips mostrar nous' | nc 127.0.0.1 1234)\" && [ \"\$(grep -c '|equips|avis|Equipo nuevo en .*$EQ_MAC' $EQ_ESDEV)\" = $((n_mac + 1)) ]"
+comprova "equipos: olvidado y todavía conectado → vuelve a salir como nuevo con aviso" bash -c "grep -q '^$EQ_MAC|' <<< \"\$(echo 'monitor equips mostrar nous' | nc -U /run/dvelazquez-srv/ordres.sock)\" && [ \"\$(grep -c '|equips|avis|Equipo nuevo en .*$EQ_MAC' $EQ_ESDEV)\" = $((n_mac + 1)) ]"
 # DEBUG-LOG, temporizador y Servicios
 comprova "DEBUG-LOG: mostrar es una consulta (C) y recollir una acción (A)" bash -c "grep -qE '\|REQ\|[0-9]+\|C\|\|monitor equips mostrar' /var/log/dvelazquez/debug.log && grep -qE '\|REQ\|[0-9]+\|A\|\|monitor equips recollir' /var/log/dvelazquez/debug.log"
 t0=$(($(date +%s) + 1))
 cli monitor equips aplicar >/dev/null
 sleep 8
-comprova "equipos: aplicar arranca el temporizador y la primera recogida llega sola" bash -c "systemctl is-active --quiet dvelazquez-equips.timer && [ \"\$(echo 'monitor equips estat' | nc 127.0.0.1 1234 | sed -n 's/^darrera|//p')\" -ge $t0 ]"
+comprova "equipos: aplicar arranca el temporizador y la primera recogida llega sola" bash -c "systemctl is-active --quiet dvelazquez-equips.timer && [ \"\$(echo 'monitor equips estat' | nc -U /run/dvelazquez-srv/ordres.sock | sed -n 's/^darrera|//p')\" -ge $t0 ]"
 comprova "servicios: Inventario de equipos Activo (grupo monitor)" grep -qE '^equips\|Inventario de equipos\|actiu\|.*\|dvelazquez-equips\.timer\|[0-9]*\|/dvelazquez/monitor/monitor_equips\.cgi\|monitor$' <<< "$(cli config serveis)"
 comprova "web: Servicios con el grupo Monitor" grep -q '<h3>Monitor</h3>' <<< "$(web main/serveis.cgi)"
 comprova "LAN: iniciarla arranca el inventario y pararla lo para" bash -c "[ \"\$(grep -c 'monitor\" equips aplicar' '$DVELAZQUEZ/scripts/lan/lan')\" = 2 ] && grep -q 'monitor\" equips aturar' '$DVELAZQUEZ/scripts/lan/lan'"
@@ -1746,7 +1768,7 @@ pc pc1 ping -q -c 10 -s 1000 -i 0.2 -W 1 203.0.113.1 >/dev/null 2>&1
 cli monitor trafic recollir >/dev/null
 b4=$(tr_suma "$IP1" 4)
 comprova "tráfico: contador de un equipo que vuelve a empezar → cuenta desde cero ($((b4 - b3)))" entre $((b4 - b3)) 10280 13000
-comprova_no "tráfico: ningún punto negativo" bash -c "echo 'monitor trafic serie $IP1 1h' | nc 127.0.0.1 1234 | awk -F'|' 'NF == 4 && (\$3 < 0 || \$4 < 0)' | grep -q ."
+comprova_no "tráfico: ningún punto negativo" bash -c "echo 'monitor trafic serie $IP1 1h' | nc -U /run/dvelazquez-srv/ordres.sock | awk -F'|' 'NF == 4 && (\$3 < 0 || \$4 < 0)' | grep -q ."
 
 # Consultas
 comprova "tráfico: top → pc1 entre los que más usan, con su VLAN" grep -q "^$IP1|$IF1|[0-9]*|[0-9]*|" <<< "$(cli monitor trafic top 5 1h)"
@@ -1788,7 +1810,7 @@ cli enrutar iniciar >/dev/null 2>&1
 comprova "tráfico: enrutar iniciar la vuelve a arrancar" bash -c "systemctl is-active --quiet dvelazquez-trafic.timer && nft list table inet dvelazquez_trafic"
 comprova "tráfico: y la NAT sigue con una sola regla" bash -c "[ \$(iptables -t nat -S POSTROUTING | grep -c MASQUERADE) = 1 ]"
 r=$(web_post monitor/monitor_trafic.cgi "accio=buidar")
-comprova "web: Borrar los datos guardados (303) → series vacías" bash -c "grep -q '^303' <<< \"\$1\" && grep -qx 'suma|0|0' <<< \"\$(echo 'monitor trafic serie $IP1 24h' | nc 127.0.0.1 1234)\"" _ "$r"
+comprova "web: Borrar los datos guardados (303) → series vacías" bash -c "grep -q '^303' <<< \"\$1\" && grep -qx 'suma|0|0' <<< \"\$(echo 'monitor trafic serie $IP1 24h' | nc -U /run/dvelazquez-srv/ordres.sock)\"" _ "$r"
 comprova "desinstalación: para la recogida de tráfico y borra su tabla" bash -c "grep -q 'dvelazquez-trafic.timer' '$DVELAZQUEZ/install/uninstall_dvz' && grep -q 'delete table inet dvelazquez_trafic' '$DVELAZQUEZ/install/uninstall_dvz'"
 
 # Limpieza: servidor de pruebas, ruta de pc1, datos y estado de antes
@@ -1968,7 +1990,7 @@ cat > /tmp/proves-dns.py <<'PYDNS'
 #!/usr/bin/env python3
 """Ayudante de las pruebas del DNS local (sin dig ni clientes DHCP):
   q <servidor> <nombre> [puerto]     consulta A: «NOERROR 1.2.3.4», «NXDOMAIN -» o «SIN_RESPUESTA»
-  upstream <ip> <puerto> <registro>  DNS de Internet simulado: todo A es 198.51.100.7
+  upstream <ip> <puerto> <registro>  DNS de Internet simulado: todo A es 93.184.215.7
   dhcp <interfaz>                    DHCPDISCOVER (MAC inventada): «dns=... domini=...»"""
 import random, socket, struct, sys, time
 
@@ -2034,7 +2056,7 @@ def upstream(ip, port, registre):
         resp = b""
         an = 0
         if qtype == 1:
-            resp = b"\xc0\x0c" + struct.pack(">HHIH", 1, 1, 60, 4) + socket.inet_aton("198.51.100.7")
+            resp = b"\xc0\x0c" + struct.pack(">HHIH", 1, 1, 60, 4) + socket.inet_aton("93.184.215.7")
             an = 1
         s.sendto(d[:2] + struct.pack(">HHHHH", 0x8180, 1, an, 0, 0) + d[12:fi] + resp, a)
 
@@ -2175,13 +2197,13 @@ comprova "DNS local: la lista compilada solo la lee root" test "$(stat -c '%U %a
 
 # Consultas desde pc1 (VLAN $D_IF1)
 comprova "pc1: router.lan → $D_GW1 (la IP del router en su VLAN)" test "$(q pc1 "$D_GW1" router.lan)" = "NOERROR $D_GW1"
-comprova "pc1: un dominio de Internet se reenvía al DNS de Internet (simulado: 198.51.100.7)" test "$(q pc1 "$D_GW1" www.proves8o.test)" = "NOERROR 198.51.100.7"
+comprova "pc1: un dominio de Internet se reenvía al DNS de Internet (simulado: 93.184.215.7)" test "$(q pc1 "$D_GW1" www.proves8o.test)" = "NOERROR 93.184.215.7"
 comprova "el DNS de Internet ha recibido la consulta reenviada" grep -qx 'www.proves8o.test' /tmp/proves-dns-up.log
 comprova "pc1: dominio de la lista bloqueado → 0.0.0.0" test "$(q pc1 "$D_GW1" ads.proves8o.test)" = "NOERROR 0.0.0.0"
 comprova "pc1: sus subdominios también (x.ads...)" test "$(q pc1 "$D_GW1" x.ads.proves8o.test)" = "NOERROR 0.0.0.0"
 comprova "pc1: *.wild y ||adblock^ bloqueados" bash -c "test \"\$(ip netns exec pc1 python3 /tmp/proves-dns.py q $D_GW1 a.wild.proves8o.test)\" = 'NOERROR 0.0.0.0' && test \"\$(ip netns exec pc1 python3 /tmp/proves-dns.py q $D_GW1 adblock.proves8o.test)\" = 'NOERROR 0.0.0.0'"
 comprova "pc1: dominios válidos de la lista maliciosa bloqueados (mal1, mal2, bo)" bash -c "for d in mal1 mal2 bo; do test \"\$(ip netns exec pc1 python3 /tmp/proves-dns.py q $D_GW1 \$d.proves8o.test)\" = 'NOERROR 0.0.0.0' || exit 1; done"
-comprova "pc1: la línea server=/injectat.../6.6.6.6 no ha llegado a dnsmasq (se reenvía normal)" test "$(q pc1 "$D_GW1" injectat.proves8o.test)" = "NOERROR 198.51.100.7"
+comprova "pc1: la línea server=/injectat.../6.6.6.6 no ha llegado a dnsmasq (se reenvía normal)" test "$(q pc1 "$D_GW1" injectat.proves8o.test)" = "NOERROR 93.184.215.7"
 comprova_no "lo bloqueado no se pregunta a Internet" grep -qE '^(x\.)?ads\.proves8o\.test$' /tmp/proves-dns-up.log
 r=$(cli gestio dns guardar resposta=nxdomain)
 comprova "respuesta «no existe»: ads.proves8o.test → NXDOMAIN" test "$(q pc1 "$D_GW1" ads.proves8o.test)" = "NXDOMAIN -"
@@ -2189,13 +2211,13 @@ cli gestio dns guardar resposta=nul >/dev/null
 comprova "respuesta 0.0.0.0 otra vez" test "$(q pc1 "$D_GW1" ads.proves8o.test)" = "NOERROR 0.0.0.0"
 # Permitidos y bloqueados propios
 comprova "permitir un dominio de la lista (permes.proves8o.test)" grep -q '^OK permes.proves8o.test permitido' <<< "$(cli gestio dns permetre permes.proves8o.test)"
-comprova "pc1: el permitido gana a la lista" test "$(q pc1 "$D_GW1" permes.proves8o.test)" = "NOERROR 198.51.100.7"
+comprova "pc1: el permitido gana a la lista" test "$(q pc1 "$D_GW1" permes.proves8o.test)" = "NOERROR 93.184.215.7"
 cli gestio dns permetre cdn.tracker.proves8o.test >/dev/null
-comprova "pc1: permitir un subdominio deja pasar solo ese (cdn.tracker sí, tracker no)" bash -c "test \"\$(ip netns exec pc1 python3 /tmp/proves-dns.py q $D_GW1 cdn.tracker.proves8o.test)\" = 'NOERROR 198.51.100.7' && test \"\$(ip netns exec pc1 python3 /tmp/proves-dns.py q $D_GW1 tracker.proves8o.test)\" = 'NOERROR 0.0.0.0'"
+comprova "pc1: permitir un subdominio deja pasar solo ese (cdn.tracker sí, tracker no)" bash -c "test \"\$(ip netns exec pc1 python3 /tmp/proves-dns.py q $D_GW1 cdn.tracker.proves8o.test)\" = 'NOERROR 93.184.215.7' && test \"\$(ip netns exec pc1 python3 /tmp/proves-dns.py q $D_GW1 tracker.proves8o.test)\" = 'NOERROR 0.0.0.0'"
 comprova "bloquear un dominio propio" grep -q '^OK propi.proves8o.test bloqueado' <<< "$(cli gestio dns bloquejar PROPI.proves8o.test)"
 comprova "pc1: el bloqueado propio → 0.0.0.0" test "$(q pc1 "$D_GW1" propi.proves8o.test)" = "NOERROR 0.0.0.0"
 cli gestio dns treure propi.proves8o.test >/dev/null
-comprova "pc1: quitado de los bloqueados → se resuelve" test "$(q pc1 "$D_GW1" propi.proves8o.test)" = "NOERROR 198.51.100.7"
+comprova "pc1: quitado de los bloqueados → se resuelve" test "$(q pc1 "$D_GW1" propi.proves8o.test)" = "NOERROR 93.184.215.7"
 comprova "dns.conf: permitidos guardados uno por línea" bash -c "grep -qx 'DNS_PERMES=permes.proves8o.test' '$DVELAZQUEZ/scripts/gestio/dns.conf' && grep -qx 'DNS_PERMES=cdn.tracker.proves8o.test' '$DVELAZQUEZ/scripts/gestio/dns.conf'"
 
 # Una descarga que falla conserva la lista anterior
@@ -2247,7 +2269,7 @@ fi
 # Por VLAN: sin bloqueo (otra instancia) y sin el DNS del router
 r=$(cli gestio dns guardar "vlans=$D_IF5:dns")
 comprova "VLAN $D_IF5 sin bloqueo: unidad dvelazquez-dns-sensefiltre en marcha" systemctl is-active --quiet dvelazquez-dns-sensefiltre
-comprova "pc5 ($D_IF5, sin bloqueo): ads.proves8o.test se resuelve" test "$(q pc5 "$D_GW5" ads.proves8o.test)" = "NOERROR 198.51.100.7"
+comprova "pc5 ($D_IF5, sin bloqueo): ads.proves8o.test se resuelve" test "$(q pc5 "$D_GW5" ads.proves8o.test)" = "NOERROR 93.184.215.7"
 comprova "pc5 (sin bloqueo): los nombres locales siguen (plc1.lan)" test "$(q pc5 "$D_GW5" plc1.lan)" = "NOERROR $D_P1.77"
 [ "$D_IF5" != "$D_IF1" ] && comprova "pc1 (con bloqueo) sigue bloqueado" test "$(q pc1 "$D_GW1" ads.proves8o.test)" = "NOERROR 0.0.0.0"
 r=$(cli gestio dns guardar "vlans=$D_IF5:no")
@@ -2465,7 +2487,7 @@ wait "$AL_BG"; rm -f "$FTG/ftg_lento"
 
 # Activar (temporizador parado: las rondas se fuerzan a mano)
 al_guarda repeticio=0 agrupa=0 "nom=$(al_enc 'Router <8p> & co')" >/dev/null
-comprova "alertas: activar arranca el temporizador" bash -c "grep -q '^OK Alertas por Telegram activadas' <<< \"\$(echo 'gestio alertes activar' | nc 127.0.0.1 1234)\" && systemctl is-active --quiet dvelazquez-alertes.timer"
+comprova "alertas: activar arranca el temporizador" bash -c "grep -q '^OK Alertas por Telegram activadas' <<< \"\$(echo 'gestio alertes activar' | nc -U /run/dvelazquez-srv/ordres.sock)\" && systemctl is-active --quiet dvelazquez-alertes.timer"
 cli gestio alertes aturar >/dev/null
 comprova "servicios: activadas pero sin temporizador → Error" grep -q '^alertes|Alertas por Telegram|error|.*temporizador' <<< "$(cli config serveis)"
 : > "$FTG/ftg.log"
@@ -2513,7 +2535,7 @@ AL_H=$(al_estat enviats_hora)
 al_guarda "limit_hora=$((AL_H + 1))" >/dev/null
 for m in 11 12 13; do al_ev equips avis "Equipo nuevo en Taller (br0.3): aa:bb:cc:00:08:$m (X), IP 10.0.3.$m, puerto port3"; done
 al_ronda
-comprova "alertas: límite por hora: sale uno y el resto espera" bash -c "grep -q 'aa:bb:cc:00:08:11' $FTG/ftg.log && ! grep -q 'aa:bb:cc:00:08:12' $FTG/ftg.log && [ \"\$(echo 'gestio alertes estat' | nc 127.0.0.1 1234 | sed -n 's/^excedits|//p')\" = 2 ]"
+comprova "alertas: límite por hora: sale uno y el resto espera" bash -c "grep -q 'aa:bb:cc:00:08:11' $FTG/ftg.log && ! grep -q 'aa:bb:cc:00:08:12' $FTG/ftg.log && [ \"\$(echo 'gestio alertes estat' | nc -U /run/dvelazquez-srv/ordres.sock | sed -n 's/^excedits|//p')\" = 2 ]"
 al_guarda limit_hora=200 >/dev/null; al_ronda
 comprova "alertas: límite por hora: con hueco, un resumen con los que esperaban" bash -c "grep 'Resumen: 2 aviso(s) por encima del límite' $FTG/ftg.log | grep 'aa:bb:cc:00:08:12' | grep -q 'aa:bb:cc:00:08:13'"
 
@@ -2525,7 +2547,7 @@ al_ev vigila avis "Degradado: S8p (10.0.1.243): pérdida 50 %"; al_ronda
 comprova "alertas: silencio «sin sonido»: se envía con disable_notification" bash -c "grep 'Degradado: S8p' $FTG/ftg.log | grep -q '^sendMessage|555000111|true|'"
 al_guarda silenci_mode=guardar >/dev/null
 al_ev vigila error "Caído: G8p (10.0.1.244): sin respuesta"; al_ronda
-comprova "alertas: silencio «guardar»: no se envía, queda retenido" bash -c "! grep -q 'G8p' $FTG/ftg.log && [ \"\$(echo 'gestio alertes estat' | nc 127.0.0.1 1234 | sed -n 's/^retinguts|//p')\" = 1 ]"
+comprova "alertas: silencio «guardar»: no se envía, queda retenido" bash -c "! grep -q 'G8p' $FTG/ftg.log && [ \"\$(echo 'gestio alertes estat' | nc -U /run/dvelazquez-srv/ordres.sock | sed -n 's/^retinguts|//p')\" = 1 ]"
 al_guarda silenci_actiu=0 >/dev/null; al_ronda
 comprova "alertas: silencio «guardar»: al acabar sale lo retenido" bash -c "grep -q 'Aviso de las horas de silencio</b>⏎• .*Caído: G8p' $FTG/ftg.log"
 al_guarda silenci_actiu=1 silenci_mode=critics >/dev/null
@@ -2581,12 +2603,12 @@ comprova "alertas: cola vacía y sin «sin conexión» después" bash -c "grep -
 # 429 (Telegram pide esperar), 401 (token mal), 400 (chat que no existe)
 touch "$FTG/ftg_429"
 al_ev equips avis "Equipo nuevo en Taller (br0.3): aa:bb:cc:00:08:31 (X), IP 10.0.3.31, puerto port3"; al_ronda
-comprova "alertas: 429 retry_after: no se envía y se apunta hasta cuándo esperar" bash -c "! grep -q 'aa:bb:cc:00:08:31' $FTG/ftg.log && [ \"\$1\" -ge \"\$(date -d '-3 sec' +%s)\" ] && grep -q '|error|429 Too Many Requests.*(se reintenta en 2 s)' <<< \"\$(echo 'gestio alertes historial' | nc 127.0.0.1 1234)\"" _ "$(al_estat espera)"
+comprova "alertas: 429 retry_after: no se envía y se apunta hasta cuándo esperar" bash -c "! grep -q 'aa:bb:cc:00:08:31' $FTG/ftg.log && [ \"\$1\" -ge \"\$(date -d '-3 sec' +%s)\" ] && grep -q '|error|429 Too Many Requests.*(se reintenta en 2 s)' <<< \"\$(echo 'gestio alertes historial' | nc -U /run/dvelazquez-srv/ordres.sock)\"" _ "$(al_estat espera)"
 sleep 3; al_ronda
 comprova "alertas: 429: pasada la espera se envía" grep -q 'aa:bb:cc:00:08:31' "$FTG/ftg.log"
 cli gestio alertes token "$(al_enc "$AL_TOK_MAL")" >/dev/null
 comprova "alertas: token incorrecto → 401 Unauthorized con la pista" grep -q 'Error: .*401 Unauthorized' <<< "$(cli gestio alertes provar)"
-comprova "alertas: estado con el error y Servicios en Error" bash -c "echo 'gestio alertes estat' | nc 127.0.0.1 1234 | grep -q '^error|Telegram rechaza los mensajes: ' && echo 'config serveis' | nc 127.0.0.1 1234 | grep -q '^alertes|Alertas por Telegram|error|Telegram rechaza'"
+comprova "alertas: estado con el error y Servicios en Error" bash -c "echo 'gestio alertes estat' | nc -U /run/dvelazquez-srv/ordres.sock | grep -q '^error|Telegram rechaza los mensajes: ' && echo 'config serveis' | nc -U /run/dvelazquez-srv/ordres.sock | grep -q '^alertes|Alertas por Telegram|error|Telegram rechaza'"
 cli gestio alertes token "$(al_enc "$AL_TOK")" >/dev/null
 cli gestio alertes destinatari afegir 999000999 "$(al_enc Nadie)" >/dev/null
 comprova "alertas: chat que no existe → 400 chat not found" grep -q 'Error: Nadie (999000999): .*chat not found' <<< "$(cli gestio alertes provar)"
@@ -2647,8 +2669,6 @@ cli gestio ddns aplicar >/dev/null
 cli gestio alertes aplicar >/dev/null
 comprova "limpieza: alertes.conf como antes y sin restos de la prueba" bash -c "! grep -q 'proves8p\|555000111' '$AL_CONF' && [ ! -e /run/dvelazquez/alertes_proves ] && [ ! -e $FTG ]"
 
-# Seguridad: el servicio de órdenes (root, sin contraseña) solo en 127.0.0.1
-comprova "seguridad: dvelazquez_srv solo escucha en 127.0.0.1:1234" bash -c "l=\$(ss -ltnH 'sport = :1234' | awk '{print \$4}'); [ -n \"\$l\" ] && ! grep -qv '^127\.0\.0\.1:1234\$' <<< \"\$l\""
 # Interfaces reservadas: la conexión de WSL con Windows nunca es un puerto del router
 RS=$(mktemp -d); mkdir -p "$RS/eth0/device" "$RS/enx001122334455/device" "$RS/wlan0/device" "$RS/wlan0/wireless" "$RS/veth7"
 comprova "puertos: una interfaz reservada no sale ni detectada ni en la lista fija" bash -c "source '$DVELAZQUEZ/scripts/utils/variables.conf'; source '$DVELAZQUEZ/scripts/utils/utils'; SYS_NET='$RS'; INTERFICIES_FISIQUES=''; INTERFICIES_RESERVADES='eth0'; [ \"\$(fnc_interfaces_fisiques | paste -sd' ')\" = 'enx001122334455' ] && INTERFICIES_FISIQUES='wan0 eth0 port1' && [ \"\$(fnc_interfaces_fisiques | paste -sd' ')\" = 'wan0 port1' ]"
@@ -2656,7 +2676,123 @@ rm -rf "$RS"
 if grep -qi microsoft /proc/sys/kernel/osrelease; then
 	comprova "WSL: el instalador reserva su conexión con Windows (eth0)" grep -qE '^INTERFICIES_RESERVADES="([^"]* )?eth0( [^"]*)?"' "$DVELAZQUEZ/scripts/utils/variables.conf"
 fi
-comprova_no "seguridad: desde la LAN (pc1) no se llega al servicio de órdenes" pc pc1 bash -c "echo prompt | timeout 3 nc -w 2 10.0.1.1 1234 | grep -q ."
+
+######################################################################
+seccio "8z. Seguridad (auditoría 0.25.0): pruebas de concepto que ya no funcionan"
+######################################################################
+SOCK=/run/dvelazquez-srv/ordres.sock
+# pc1 en la VLAN Admin con su IP de siempre (las pruebas anteriores la pueden haber cambiado)
+for m in wan lan enrutar; do [ "$(cli $m estat | head -1)" = ACTIVAT ] || cli $m iniciar >/dev/null 2>&1; done
+# La VLAN sin etiquetar de port1 (las secciones anteriores la pueden haber cambiado) y su puerta de enlace
+IFS='|' read -r _ _ _ _ Z_VID _ Z_BR _ <<< "$(cli lan configurar bridge mostrar ports | grep '^port1|')"
+Z_GW=$(cli gestio dns vlans | awk -F'|' -v i="${Z_BR:-br0}.${Z_VID:-1}" '$1 == i {print $2; exit}'); Z_GW=${Z_GW:-10.0.1.1}
+pc pc1 ip -4 addr flush dev eth0; pc pc1 ip addr add "${Z_GW%.*}.10/24" dev eth0; pc pc1 ip route replace default via "$Z_GW"
+for _ in 1 2 3 4 5; do [ "$(pc pc1 curl -sk -o /dev/null -w '%{http_code}' --max-time 3 https://$Z_GW/dvelazquez/)" = 302 ] && break; sleep 2; done
+PC1_IP=$(pc pc1 ip -4 -o addr show dev eth0 | awk '{print $4}' | head -1); PC1_IP=${PC1_IP%/*}
+# Servicio de órdenes: socket Unix root:www-data 0660, ningún puerto TCP
+comprova "seguridad: dvelazquez_srv no escucha en ningún puerto TCP (ni 1234)" bash -c "! ss -Hltnp | grep -q socat"
+comprova "seguridad: el socket es root:www-data 660" test "$(stat -c '%U:%G %a' $SOCK)" = "root:www-data 660"
+comprova_no "seguridad: un usuario cualquiera (nobody) no puede dar órdenes" runuser -u nobody -- bash -c "echo prompt | timeout 3 nc -U $SOCK | grep -q DVELAZQUEZ"
+comprova "seguridad: www-data (la web) sí puede" runuser -u www-data -- bash -c "echo prompt | timeout 3 nc -U $SOCK | grep -q DVELAZQUEZ"
+comprova_no "seguridad: desde la LAN (pc1) no se llega al servicio de órdenes" pc pc1 bash -c "echo prompt | timeout 3 nc -w 2 $Z_GW 1234 | grep -q ."
+# Inyección de órdenes (antes: RCE como root con el nombre de la interfaz WAN)
+WANCONF="$DVELAZQUEZ/scripts/wan/wan.conf"; cp -a "$WANCONF" /tmp/proves-wan.conf
+rm -f /tmp/proves-pwn*
+r=$(printf 'wan configurar guardar dhcp x$(id>/tmp/proves-pwn1)\n' | nc -U $SOCK)
+comprova "inyección: \$( ) en la orden se rechaza (caracteres no permitidos)" bash -c "grep -q '^Error: la orden contiene caracteres no permitidos' <<< \"\$1\" && test ! -e /tmp/proves-pwn1" _ "$r"
+r=$(cli wan configurar guardar dhcp noexiste0)
+comprova "inyección: la WAN solo puede ser un puerto físico" bash -c "grep -q 'no es un puerto físico' <<< \"\$1\" && cmp -s '$WANCONF' /tmp/proves-wan.conf" _ "$r"
+printf 'WAN_MODE=dhcp\nWAN_INT=x$(touch /tmp/proves-pwn2)\n' > "$WANCONF"
+cli wan configurar mostrar parametres >/dev/null; cli enrutar estat >/dev/null; cli config serveis >/dev/null
+comprova "inyección: wan.conf manipulado ya no se ejecuta (se lee sin source)" test ! -e /tmp/proves-pwn2
+cp -a /tmp/proves-wan.conf "$WANCONF"
+r=$(curl -s -b "$(sessio "$AUTH")" -H "$ORIGIN" --data-urlencode mode=dhcp --data-urlencode 'int=wan0;id>/tmp/proves-pwn3' "$WEB/wan/wan-configurar.cgi")
+comprova "inyección (web): int=wan0;id>... rechazado y sin ejecutar" bash -c "grep -q 'Puerto WAN no válido' <<< \"\$1\" && test ! -e /tmp/proves-pwn3 && cmp -s '$WANCONF' /tmp/proves-wan.conf" _ "$r"
+r=$(printf 'lan configurar vlan ports 10 /root/.s*\n' | nc -U $SOCK)
+comprova "comodines: /root/.s* no se expande como root" bash -c "! grep -q '/root/.ssh' <<< \"\$1\"" _ "$r"
+r=$(cli "lan configurar bridge esborrar x'--")
+comprova "SQL: comilla en el nombre de interfaz rechazada" grep -q '^Error' <<< "$r"
+r=$(cli "gestio vpn client afegir nom=a;touch/tmp/proves-vpn")
+comprova "CLI: ; rechazado antes de llegar a la VPN" bash -c "grep -q '^Error' <<< \"\$1\" && test ! -e /tmp/proves-vpn" _ "$r"
+# Escudo WAN
+WAN_S=$(ip -4 -o addr show dev wan0 | awk '{print $4}' | head -1); WAN_S=${WAN_S%/*}
+comprova "escudo WAN: tabla inet dvelazquez_wan cargada" nft list table inet dvelazquez_wan
+cli wan escut web 0 >/dev/null
+comprova "escudo WAN: desde Internet NO se llega a la web (de fábrica)" test "$(pc isp curl -sk -o /dev/null -w '%{http_code}' --max-time 3 https://$WAN_S/dvelazquez/)" = 000
+comprova_no "escudo WAN: desde Internet tampoco al puerto 80" pc isp nc -z -w 2 "$WAN_S" 80
+comprova "escudo WAN: desde la LAN (pc1) sí se llega a la web" bash -c "[ -z '$PC1_IP' ] || test \"\$(ip netns exec pc1 curl -sk -o /dev/null -w '%{http_code}' --max-time 3 https://$Z_GW/dvelazquez/)\" = 302"
+comprova "escudo WAN: el ping desde Internet sigue funcionando (limitado)" pc isp ping -c 1 -W 2 "$WAN_S"
+comprova "escudo WAN: antispoofing (rp_filter=1) en la WAN" test "$(sysctl -n net.ipv4.conf.wan0.rp_filter)" = 1
+cli wan escut web 1 >/dev/null
+comprova "escudo WAN: con WAN_WEB=1 la web se abre desde Internet" test "$(pc isp curl -sk -o /dev/null -w '%{http_code}' --max-time 3 https://$WAN_S/dvelazquez/)" = 302
+cli wan escut web 0 >/dev/null
+comprova "escudo WAN: WAN_WEB se conserva al guardar la WAN" bash -c "cli() { echo \"\$*\" | nc -U $SOCK; }; cli wan escut web 1 >/dev/null; cli wan configurar guardar dhcp wan0 >/dev/null; grep -qx 'WAN_WEB=1' '$WANCONF'; r=\$?; cli wan escut web 0 >/dev/null; exit \$r"
+# Apache
+h=$(curl -s -D - -o /dev/null "$WEB/login/login.cgi")
+comprova "Apache: Content-Security-Policy" grep -qi '^content-security-policy: default-src .self.' <<< "$h"
+comprova "Apache: sin versión en la cabecera Server" grep -qix 'server: apache' <<< "$(tr -d '\r' <<< "$h" | grep -i '^server:')"
+comprova "Apache: TRACE no permitido" bash -c "c=\$(curl -s -o /dev/null -w '%{http_code}' -X TRACE '$WEB/login/login.cgi'); [ \"\$c\" = 405 ] || [ \"\$c\" = 403 ]"
+comprova "login: sin nombre del equipo ni versión antes de entrar" bash -c "! grep -q 'DVelázquez v[0-9]' <<< \"\$1\" && ! grep -q \"\$(hostname) · Router\" <<< \"\$1\"" _ "$(curl -s "$WEB/login/login.cgi")"
+comprova "login CSRF: el formulario desde otro origen se rechaza" test "$(curl -s -o /dev/null -w '%{http_code}' -H 'Origin: https://evil.test' --data 'httpd_username=admin&httpd_password=admin' "$WEB/entrar")" = 403
+comprova "login: httpd_location no redirige fuera" bash -c "! curl -s -o /dev/null -w '%{redirect_url}' --data 'httpd_username=admin&httpd_password=admin&httpd_location=https://evil.test/' '$WEB/entrar' | grep -q evil"
+comprova "copias antiguas y plantillas no se sirven" bash -c "for u in lan/bak/lan.cgi scr_crear_nova_funcio; do c=\$(curl -s -o /dev/null -w '%{http_code}' -b '$(sessio "$AUTH")' '$WEB/'\$u); [ \"\$c\" = 403 ] || [ \"\$c\" = 404 ] || exit 1; done"
+# CSRF por GET (enlace desde fuera, sin Referer)
+estat_lan=$(cli lan estat | head -1)
+r=$(curl -s -b "$(sessio "$AUTH")" "$WEB/lan/lan.cgi?comand=aturar")
+comprova "CSRF GET: lan.cgi?comand=aturar sin origen no detiene la LAN" bash -c "grep -q 'Acción rechazada' <<< \"\$1\" && [ \"\$(echo 'lan estat' | nc -U $SOCK | head -1)\" = '$estat_lan' ]" _ "$r"
+# Usuario normal: sin secretos ni DEBUG-LOG
+printf '%s\n' 'Prova5678x' | htpasswd -i -B "$DVELAZQUEZ/auth/dvelazquez.htpasswd" provaseg >/dev/null 2>&1
+comprova "usuario normal: no abre el DEBUG-LOG" test "$(web_codi debug/debug.cgi provaseg:Prova5678x)" != 200
+comprova "usuario normal: no descarga la configuración de un cliente VPN" test "$(web_codi 'gestio/gestio_vpn_descarga.cgi?client=x' provaseg:Prova5678x)" != 200
+htpasswd -D "$DVELAZQUEZ/auth/dvelazquez.htpasswd" provaseg >/dev/null 2>&1
+# Reautenticación
+r=$(curl -s -b "$(sessio "$AUTH")" -H "$ORIGIN" --data-urlencode accio=aplicar --data-urlencode confirmacio=1 --data-urlencode contrasenya=mala "$WEB/usuaris/usuaris-fabrica.cgi")
+comprova "fábrica: sin la contraseña de admin no se aplica" grep -q 'contraseña de admin no es correcta' <<< "$r"
+r=$(curl -s -b "$(sessio "$AUTH")" -H "$ORIGIN" --data-urlencode accio=desinstalar --data-urlencode "confirmacio=Si estoy seguro de que deseo borrarlo" --data-urlencode contrasenya=mala "$WEB/usuaris/usuaris-desinstalar.cgi")
+comprova "desinstalar: sin la contraseña de admin no se desinstala" bash -c "grep -q 'contraseña de admin no es correcta' <<< \"\$1\" && test -d $DVELAZQUEZ" _ "$r"
+# Exportar / importar
+mkdir -p /tmp/proves-nobody && chown nobody /tmp/proves-nobody
+comprova "exportar: no escribe en una carpeta de otro usuario" grep -q '^Error: el destino debe estar en una carpeta de root' <<< "$(cli config exportar /tmp/proves-nobody/x.tgz)"
+ln -sf /etc/proves-no-tocar /tmp/proves-enllac.tgz
+cli config exportar /tmp/proves-enllac.tgz >/dev/null
+comprova "exportar: no sigue un enlace simbólico" test ! -e /etc/proves-no-tocar
+rm -rf /tmp/proves-nobody /tmp/proves-enllac.tgz
+PAQ_S=/tmp/proves-seg.tgz
+cli config exportar $PAQ_S >/dev/null
+comprova "exportar: el paquete lleva firma y solo lo lee root" bash -c "tar -tzf $PAQ_S | grep -qx firma && [ \"\$(stat -c %a $PAQ_S)\" = 600 ]"
+comprova "importar: el paquete firmado por este router no avisa" bash -c "r=\$(echo 'config importar comprovar $PAQ_S' | nc -U $SOCK); grep -q '^OK' <<< \"\$r\" && ! grep -q '^Aviso' <<< \"\$r\""
+TS=$(mktemp -d); tar -xzf $PAQ_S -C "$TS"; echo "# cambio" >> "$TS/dns.conf"; (cd "$TS" && tar -czf /tmp/proves-seg-mod.tgz -- *)
+comprova "importar: un paquete modificado avisa de que no es de este router" grep -q '^Aviso: el paquete no lo ha exportado este router' <<< "$(cli config importar comprovar /tmp/proves-seg-mod.tgz)"
+comprova "importar (automático TFTP): sin firma válida no se aplica" grep -q '^Error: el paquete no está firmado' <<< "$(cli config importar auto /tmp/proves-seg-mod.tgz)"
+rm -f "$TS/firma"; sqlite3 "$TS/dvelazquez.db" "ALTER TABLE dhcp_reserva ADD COLUMN x INTEGER CHECK (x IS NULL OR x > 0);"
+(cd "$TS" && rm -f /tmp/proves-seg-mod.tgz && tar -czf /tmp/proves-seg-mod.tgz -- *)
+comprova "importar: base de datos con expresiones en el esquema (CHECK) rechazada" grep -q 'esquema que no es de DVelázquez' <<< "$(cli config importar comprovar /tmp/proves-seg-mod.tgz)"
+rm -rf "$TS" /tmp/proves-seg-mod.tgz $PAQ_S
+# DNS dinámico: el token guardado no se puede mandar a otro servidor
+DD_CONF="$DVELAZQUEZ/scripts/gestio/ddns.conf"; cp -a "$DD_CONF" /tmp/proves-ddns.conf; [ -e /etc/dvelazquez/ddns/token ] && cp -a /etc/dvelazquez/ddns/token /tmp/proves-ddns.token
+cli gestio ddns guardar proveidor=duckdns dominis=segtest token=11111111-2222-3333-4444-555555555555 >/dev/null
+comprova "DDNS: cambiar a otro servidor sin volver a escribir el token se rechaza" grep -q 'hay que volver a escribir el token' <<< "$(cli gestio ddns guardar proveidor=dyndns2 servidor=evil.example usuari=x dominis=a.example.com)"
+cp -a /tmp/proves-ddns.conf "$DD_CONF"; rm -f /etc/dvelazquez/ddns/token; [ -e /tmp/proves-ddns.token ] && mv /tmp/proves-ddns.token /etc/dvelazquez/ddns/token; rm -f /tmp/proves-ddns.conf
+cli gestio ddns aplicar >/dev/null 2>&1
+# Listas propias del DNS: nada de IPs ni de la red local
+comprova "DNS: lista propia con IP rechazada (SSRF)" grep -q '^Error' <<< "$(cli gestio dns url afegir https://10.0.1.1/lista.txt)"
+comprova "DNS: lista propia en otro puerto rechazada (SSRF)" grep -q '^Error' <<< "$(cli gestio dns url afegir https://example.com:8443/lista.txt)"
+# VPN: redes remotas solo privadas
+comprova "VPN: red remota de Internet rechazada (1.1.1.1/32)" grep -q 'remotes: redes no válidas' <<< "$(cli gestio vpn client afegir nom=segrem remotes=1.1.1.1/32)"
+comprova "VPN: red remota privada aceptada (192.168.77.0/24)" grep -q '^OK' <<< "$(cli gestio vpn client afegir nom=segrem remotes=192.168.77.0/24)"
+cli gestio vpn client esborrar segrem >/dev/null 2>&1
+# DEBUG-LOG: borrar el token aunque la orden venga con espacios de más
+printf 'gestio  alertes  token  123456789%%3AAAFsecretoSecretoSecreto_abcdefghij\n' | nc -U $SOCK >/dev/null
+comprova "DEBUG-LOG: el token no se registra aunque la orden lleve espacios dobles" bash -c "! grep -q secretoSecreto /var/log/dvelazquez/debug.log"
+# Fuerza bruta: fail2ban
+if command -v fail2ban-client >/dev/null && [ -n "$PC1_IP" ]; then
+	for i in 1 2 3 4 5 6; do pc pc1 curl -sk -o /dev/null --max-time 3 --data 'httpd_username=admin&httpd_password=mala' https://$Z_GW/dvelazquez/entrar; done
+	sleep 3
+	comprova "fuerza bruta: tras 5 fallos fail2ban bloquea la IP" bash -c "fail2ban-client status dvelazquez-web | grep -q '$PC1_IP' && test \"\$(ip netns exec pc1 curl -sk -o /dev/null -w '%{http_code}' --max-time 3 https://$Z_GW/dvelazquez/)\" = 000"
+	fail2ban-client set dvelazquez-web unbanip "$PC1_IP" >/dev/null 2>&1
+	comprova "fuerza bruta: desbloqueada, vuelve a llegar" test "$(pc pc1 curl -sk -o /dev/null -w '%{http_code}' --max-time 3 https://$Z_GW/dvelazquez/)" = 302
+fi
+rm -f /tmp/proves-pwn* /tmp/proves-wan.conf
 
 ######################################################################
 seccio "9. Reiniciar y detener"
@@ -2703,8 +2839,8 @@ comprova "marca los errores que el script silencia" grep -q '|ERR|[0-9]*|A|s|Dev
 comprova "registra la respuesta enviada (error de validación)" grep -q '|RES|[0-9]*|A||Error: VID no válido' <<< "$log"
 comprova "las consultas se marcan como C" grep -q '|REQ|[0-9]*|C||wan estat$' <<< "$log"
 comprova "fin de cada orden con código y duración" grep -qE '\|END\|[0-9]+\|A\|[0-9]+\|[0-9]+$' <<< "$log"
-comprova "mostrar acciones excluye las consultas" bash -c "! echo 'log mostrar 5000 accions' | nc 127.0.0.1 1234 | grep -q '|C|'"
-comprova "la orden log no se registra" bash -c "! echo 'log mostrar 5000' | nc 127.0.0.1 1234 | grep -q '|REQ|.*|log '"
+comprova "mostrar acciones excluye las consultas" bash -c "! echo 'log mostrar 5000 accions' | nc -U /run/dvelazquez-srv/ordres.sock | grep -q '|C|'"
+comprova "la orden log no se registra" bash -c "! echo 'log mostrar 5000' | nc -U /run/dvelazquez-srv/ordres.sock | grep -q '|REQ|.*|log '"
 comprova "las respuestas no cambian con el registro" test "$(cli prompt)" = "DVELAZQUEZ_v$(sed -n 's/^VERSIO=//p' /usr/local/DVelazquez/scripts/utils/variables.conf)"
 html=$(web "debug/debug-dades.cgi?n=5000&veure=accions")
 comprova "terminal: un bloque por orden con el prompt" grep -q 'class="t-req"' <<< "$html"
@@ -2712,7 +2848,7 @@ comprova "terminal: el texto se escapa (HTML)" grep -q '&quot;br0&quot; does not
 comprova "terminal: bloque con error marcado" grep -q 'data-error="1"' <<< "$html"
 comprova "barra superior: pestaña DEBUG-LOG" grep -q "DEBUG-LOG" <<< "$(web main/index-admin.cgi)"
 comprova "descarga en texto plano" grep -q "|REQ|" <<< "$(web 'debug/debug-dades.cgi?format=text&n=100&veure=tot')"
-comprova "web: POST sin origen no vacía el log" bash -c "curl -s -o /dev/null -b '$(sessio "$AUTH")' --data accio=buidar '$WEB/debug/debug.cgi'; test \$(echo 'log mida' | nc 127.0.0.1 1234) -gt 0"
+comprova "web: POST sin origen no vacía el log" bash -c "curl -s -o /dev/null -b '$(sessio "$AUTH")' --data accio=buidar '$WEB/debug/debug.cgi'; test \$(echo 'log mida' | nc -U /run/dvelazquez-srv/ordres.sock) -gt 0"
 comprova "web: vaciar el log (303)" grep -q "^303" <<< "$(web_post debug/debug.cgi accio=buidar)"
 comprova "después de vaciar, el log está vacío" test "$(cli log mida)" -lt 2000
 

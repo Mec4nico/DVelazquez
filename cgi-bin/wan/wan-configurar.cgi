@@ -21,6 +21,10 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
 		ERROR="Petición rechazada: origen no válido."
 	elif [ -z "$int" ]; then
 		ERROR="Elige el puerto WAN."
+	elif ! [[ "$int" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,14}$ ]]; then
+		ERROR="Puerto WAN no válido."
+	elif [ "$mode" = manual ] && ! [[ "$ip" =~ ^[0-9./]{7,18}$ && "$pe" =~ ^[0-9.]{7,15}$ && "$dns" =~ ^[0-9.]{7,15}$ ]]; then
+		ERROR="IP, puerta de enlace o DNS no válidos."
 	else
 		case "$mode" in
 		dhcp) resposta=$(fnc_dvelazquez wan configurar guardar dhcp "$int") ;;

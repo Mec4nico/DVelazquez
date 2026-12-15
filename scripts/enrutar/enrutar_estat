@@ -7,7 +7,7 @@ fnc_enrutar_regla_nat() {
 }
 
 fnc_enrutar_estat() {
-	source "$DIR_WAN/wan.conf"
+	fnc_wan_llegir_conf
 	local forward regla paquets
 	forward=$(sysctl -n net.ipv4.ip_forward)
 	regla=$(fnc_enrutar_regla_nat)

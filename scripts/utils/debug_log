@@ -175,8 +175,11 @@ fnc_debug_cli() {
 		fi
 		;;
 	buidar)
+		# Lo anterior se guarda en .1 (solo root) y queda constancia del vaciado
+		[ -s "$LOG_DEBUG" ] && mv -f "$LOG_DEBUG" "$LOG_DEBUG.1"
 		: > "$LOG_DEBUG"
-		rm -f "$LOG_DEBUG.1"
+		chmod 640 "$LOG_DEBUG" 2>/dev/null
+		fnc_debug_escriu REQ "" "[log vaciado; el anterior queda en ${LOG_DEBUG##*/}.1]" 2>/dev/null
 		echo "Log vaciado"
 		;;
 	mida)

@@ -4,12 +4,15 @@
 ###  Funciones comunes de las páginas CGI
 ######################################################################
 
-DVELAZQUEZ_IP="127.0.0.1"
-DVELAZQUEZ_PORT="1234"
+# Socket Unix del servicio dvelazquez_srv (root:www-data 0660)
+DVELAZQUEZ_SOCKET="/run/dvelazquez-srv/ordres.sock"
 
-# Envía una orden al servicio dvelazquez_srv y devuelve la respuesta
+# Envía una orden al servicio dvelazquez_srv y devuelve la respuesta.
+# Los saltos de línea se quitan: una petición = una sola orden
 fnc_dvelazquez() {
-	echo "$*" | nc "$DVELAZQUEZ_IP" "$DVELAZQUEZ_PORT"
+	local ordre="$*"
+	ordre="${ordre//[$'\r\n']/ }"
+	printf '%s\n' "$ordre" | nc -U "$DVELAZQUEZ_SOCKET"
 }
 
 ######################################################################

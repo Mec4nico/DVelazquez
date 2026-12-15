@@ -425,8 +425,11 @@ fnc_tftp_aplicar() {
 	for ((i = 0; i < TFTP[DETALL]; i++)); do args+=(-v); done
 	for o in ${TFTP[REBUTJA]//,/ }; do args+=(-r "$o"); done
 
+	# LimitFSIZE: una subida no puede llenar el disco (el paquete más grande que se
+	# acepta es CONFIG_PAQUET_MAX)
 	systemd-run --quiet --collect --unit="$TFTP_UNITAT" \
 		--description="DVelázquez: servidor TFTP de la VLAN Admin" \
+		-p LimitFSIZE=16M \
 		"$TFTP_DIMONI" "${args[@]}" "${TFTP[CARPETA]}"
 	sleep 0.5
 	if ! fnc_tftp_actiu; then
@@ -500,8 +503,17 @@ fnc_tftp_exportar() {
 	fi
 	mkdir -p "${TFTP[CARPETA]}" || return 1
 	f="${TFTP[CARPETA]}/${TFTP[FITXER_BAIXADA]}"
-	"$DIR_SCRIPTS/config/config" exportar "$f" || return 1
-	chown root:root "$f"; chmod 644 "$f"
+	# La carpeta del TFTP es del usuario tftp: el paquete se prepara en una carpeta
+	# de root y se pone en su sitio con un nombre nuevo y un cambio atómico (root
+	# nunca escribe a través de un enlace que haya dejado el usuario tftp)
+	local d t
+	d=$(mktemp -d) || return 1
+	if ! "$DIR_SCRIPTS/config/config" exportar "$d/paquet.tgz" >/dev/null; then
+		rm -rf "$d"; echo "Error: no se ha podido exportar la configuración"; return 1
+	fi
+	t=$(mktemp "${TFTP[CARPETA]}/.publica.XXXXXX") && cat "$d/paquet.tgz" > "$t" && chmod 644 "$t" && mv -fT "$t" "$f"
+	rm -rf "$d"; rm -f "$t"
+	[ -f "$f" ] || return 1
 	echo "OK Configuración en uso publicada en $f"
 }
 
@@ -549,7 +561,7 @@ fnc_tftp_importar() {
 		[[ "$resposta" == OK* ]]
 		return
 		;;
-	auto) resposta=$("$DIR_SCRIPTS/config/config" importar ara "$tmp") ;;
+	auto) resposta=$("$DIR_SCRIPTS/config/config" importar auto "$tmp") ;;
 	*) resposta=$("$DIR_SCRIPTS/config/config" importar "$mode" "$tmp") ;;
 	esac
 
@@ -588,7 +600,7 @@ fnc_tftp_rebut() {
 	systemctl reset-failed "$TFTP_UNITAT_IMPORTACIO" 2>/dev/null
 	systemd-run --quiet --no-block --collect --unit="$TFTP_UNITAT_IMPORTACIO" \
 		--description="DVelázquez: carga la configuración subida por TFTP" \
-		/bin/sh -c 'sleep 1; echo "gestio tftp importar auto" | nc 127.0.0.1 1234 >/dev/null'
+		/bin/sh -c 'sleep 1; echo "gestio tftp importar auto" | nc -U /run/dvelazquez-srv/ordres.sock >/dev/null'
 }
 
 fnc_tftp_esborrar() {

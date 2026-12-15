@@ -83,7 +83,8 @@ fnc_ddns_valida() {
 		[ -z "$v" ] && return 0
 		[ "${#v}" -le 300 ] || return 1
 		[ "$(tr ',' '\n' <<< "$v" | grep -c .)" -le 5 ] || return 1
-		for d in ${v//,/ }; do
+		local -a ds; IFS=, read -r -a ds <<< "$v"
+		for d in "${ds[@]}"; do
 			[[ "$d" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$ ]] || return 1
 		done
 		[[ "$v" != *,,* && "$v" != ,* && "$v" != *, ]] ;;
@@ -200,9 +201,11 @@ fnc_ddns_falta() {
 }
 
 fnc_ddns_guardar() {
-	local parell clau v token="" nou_token=0 d
+	local parell clau v token="" nou_token=0 d abans
 	[ $# -gt 0 ] || { echo "Error: falta clave=valor (claves: ${DDNS_CLAUS,,} token)"; return 1; }
 	fnc_ddns_llegir_conf
+	# Proveedor, servidor y usuario a los que pertenece el token guardado
+	abans="${DDNS[PROVEIDOR]}|${DDNS[SERVIDOR]}|${DDNS[USUARI]}"
 	for parell in "$@"; do
 		[[ "$parell" == *=* ]] || { echo "Error: '$parell' no es clave=valor"; return 1; }
 		clau=${parell%%=*}; v=${parell#*=}
@@ -234,6 +237,13 @@ fnc_ddns_guardar() {
 			echo "Error: el token de DuckDNS tiene este formato: xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx (lo ves arriba en duckdns.org)"
 			return 1
 		}
+	fi
+	# El token / contraseña guardado solo se manda a quien pertenece: si cambia el
+	# proveedor, el servidor o el usuario hay que volver a escribirlo (si no, se
+	# podría enviar a un servidor cualquiera sin conocerlo)
+	if [ "$nou_token" = 0 ] && fnc_ddns_te_token && [ "$abans" != "${DDNS[PROVEIDOR]}|${DDNS[SERVIDOR]}|${DDNS[USUARI]}" ]; then
+		echo "Error: al cambiar el proveedor, el servidor o el usuario hay que volver a escribir el token o la contraseña"
+		return 1
 	fi
 	if [ "$nou_token" = 1 ]; then
 		(umask 077 && mkdir -p "$DDNS_DIR_SECRET" && printf '%s\n' "$token" > "$DDNS_TOKEN.tmp" && mv -f "$DDNS_TOKEN.tmp" "$DDNS_TOKEN")
@@ -312,7 +322,7 @@ fnc_ddns_aplicar() {
 # IP que se va a publicar: escribe la IP (vacía = que la detecte el proveedor)
 fnc_ddns_ip_wan() {
 	local wan_int
-	wan_int=$(source "$DIR_WAN/wan.conf" 2>/dev/null; echo "$WAN_INT")
+	wan_int=$(fnc_interface_wan)
 	command ip -4 -o addr show dev "$wan_int" scope global 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -n 1
 }
 

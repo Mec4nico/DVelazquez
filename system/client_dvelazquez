@@ -1,13 +1,13 @@
 #!/bin/bash
 
-IP="127.0.0.1"
+SOCK="/run/dvelazquez-srv/ordres.sock"
 
 HISTFILE="$HOME/.jbs_cli_history"
 
 # Carga el historial existente
 history -r "$HISTFILE" 2>/dev/null
 
-PROMPT=$(echo "prompt" | nc $IP 1234)
+PROMPT=$(echo "prompt" | nc -U "$SOCK")
 
 while true; do
 	read -e -p "$PROMPT> " cmd
@@ -24,5 +24,5 @@ while true; do
 		break
 	fi
 
-	echo "$cmd" | nc $IP 1234
+	echo "$cmd" | nc -U "$SOCK"
 done

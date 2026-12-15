@@ -6,6 +6,8 @@ ESDEV_FITXER=/var/lib/dvelazquez/esdeveniments
 fnc_esdeveniment() {
 	local text=${3//|//}
 	text=${text//$'\n'/ }
+	# Sin caracteres de control (secuencias de escape en terminales y registros)
+	text=${text//[[:cntrl:]]/ }
 	mkdir -p "${ESDEV_FITXER%/*}"
 	{
 		flock 9

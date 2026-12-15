@@ -137,6 +137,13 @@ fnc_vpn_valida_camp() {
 		[[ "$2" =~ ^[0-9./]+(,[0-9./]+){0,15}$ ]] || return 1
 		for o in ${2//,/ }; do
 			fnc_valida_ip_cidr "$o" && [ "$(fnc_xarxa_de "$o")" = "$o" ] || return 1
+			# Redes remotas (sitio a sitio): solo privadas. Una red de Internet (p. ej.
+			# 1.1.1.1/32, el DNS) haría que el router enviara ese tráfico al cliente
+			fnc_vpn_solapen "$o" 10.0.0.0/8 && [ "${o#*/}" -ge 8 ] && continue
+			fnc_vpn_solapen "$o" 172.16.0.0/12 && [ "${o#*/}" -ge 12 ] && continue
+			fnc_vpn_solapen "$o" 192.168.0.0/16 && [ "${o#*/}" -ge 16 ] && continue
+			fnc_vpn_solapen "$o" 100.64.0.0/10 && [ "${o#*/}" -ge 10 ] && continue
+			return 1
 		done ;;
 	origen) [[ "$2" =~ ^(router|client)$ ]] ;;
 	*) return 1 ;;
@@ -340,6 +347,11 @@ fnc_vpn_tipus_ip() {
 # Comprueba que todo encaje (red de la VPN, IPs y redes de los clientes).
 # Escribe una línea "Error: ..." por problema
 fnc_vpn_comprova() {
+	# Redes de la WAN (una red remota no puede tapar la salida a Internet)
+	local wan_xarxes a2
+	for a2 in $(command ip -4 -o addr show dev "$(fnc_interface_wan)" 2>/dev/null | awk '{print $4}'); do
+		wan_xarxes+=" $(fnc_xarxa_de "$a2")"
+	done
 	local l x i a nom adreca noms=" " ips=" " claus=" "
 	local -a rem=() vlans=()
 	local -A c=()
@@ -368,6 +380,9 @@ fnc_vpn_comprova() {
 			done
 			for a in "${rem[@]}"; do
 				fnc_vpn_solapen "$x" "${a%%|*}" && echo "Error: la red $x (detrás de ${c[nom]}) se solapa con ${a%%|*} (detrás de ${a#*|})"
+			done
+			for a in $wan_xarxes; do
+				fnc_vpn_solapen "$x" "$a" && echo "Error: la red $x (detrás de ${c[nom]}) se solapa con la red de la WAN ($a)"
 			done
 			rem+=("$x|${c[nom]}")
 		done
@@ -539,6 +554,8 @@ fnc_vpn_aturar() {
 	fi
 	rm -f "$VPN_IF_RUN"
 	command nft list table inet "$VPN_TAULA" &>/dev/null && command nft delete table inet "$VPN_TAULA"
+	# Escudo WAN: el puerto de la VPN se cierra
+	"$DIR_WAN/wan_escut" aplicar >/dev/null 2>&1
 	return 0
 }
 
@@ -607,6 +624,8 @@ fnc_vpn_aplicar() {
 		fnc_vpn_aturar >/dev/null
 		return 1
 	fi
+	# Escudo WAN: se abre el puerto de la VPN
+	"$DIR_WAN/wan_escut" aplicar >/dev/null 2>&1
 	echo "VPN WireGuard activa: $ifc, UDP ${VPN[PORT]}, red ${VPN[XARXA]} ($n cliente(s) activo(s))"
 }
 

@@ -13,6 +13,23 @@ Cada versión tiene su etiqueta git `v<versión>`. Las versiones publicadas ante
 
 ---
 
+## 0.25.0 — 2026-12-15
+
+**Auditoría de seguridad y bastionado** antes de la 1.0 (OWASP Top 10 2021, revisión de todo el código y pruebas de concepto en un Ubuntu 24.04 aislado). Informe: `docs/Auditoria_seguridad_DVelazquez_0.25.0.pdf`.
+
+- **Crítico — ejecución de órdenes como root desde la web**: el nombre de la interfaz WAN se guardaba sin validar en `wan.conf`, que se ejecutaba con `source` como root (cualquier usuario de la web, p. ej. `int=wan0;id>/tmp/x`). Ahora la WAN tiene que ser un puerto físico, `wan.conf` se lee sin ejecutarlo (`fnc_wan_llegir_conf`) y la web también lo valida.
+- **Crítico — servicio de órdenes sin autenticación**: `dvelazquez_srv` ya no escucha en ningún puerto TCP (en las versiones hasta la 0.23.0 escuchaba en el 1234 de todas las interfaces). Ahora es un socket Unix `/run/dvelazquez-srv/ordres.sock` (`root:www-data` 0660, máximo 32 conexiones).
+- **Orden validada antes de ejecutarla** (`dvelazquez_cli`): una línea, 4 KB como máximo, 10 s, sin comodines (`set -f`), argumentos entre comillas y solo caracteres permitidos (`$ ; | & < > ( ) ' " \ * ? [ ]` y los de control se rechazan).
+- **Escudo WAN** (`wan escut`, tabla `inet dvelazquez_wan`): desde Internet no se llega ni a la web ni a ningún servicio del router, ni se pueden abrir conexiones hacia la LAN; solo respuestas, DHCP, ping limitado y el puerto de la VPN. Antispoofing (`rp_filter=1`) en la WAN y sin redirecciones ICMP. `wan escut web 1` abre la web desde Internet si hace falta.
+- **Inyección SQL** en `lan configurar bridge guardar|modificar|esborrar` (el CLI de sqlite3 permite ejecutar programas): nombre de interfaz validado.
+- **Fuerza bruta en el login**: fail2ban (5 fallos en 10 min → 15 min bloqueado). Login CSRF y redirección abierta (`httpd_location`) cerrados.
+- **Control de acceso**: DEBUG-LOG y descargas con secretos (clientes VPN, copias de switches) solo para `admin`. Fábrica y desinstalar piden la contraseña de `admin`. Las acciones por enlace (iniciar / detener WAN, LAN, enrutar) comprueban el origen (CSRF).
+- **Apache**: CSP, `Permissions-Policy`, `Cross-Origin-*`, `ServerTokens Prod`, sin `TRACE`, solo `GET`/`POST`/`HEAD`, cifrados TLS 1.2 AEAD con PFS, copias antiguas (`lan/bak`) y plantillas fuera de la web; el login ya no muestra el nombre del equipo ni la versión.
+- **Exportar / importar configuración**: solo a carpetas de root, sin seguir enlaces, archivo 600; la importación trabaja con una copia (sin carreras), rechaza enlaces y bases de datos con expresiones en el esquema. Los paquetes van **firmados** (HMAC-SHA256): la aplicación automática por TFTP solo acepta paquetes de este router. Subidas por TFTP con tamaño máximo.
+- **DNS dinámico**: el token ya no se puede enviar a otro servidor cambiando el proveedor o el servidor. **DNS local**: protección contra DNS rebinding, nombres reservados (`router`, `wpad`, `isatap`) que un equipo no puede coger por DHCP, listas propias solo de servidores de Internet (SSRF). **VPN**: redes remotas solo privadas y que no tapen la WAN.
+- **Instalador**: solo copia los ficheros del programa y siempre como root (antes el usuario que clonó el repositorio quedaba como dueño de carpetas que ejecuta root); claves TLS y de sesión creadas con `umask 077`; contraseña inicial por stdin (no en `ps`). DEBUG-LOG: los secretos se borran aunque la orden venga con espacios de más; vaciarlo guarda el anterior.
+- Pruebas: sección 8z de `test/proves.sh` con las pruebas de concepto de la auditoría.
+
 ## 0.24.0 — 2026-12-15
 
 - **GESTIÓN → Alertas por Telegram**: el router manda un mensaje al móvil cuando pasa algo importante. Asistente en la página: token del bot (de @BotFather), «Comprobar el bot», «Buscar mi chat_id» (los chats que han escrito al bot) y hasta 5 destinatarios con etiqueta; mensaje de prueba.

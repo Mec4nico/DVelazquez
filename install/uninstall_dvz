@@ -28,7 +28,7 @@ PAQUETS_NO_UBUNTU="${PAQUETS_NO_UBUNTU:-apache2 apache2-utils socat sqlite3}"
 DEPENDENCIES_NO_UBUNTU="${DEPENDENCIES_NO_UBUNTU:-apache2-bin apache2-data libapr1t64 libaprutil1t64 libaprutil1-dbd-sqlite3 libaprutil1-ldap liblua5.4-0 ssl-cert}"
 MODULS_NO_UBUNTU="${MODULS_NO_UBUNTU:-cgi cgid auth_form session session_cookie session_crypto request ssl rewrite headers}"
 FRASE_DESINSTALAR="${FRASE_DESINSTALAR:-Si estoy seguro de que deseo borrarlo}"
-APPS="${APPS:-socat sqlite3 apache2 apache2-utils netcat-openbsd iproute2 iptables dhcpcd-base openssl dnsmasq-base tftpd-hpa nftables wireguard-tools qrencode}"
+APPS="${APPS:-socat sqlite3 apache2 apache2-utils netcat-openbsd iproute2 iptables dhcpcd-base openssl dnsmasq-base tftpd-hpa nftables wireguard-tools qrencode fail2ban}"
 LOG_DESINSTALAR="${LOG_DESINSTALAR:-/var/log/dvelazquez-desinstalacio.log}"
 DIR_ETC="/etc/dvelazquez"
 DIR_LOG="/var/log/dvelazquez"
@@ -212,6 +212,7 @@ fnc_atura_router() {
 	rm -rf /run/dvelazquez/trafic
 	# Firewall: listas de bloqueo / confianza e IPs vistas (tabla inet dvelazquez)
 	nft delete table inet dvelazquez 2>/dev/null
+	nft delete table inet dvelazquez_wan 2>/dev/null
 	rm -f /run/dvelazquez/fw_temporals
 
 	# Por si algo ha quedado a medias
@@ -261,7 +262,12 @@ fnc_esborra_web() {
 	echo "🌐 Borrando la web de Apache..."
 	a2dissite -q dvelazquez 2>/dev/null
 	rm -f "$APACHE_SITE"
-	rm -f /var/log/apache2/error_dvelazquez.log* /var/log/apache2/access_dvelazquez.log*
+	rm -f /var/log/apache2/error_dvelazquez.log* /var/log/apache2/access_dvelazquez.log* /var/log/apache2/auth_dvelazquez.log*
+	# Endurecimiento de Apache y fail2ban del login
+	a2disconf -q zz-dvelazquez-seguretat 2>/dev/null; a2disconf -q dvelazquez-seguretat 2>/dev/null
+	rm -f /etc/apache2/conf-available/dvelazquez-seguretat.conf
+	rm -f /etc/fail2ban/jail.d/dvelazquez.conf /etc/fail2ban/jail.d/dvelazquez-sshd.conf /etc/fail2ban/filter.d/dvelazquez-web.conf
+	systemctl is-active --quiet fail2ban && systemctl reload fail2ban 2>/dev/null
 
 	# Si Apache se desinstala entero no hace falta tocar su configuración
 	grep -qx apache2 <<< "$PAQUETS" && return 0

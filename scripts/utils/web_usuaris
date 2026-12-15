@@ -27,7 +27,9 @@ fnc_usuari_valid() {
 
 # Contraseña: mínimo CONTRASENYA_MIN caracteres y ningún carácter de control
 fnc_contrasenya_valida() {
-	[ "${#1}" -ge "$CONTRASENYA_MIN" ] && [[ ! "$1" =~ [[:cntrl:]] ]]
+	# bcrypt solo usa los primeros 72 bytes: más largas se rechazan (si no, dos
+	# contraseñas distintas con el mismo principio valdrían igual)
+	[ "${#1}" -ge "$CONTRASENYA_MIN" ] && [ "$(printf '%s' "$1" | wc -c)" -le 72 ] && [[ ! "$1" =~ [[:cntrl:]] ]]
 }
 
 fnc_usuaris_llista() {

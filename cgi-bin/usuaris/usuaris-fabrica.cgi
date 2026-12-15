@@ -24,6 +24,9 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
 		fnc_web_error "Acción desconocida."
 	elif [ "$(fnc_web_camp confirmacio)" != "1" ]; then
 		fnc_web_error "Marca la casilla de confirmación: no se ha cambiado nada."
+	elif ! fnc_usuari_verifica "$USUARI_ADMIN" "$(fnc_web_camp contrasenya)"; then
+		# Se vuelve a pedir la contraseña: una sesión robada o abierta no basta
+		fnc_web_error "La contraseña de $USUARI_ADMIN no es correcta: no se ha cambiado nada."
 	else
 		RESULTAT=$(fnc_dvelazquez config fabrica aplicar)
 	fi
@@ -68,6 +71,8 @@ cat << 'EOM'
 <form method="post" action="usuaris-fabrica.cgi" data-confirm="¿Volver a la configuración de fábrica? Se pierde la configuración actual.">
 <input type="hidden" name="accio" value="aplicar">
 <label style="display:flex;gap:8px;align-items:center;margin:12px 0"><input type="checkbox" name="confirmacio" value="1" required> Entiendo que se pierde la configuración actual</label>
+<label for="contrasenya-f">Contraseña de admin</label>
+<input type="password" id="contrasenya-f" name="contrasenya" autocomplete="current-password" required>
 <button type="submit" class="btn-danger">Aplicar la configuración de fábrica</button>
 </form></div>
 EOM

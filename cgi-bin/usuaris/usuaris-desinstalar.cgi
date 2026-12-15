@@ -32,6 +32,9 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
 		fnc_web_error "Acción desconocida."
 	elif [ "$(fnc_web_camp confirmacio)" != "$FRASE" ]; then
 		fnc_web_error "La frase de confirmación no es correcta: no se ha desinstalado nada."
+	elif ! fnc_usuari_verifica "$USUARI_ADMIN" "$(fnc_web_camp contrasenya)"; then
+		# Se vuelve a pedir la contraseña: una sesión robada o abierta no basta
+		fnc_web_error "La contraseña de $USUARI_ADMIN no es correcta: no se ha desinstalado nada."
 	else
 		resposta=$(fnc_dvelazquez desinstalar confirmar "$FRASE")
 		if [[ "$resposta" == OK* ]]; then
@@ -134,6 +137,8 @@ cat << EOM
     <p>Se borrará DVelázquez de este PC y se volverá a la configuración por defecto de Ubuntu. La web dejará de funcionar.</p>
     <label for="confirmacio">Para confirmar, escribe: <b class="frase">$FRASE_HTML</b></label>
     <input type="text" id="confirmacio" name="confirmacio" spellcheck="false" autocapitalize="off" data-frase="$FRASE_HTML">
+    <label for="contrasenya-d">Contraseña de admin</label>
+    <input type="password" id="contrasenya-d" name="contrasenya" autocomplete="current-password" required>
     <input type="hidden" name="accio" value="desinstalar">
     <div class="dialeg-botons">
       <button type="button" class="btn-sm" id="cancela-desinstal">Cancelar</button>

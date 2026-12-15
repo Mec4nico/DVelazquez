@@ -149,7 +149,7 @@ DVelázquez convierte un PC con Ubuntu 24.04 y varias tarjetas de red en un rout
 > Hasta la versión 0.11.0 el proyecto se llamaba **JSBach** (también el repositorio, hasta la 0.16.0: la URL antigua sigue redirigiendo). Al instalar encima de una instalación de JSBach se migra sola (ver **Actualizar** en la tabla de uso diario).
 
 ```
-Navegador ─HTTPS─► Apache (CGI /dvelazquez) ─► servicio dvelazquez_srv (puerto 1234, root) ─► scripts wan / lan / enrutar
+Navegador ─HTTPS─► Apache (CGI /dvelazquez) ─► servicio dvelazquez_srv (socket Unix, root) ─► scripts wan / lan / enrutar
 ```
 
 ---
@@ -605,7 +605,7 @@ En **INICIO**, debajo de **Panel General**, está **Servicios**. El menú de la 
 
 ### Administrar desde otro equipo
 
-Por defecto (`APACHE_IPS="*"`) la web responde por todas las interfaces: desde otro equipo escribe la **IP del router** en el navegador (p. ej. `10.0.1.1` desde la VLAN Admin, o la IP que tenga el PC en tu red) y llegarás al login.
+Por defecto (`APACHE_IPS="*"`) la web responde por todas las interfaces: desde otro equipo escribe la **IP del router** en el navegador (p. ej. `10.0.1.1` desde la VLAN Admin, o la IP que tenga el PC en tu red) y llegarás al login. Por la **WAN** no: el escudo WAN la cierra desde Internet (ver la sección 8); desde fuera, entra por la VPN.
 
 El certificado incluye `localhost`, el nombre del PC, `10.0.1.1` y las IPs que tenía el PC al instalar. Si la IP cambia, el navegador avisará de que el nombre no coincide: regenera el certificado con `sudo bash install/install_dvz -t`.
 
@@ -720,15 +720,19 @@ La versión instalada se ve en la barra superior de la web. Los cambios de cada 
 
 ## 8. Seguridad (léelo antes de conectarlo a Internet)
 
-- **Cambia la contraseña `admin`** nada más instalar (paso 4): por defecto la web se puede abrir desde cualquier interfaz, **también desde la WAN**. Si el router da a Internet, limita `APACHE_IPS` (ver [administrar desde otro equipo](#administrar-desde-otro-equipo)).
-- Login propio (formulario de Apache `mod_auth_form`): la sesión va en una galeta **cifrada**, `HttpOnly`, `Secure` y `SameSite=Strict`, y caduca en 1 hora. Si se cambia o se borra un usuario, sus sesiones abiertas dejan de valer. La clave de la sesión está en `/etc/dvelazquez/sessio.key` (solo root).
-- El servicio `dvelazquez_srv` escucha en el **puerto 1234 de todas las interfaces** sin autenticación y ejecuta órdenes como root (`bind=*` en `install/dvelazquez_srv.service`). La web solo lo usa en local, así que lo recomendable es limitarlo **antes de instalar**:
+En la versión 0.25.0 se hizo una auditoría de seguridad completa (OWASP Top 10, revisión del código y pruebas de concepto); el informe está en `docs/` y las pruebas de concepto quedan como pruebas automáticas (sección 8z de `test/proves.sh`).
 
-  ```bash
-  sed -i 's/bind=\*/bind=127.0.0.1/' install/dvelazquez_srv.service
-  ```
-
-- La web va por **HTTPS** (solo TLS 1.2 y 1.3) con certificado autofirmado: el puerto 80 solo redirige y nunca pide la contraseña, así que usuario y contraseña viajan siempre cifrados. La clave privada está en `/etc/dvelazquez/tls/dvelazquez.key` (solo root) y se conserva al reinstalar.
-- **Firewall → Conexiones**: activa el **bloqueo automático** si el router da a Internet, y pon en **Confianza** tu red de administración para no quedarte fuera. Los bloqueos son solo IPv4.
-- **DNS local** (GESTIÓN → DNS local): solo contesta en las IPs del router de las VLANs que lo usan y su cortafuegos descarta las consultas que llegan por la WAN. Las listas se descargan por HTTPS y cada línea se valida antes de usarla. El registro de consultas dice qué equipo visita qué dominio: si no quieres guardarlo, elige **No apuntar consultas**.
-- **VPN** (GESTIÓN → VPN): el puerto UDP de WireGuard no contesta a quien no tenga una clave válida. Quien tenga el `.conf` o el QR de un cliente puede entrar: si se pierde un equipo, **desactiva o borra ese cliente**. Desde la VPN el puerto 1234 del servicio está siempre cerrado, y cada cliente solo llega a lo que le hayas marcado.
+- **Cambia la contraseña `admin`** nada más instalar (paso 4). Para una instalación real, pon otra en `AUTH_CONTRASENYA` (`install/install_variables.conf`) antes de instalar.
+- **Escudo WAN** (tabla nftables `inet dvelazquez_wan`, siempre cargada): desde Internet solo entran las respuestas a conexiones abiertas desde dentro, el DHCP del proveedor, el ping (limitado) y el puerto de la VPN si está activada. **La web no se puede abrir desde Internet**; para administrar desde fuera usa la VPN. Si de verdad hace falta, `wan escut web 1` la abre (y entonces activa el bloqueo automático del firewall). Internet tampoco puede abrir conexiones hacia la LAN, y la WAN tiene antispoofing (`rp_filter=1`).
+- **Servicio de órdenes** (`dvelazquez_srv`, root): ya no escucha en ningún puerto TCP. Usa el socket Unix `/run/dvelazquez-srv/ordres.sock` (`root:www-data`, 0660): solo root y la web pueden darle órdenes. Cada orden se valida antes de ejecutarla (una línea, tamaño máximo, sin comodines y solo caracteres permitidos: el texto libre llega siempre codificado `%XX`).
+- Los ficheros de configuración (`wan.conf`, ...) **nunca se ejecutan** (`source`): se leen línea a línea y se valida cada valor.
+- **Login**: formulario de Apache (`mod_auth_form`), sesión en una galleta **cifrada** `HttpOnly`, `Secure`, `SameSite=Strict` que caduca en 1 hora. **fail2ban** bloquea 15 minutos la IP que falla 5 veces en 10 minutos (`/etc/fail2ban/jail.d/dvelazquez.conf`). El formulario solo se acepta desde la propia web (sin login CSRF ni redirecciones a otros sitios).
+- **Cuentas**: la cuenta `admin` es la única que puede gestionar usuarios, volver a fábrica, desinstalar, ver el DEBUG-LOG y bajar la configuración de los clientes VPN o las copias de los switches (llevan secretos). Volver a fábrica y desinstalar piden otra vez la contraseña de `admin`. Las demás cuentas pueden configurar el router.
+- **HTTPS** (TLS 1.2 y 1.3, solo cifrados AEAD con secreto perfecto) con certificado autofirmado; el puerto 80 solo redirige. Cabeceras: `Content-Security-Policy`, `X-Frame-Options`, `X-Content-Type-Options`, `Referrer-Policy`, `Permissions-Policy`, `Cross-Origin-*`; Apache no dice su versión (`ServerTokens Prod`), sin `TRACE` y solo `GET`/`POST`/`HEAD`. No se usa HSTS a propósito: con un certificado autofirmado el navegador ya no dejaría entrar. Si instalas un certificado de una CA interna, añade `Strict-Transport-Security`.
+- **Protección CSRF**: todo lo que cambia algo comprueba que la petición venga de la propia web (Origin/Referer), también las acciones por enlace (iniciar / detener).
+- **TFTP**: un paquete de configuración subido solo se aplica solo si está **firmado por este router** (HMAC-SHA256 con una clave que nunca sale de él, `/etc/dvelazquez/config-firma.key`); los demás se cargan desde la web, que avisa si no es de este router. Las subidas tienen un tamaño máximo.
+- **DNS local**: protección contra DNS rebinding; un equipo no puede quedarse con nombres reservados (`router`, `wpad`, `isatap`) por DHCP; las listas propias solo pueden estar en servidores de Internet (puerto 443, sin redirecciones, nunca la red local).
+- **DNS dinámico**: el token solo se envía al proveedor y servidor para los que se escribió; si cambian, hay que volver a escribirlo.
+- **VPN** (GESTIÓN → VPN): el puerto UDP de WireGuard no contesta a quien no tenga una clave válida. Quien tenga el `.conf` o el QR de un cliente puede entrar: si se pierde un equipo, **desactiva o borra ese cliente** (y pulsa «Olvidar la clave privada» cuando el cliente ya la tenga). Las redes remotas de un cliente solo pueden ser privadas.
+- **Firewall → Conexiones**: pon en **Confianza** tu red de administración para no quedarte fuera. Los bloqueos son solo IPv4.
+- El instalador copia solo los ficheros del programa, siempre como root (nadie más puede cambiar lo que ejecuta root), y crea las claves (TLS, sesión) sin que otros usuarios puedan leerlas nunca.

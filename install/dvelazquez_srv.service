@@ -1,18 +1,19 @@
 [Unit]
-Description=DVELAZQUEZ CLI TCP Service
+Description=DVelázquez: servicio de órdenes (socket Unix local)
 
 [Service]
-# Solo en 127.0.0.1: ejecuta órdenes como root sin contraseña, así que no puede
-# escuchar en la LAN ni en la WAN (la web y el CLI lo usan por 127.0.0.1)
-ExecStart=/usr/bin/socat TCP-LISTEN:1234,bind=127.0.0.1,reuseaddr,fork EXEC:/usr/local/DVelazquez/system/dvelazquez_cli
+# Ejecuta órdenes como root sin contraseña, así que NO escucha en ningún puerto
+# TCP: solo en un socket Unix que pueden abrir root y el grupo www-data (la web).
+# Cualquier otro usuario o proceso del equipo no puede conectarse.
+RuntimeDirectory=dvelazquez-srv
+RuntimeDirectoryMode=0755
+ExecStart=/usr/bin/socat UNIX-LISTEN:/run/dvelazquez-srv/ordres.sock,unlink-early,fork,max-children=32,user=root,group=www-data,mode=0660 EXEC:/usr/local/DVelazquez/system/dvelazquez_cli
 Restart=always
 # Al detener o reiniciar el servicio solo se detiene socat: los demonios que han
 # lanzado las órdenes (dhcpcd de la WAN) siguen funcionando
 KillMode=process
+TasksMax=512
+LimitNOFILE=4096
 
 [Install]
 WantedBy=multi-user.target
-
-#cp /usr/local/DVelazquez/install/dvelazquez_srv.service /etc/systemd/system  
-#chmod 644 /etc/systemd/system/dvelazquez_srv.service  
-#chown root:root /etc/systemd/system/dvelazquez_srv.service

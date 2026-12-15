@@ -5,8 +5,8 @@
 
 source ../../scripts/utils/web_comu
 
-NOM_HOST=$(hostname 2>/dev/null)
-VERSIO=$(sed -n 's/^VERSIO=//p' ../../scripts/utils/variables.conf 2>/dev/null)
+# Sin sesión no se muestra ni el nombre del equipo ni la versión (no ayudan a nadie
+# que no tenga ya acceso)
 
 missatge=""
 case "$(fnc_web_get error)$(fnc_web_get sortit)" in
@@ -41,7 +41,7 @@ cat ../utils/styles.css
       <span class="brand-logo login-logo">D</span>
       <div>
         <div class="login-nom">DVelázquez</div>
-        <div class="muted">$(fnc_web_html "$NOM_HOST") · Router</div>
+        <div class="muted">Router</div>
       </div>
     </div>
 
@@ -57,7 +57,7 @@ cat ../utils/styles.css
       </form>
     </div>
 
-    <p class="login-peu muted"><span class="login-cadenat">&#128274;</span> Conexión cifrada (HTTPS) · DVelázquez v$(fnc_web_html "$VERSIO")</p>
+    <p class="login-peu muted"><span class="login-cadenat">&#128274;</span> Conexión cifrada (HTTPS)</p>
   </main>
 </body>
 </html>

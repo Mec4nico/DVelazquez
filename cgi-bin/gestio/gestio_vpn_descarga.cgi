@@ -6,6 +6,15 @@
 
 source ../../scripts/utils/web_comu
 
+# Lleva secretos: solo la cuenta admin (Apache también lo restringe)
+if [ "$REMOTE_USER" != admin ]; then
+	echo "Status: 403 Forbidden"
+	echo "Content-type: text/plain; charset=utf-8"
+	echo ""
+	echo "Solo la cuenta admin"
+	exit 0
+fi
+
 nom=$(fnc_web_get client)
 if [[ "$nom" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,31}$ ]]; then
 	conf=$(fnc_dvelazquez gestio vpn client config "$nom")

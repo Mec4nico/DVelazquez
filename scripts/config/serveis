@@ -50,7 +50,7 @@ fnc_serveis() {
 	local l e d desde u st res hab k v
 	local wan_mode="" wan_int="" wan_ip
 
-	source "$DIR_WAN/wan.conf" 2>/dev/null
+	fnc_wan_llegir_conf 2>/dev/null
 	wan_mode=${WAN_MODE:-dhcp}; wan_int=$WAN_INT
 	wan_ip=$(command ip -4 -br addr show dev "$wan_int" 2>/dev/null | awk '{print $3}')
 
@@ -340,7 +340,7 @@ fnc_serveis() {
 	# ---- Sistema
 	IFS='|' read -r st res desde hab <<< "$(fnc_srv_unitat dvelazquez_srv)"
 	case "$st" in
-	active) fnc_srv_linia srv "Servicio dvelazquez_srv" actiu "Recibe las órdenes de la web y del CLI (puerto 1234)" dvelazquez_srv "$desde" /dvelazquez/debug/debug.cgi sistema ;;
+	active) fnc_srv_linia srv "Servicio dvelazquez_srv" actiu "Recibe las órdenes de la web y del CLI (socket local)" dvelazquez_srv "$desde" /dvelazquez/debug/debug.cgi sistema ;;
 	failed) fnc_srv_linia srv "Servicio dvelazquez_srv" error "Ha fallado: $(fnc_srv_journal dvelazquez_srv)" dvelazquez_srv "$desde" /dvelazquez/debug/debug.cgi sistema ;;
 	*) fnc_srv_linia srv "Servicio dvelazquez_srv" error "Parado: sin él la web no puede cambiar nada (sudo systemctl start dvelazquez_srv)" dvelazquez_srv "$desde" /dvelazquez/debug/debug.cgi sistema ;;
 	esac

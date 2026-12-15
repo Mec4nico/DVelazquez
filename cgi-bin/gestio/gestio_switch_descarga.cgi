@@ -6,6 +6,15 @@
 
 source ../../scripts/utils/web_comu
 
+# Lleva secretos: solo la cuenta admin (Apache también lo restringe)
+if [ "$REMOTE_USER" != admin ]; then
+	echo "Status: 403 Forbidden"
+	echo "Content-type: text/plain; charset=utf-8"
+	echo ""
+	echo "Solo la cuenta admin"
+	exit 0
+fi
+
 nom=$(fnc_web_get nom)
 if [[ "$nom" =~ ^sw-[0-9.]{7,15}-[0-9]{8}-[0-9]{6}\.cfg$ ]]; then
 	resposta=$(fnc_dvelazquez gestio tftp switch veure "$nom")

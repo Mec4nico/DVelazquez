@@ -15,6 +15,10 @@ fnc_lan_config_bridge_guardar() {
 	interface=$1
 	vlan_untag=$2
 	vlans_tag=$3
+	if ! fnc_valida_iface "$interface"; then
+		echo "Error: nombre de interfaz no válido"
+		exit 1
+	fi
 
 	if ! fnc_valida_vid_o_zero "$vlan_untag"; then
 		echo "Error: VLAN untag no válida. Debe ser 0 (ninguna) o un VID entre 1 y 4094"
@@ -46,6 +50,10 @@ fnc_lan_config_bridge_esborrar() {
 		exit 1
 	fi
 	
+	if ! fnc_valida_iface "$1"; then
+		echo "Error: nombre de interfaz no válido"
+		exit 1
+	fi
 	sqlite3 "$DIR_BD/$BD" "
 	PRAGMA foreign_keys = ON;
 	
@@ -69,6 +77,10 @@ fnc_lan_config_bridge_modificar() {
 	interface=$1
 	vlan_untag=$2
 	vlans_tag=$3
+	if ! fnc_valida_iface "$interface"; then
+		echo "Error: nombre de interfaz no válido"
+		exit 1
+	fi
 
 	if ! fnc_valida_vid_o_zero "$vlan_untag"; then
 		echo "Error: VLAN untag no válida. Debe ser 0 (ninguna) o un VID entre 1 y 4094"

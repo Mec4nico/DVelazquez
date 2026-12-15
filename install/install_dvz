@@ -9,6 +9,9 @@ cd "$(dirname "$(readlink -f "$0")")" || exit 1
 
 source install_variables.conf
 
+# Lo que se crea es de root y nadie más puede escribirlo (las claves se crean aparte con 077)
+umask 022
+
 ######################################################################
 ###  Funciones
 ######################################################################
@@ -30,10 +33,21 @@ fnc_copia_fitxers() {
 			[ -f "$DESTI_FINAL/$f" ] && install -D -m 600 "$DESTI_FINAL/$f" "$tmp/$f"
 		done
 
-		# Se copia todo menos el .git y la base de datos del repositorio: una
-		# instalación nueva empieza limpia (configuración de fábrica)
+		# Solo se copia lo que forma parte de DVelázquez (nada del .git, de la base de
+		# datos del repositorio, de copias antiguas ni de ficheros sin seguimiento como
+		# .claude/ o .venv/). Siempre como root: --no-same-owner evita que el usuario
+		# que clonó el repositorio sea dueño de algo que luego ejecuta root
 		mkdir -p "$DESTI_FINAL"
-		tar -C "$origen_abs" --exclude=./.git --exclude=./.claude --exclude=./scripts/bd/dvelazquez.db -cf - . | tar -C "$DESTI_FINAL" -xf -
+		chown root:root "$DESTI_FINAL"
+		chmod 755 "$DESTI_FINAL"
+		local parts=() p
+		for p in cgi-bin scripts system install test README.md CHANGELOG.md; do
+			[ -e "$origen_abs/$p" ] && parts+=("$p")
+		done
+		tar -C "$origen_abs" --exclude=.git --exclude=./scripts/bd/dvelazquez.db \
+			--exclude='./scripts/bd/*.db-*' --exclude=./cgi-bin/lan/bak --exclude='./cgi-bin/scr_*' \
+			--exclude='./scripts/scr_*' --exclude='*(Còpia)*' --exclude='*~' -cf - "${parts[@]}" \
+			| tar -C "$DESTI_FINAL" --no-same-owner --no-same-permissions -xf -
 
 		for f in $FITXERS_CONSERVAR; do
 			if [ -f "$tmp/$f" ]; then
@@ -47,6 +61,7 @@ fnc_copia_fitxers() {
 		for f in $FITXERS_OBSOLETS; do
 			rm -rf "${DESTI_FINAL:?}/$f"
 		done
+		rm -f "${DESTI_FINAL:?}/install/dvelazquez_cgi_bin_site (Còpia).conf"
 	fi
 
 	# WSL: su conexión con Windows (driver hv_netvsc) nunca puede ser un puerto
@@ -67,8 +82,8 @@ fnc_copia_fitxers() {
 		\( -path '*/scripts/*' -o -path '*/system/*' -o -path '*/install/*' -o -name '*.cgi' -o -name '*.css' -o -name '*.js' \) \
 		-exec sed -i 's/\r$//' {} +
 
-	# Propietario y permisos: todo de root; ejecutables los scripts y los CGI
-	chown -R root:root "$DESTI_FINAL"/cgi-bin "$DESTI_FINAL"/scripts "$DESTI_FINAL"/system "$DESTI_FINAL"/install
+	# Propietario y permisos: todo de root (menos auth/, de la web); ejecutables los scripts y los CGI
+	find "$DESTI_FINAL" -path "$DESTI_FINAL/auth" -prune -o -exec chown -h root:root {} +
 	find "$DESTI_FINAL" -type d -not -path "$DESTI_FINAL/auth*" -exec chmod 755 {} +
 	find "$DESTI_FINAL"/cgi-bin "$DESTI_FINAL"/scripts "$DESTI_FINAL"/system "$DESTI_FINAL"/install -type f -exec chmod 644 {} +
 	find "$DESTI_FINAL"/cgi-bin -type f -name '*.cgi' -exec chmod 755 {} +
@@ -240,7 +255,7 @@ fnc_migra_arrenca() {
 	[ -n "$MIGRAT_MODULS" ] || return 0
 	for m in wan lan enrutar; do
 		[[ " $MIGRAT_MODULS " == *" $m "* ]] || continue
-		echo "$m iniciar" | nc 127.0.0.1 1234 2>&1 | grep -iE "^error" | sed 's/^/   /'
+		echo "$m iniciar" | nc -U /run/dvelazquez-srv/ordres.sock 2>&1 | grep -iE "^error" | sed 's/^/   /'
 	done
 	echo "✅ Router en marcha otra vez ($MIGRAT_MODULS)"
 }
@@ -344,11 +359,12 @@ fnc_configura_tls() {
 
 	mkdir -p "$TLS_DIR"
 	chmod 755 "$TLS_DIR"
-	if ! openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+	# umask 077: la clave privada nunca existe con permisos de lectura para otros
+	if ! (umask 077; openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
 		-days "$TLS_DIES" -subj "/CN=$host/O=DVelazquez" \
 		-addext "subjectAltName=$san" -addext "extendedKeyUsage=serverAuth" \
 		-addext "basicConstraints=critical,CA:FALSE" -addext "keyUsage=critical,digitalSignature" \
-		-keyout "$TLS_CLAU" -out "$TLS_CERT" 2>/dev/null; then
+		-keyout "$TLS_CLAU" -out "$TLS_CERT" 2>/dev/null); then
 		echo "❌ Error: no se ha podido generar el certificado TLS"
 		exit 1
 	fi
@@ -371,10 +387,22 @@ fnc_configura_apache() {
 	# Clave de cifrado de la sesión del login
 	if [ ! -s "$SESSIO_CLAU" ]; then
 		mkdir -p "$(dirname "$SESSIO_CLAU")"
-		openssl rand -base64 48 > "$SESSIO_CLAU"
+		(umask 077; openssl rand -base64 48 > "$SESSIO_CLAU.nou") && mv -f "$SESSIO_CLAU.nou" "$SESSIO_CLAU"
 	fi
 	chown root:root "$SESSIO_CLAU"
 	chmod 600 "$SESSIO_CLAU"
+
+	# Endurecimiento global de Apache (versión oculta, sin TRACE)
+	cat > "$APACHE_SEGURETAT" <<'CONF'
+# DVelázquez: endurecimiento de Apache
+ServerTokens Prod
+ServerSignature Off
+TraceEnable Off
+FileETag None
+CONF
+	# Nombre antiguo (antes de la 0.25.0 final): se cargaba antes que security.conf
+	a2disconf -q dvelazquez-seguretat 2>/dev/null; rm -f /etc/apache2/conf-available/dvelazquez-seguretat.conf
+	a2enconf -q "$(basename "$APACHE_SEGURETAT" .conf)"
 
 	# Sin los sitios por defecto: por cualquier dirección se llega a DVelázquez
 	[ -e /etc/apache2/sites-enabled/000-default.conf ] && fnc_registra lloc 000-default
@@ -451,6 +479,8 @@ fnc_configura_apache() {
 	else
 		echo "✅ Apache: HTTPS en $ip_https(HTTP $APACHE_PORT_HTTP redirige a HTTPS)"
 	fi
+
+	fnc_configura_fail2ban
 }
 
 fnc_configura_auth() {
@@ -468,7 +498,8 @@ fnc_configura_auth() {
 	if [ -s "$AUTH_FITXER" ]; then
 		echo "ℹ️ $AUTH_FITXER ya existe: se mantienen los usuarios actuales"
 	else
-		htpasswd -c -b -B "$AUTH_FITXER" "$AUTH_USUARI" "$AUTH_CONTRASENYA"
+		# La contraseña por stdin (nunca en la línea de órdenes: se vería en ps)
+		printf '%s\n' "$AUTH_CONTRASENYA" | htpasswd -c -i -B "$AUTH_FITXER" "$AUTH_USUARI"
 		echo "⚠️ Usuario inicial $AUTH_USUARI / $AUTH_CONTRASENYA: cambia la contraseña desde el menú ☰"
 	fi
 
@@ -480,10 +511,54 @@ fnc_configura_auth() {
 	fnc_activa_moduls auth_form authn_file authz_user session session_cookie session_crypto request
 }
 
+# Protección contra fuerza bruta del login: Apache apunta cada intento en
+# auth_dvelazquez.log (con la página a la que redirige) y fail2ban bloquea la IP
+fnc_configura_fail2ban() {
+	if ! command -v fail2ban-server >/dev/null 2>&1; then
+		echo "⚠️ fail2ban no está instalado: el login no tiene protección contra fuerza bruta"
+		return 0
+	fi
+	echo "🛡️ Configurando fail2ban (login de la web: $F2B_INTENTS fallos en $F2B_FINESTRA → bloqueo $F2B_BLOQUEIG)..."
+	touch /var/log/apache2/auth_dvelazquez.log
+	cat > "$F2B_FILTRE" <<'CONF'
+# DVelázquez: intentos de login fallidos (mod_auth_form redirige a login.cgi?error=1)
+[Definition]
+# (fail2ban quita la fecha de la línea antes de aplicar la expresión)
+failregex = ^<HOST> \S+ \S+ .*"POST /dvelazquez/entrar[^"]*" 30[0-9] \S+ "[^"]*login\.cgi\?error=1"$
+ignoreregex =
+CONF
+	cat > "$F2B_JAIL" <<CONF
+# DVelázquez: fuerza bruta contra el login de la web
+[dvelazquez-web]
+enabled = true
+backend = auto
+filter = dvelazquez-web
+logpath = /var/log/apache2/auth_dvelazquez.log
+port = http,https
+banaction = nftables-multiport
+maxretry = $F2B_INTENTS
+findtime = $F2B_FINESTRA
+bantime = $F2B_BLOQUEIG
+CONF
+	# Ubuntu activa la jaula de sshd; sin /var/log/auth.log (sin rsyslog) fail2ban no
+	# arrancaría: se lee del journal
+	if [ ! -e /var/log/auth.log ] && [ ! -e /etc/fail2ban/jail.d/dvelazquez-sshd.conf ]; then
+		printf '[sshd]\nbackend = systemd\n' > /etc/fail2ban/jail.d/dvelazquez-sshd.conf
+	fi
+	systemctl enable -q fail2ban 2>/dev/null
+	systemctl restart fail2ban
+	sleep 1
+	if fail2ban-client status dvelazquez-web >/dev/null 2>&1; then
+		echo "✅ fail2ban: jaula dvelazquez-web activa"
+	else
+		echo "⚠️ fail2ban no ha cargado la jaula dvelazquez-web (journalctl -u fail2ban)"
+	fi
+}
+
 # Diagnóstico al acabar: avisa de lo que no está bien (y repara lo que puede)
 fnc_diagnosi_final() {
 	local d
-	d=$(echo "config diagnosi auto" | nc 127.0.0.1 1234 2>/dev/null)
+	d=$(echo "config diagnosi auto" | nc -U /run/dvelazquez-srv/ordres.sock 2>/dev/null)
 	if grep -q '^ok|' <<< "$d"; then
 		echo "🩺 Diagnóstico: todo correcto"
 		return 0
@@ -517,7 +592,7 @@ fnc_instala_servei() {
 
 	sleep 1
 	if systemctl is-active --quiet dvelazquez_srv; then
-		echo "✅ Servicio dvelazquez_srv activo ($(echo prompt | nc 127.0.0.1 1234))"
+		echo "✅ Servicio dvelazquez_srv activo ($(echo prompt | nc -U /run/dvelazquez-srv/ordres.sock))"
 	else
 		echo "❌ Error: el servicio dvelazquez_srv no se ha podido iniciar"
 		systemctl status dvelazquez_srv --no-pager
@@ -529,11 +604,11 @@ fnc_instala_servei() {
 	# arranque solo al encender el PC
 	if [ "$BD_NOVA" = 1 ]; then
 		echo "🏭 Configuración de fábrica para los puertos de este PC:"
-		echo "config fabrica preparar" | nc 127.0.0.1 1234 | sed 's/^/   /'
+		echo "config fabrica preparar" | nc -U /run/dvelazquez-srv/ordres.sock | sed 's/^/   /'
 	# Primera instalación de esta versión: la configuración actual pasa a ser
 	# la guardada, para que una actualización no pierda nada al reiniciar
 	elif [ ! -f "$CONFIG_GUARDADA/empremta" ]; then
-		echo "config guardar" | nc 127.0.0.1 1234 >/dev/null
+		echo "config guardar" | nc -U /run/dvelazquez-srv/ordres.sock >/dev/null
 		echo "💾 Configuración actual guardada: se cargará al encender el PC (botón \"Guardar Config\" de la web)"
 	fi
 }

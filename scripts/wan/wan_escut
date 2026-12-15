@@ -1,0 +1,121 @@
+#!/bin/bash
+
+######################################################################
+###  Escudo de la WAN (nftables: tabla inet dvelazquez_wan)
+###
+###  Lo que ENTRA por la interfaz WAN (hacia el router o hacia la LAN) se
+###  descarta salvo:
+###    - respuestas a conexiones abiertas desde dentro (established/related)
+###    - DHCP / DHCPv6 del proveedor, ICMPv6 de vecinos y ping (limitado)
+###    - el puerto UDP de la VPN WireGuard, si está activada
+###    - la web de administración (443/80) SOLO si WAN_WEB=1 en wan.conf
+###      (de fábrica 0: la web solo se abre desde la LAN o la VPN)
+###  Va siempre cargado, con la WAN iniciada o detenida (con la WAN detenida
+###  el IPv6 vuelve a estar activo y el escudo también lo cubre).
+###  Prioridad 0: el firewall de DVelázquez (-10) ve antes las conexiones
+###  (IPs vistas, listas, bloqueo automático).
+###
+###    wan escut aplicar | treure | mostrar | web 0|1
+######################################################################
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/../utils/variables.conf"
+source "$SCRIPT_DIR/../utils/utils"
+
+ESCUT_TAULA="inet dvelazquez_wan"
+
+# Puerto UDP de la VPN si está activada (vpn.conf se lee sin ejecutarlo)
+fnc_escut_port_vpn() {
+	local f="$DIR_SCRIPTS/gestio/vpn.conf" actiu port
+	actiu=$(sed -n 's/^VPN_ACTIU=\([01]\)$/\1/p' "$f" 2>/dev/null | tail -n 1)
+	port=$(sed -n 's/^VPN_PORT=\([0-9]\{1,5\}\)$/\1/p' "$f" 2>/dev/null | tail -n 1)
+	[ "$actiu" = 1 ] && [ -n "$port" ] && [ "$port" -ge 1 ] && [ "$port" -le 65535 ] && echo "$port"
+}
+
+fnc_escut_web() {
+	local v
+	v=$(sed -n 's/^WAN_WEB=\([01]\)$/\1/p' "$DIR_WAN/wan.conf" 2>/dev/null | tail -n 1)
+	echo "${v:-0}"
+}
+
+fnc_escut_regles() {
+	local wan="$1" vpn="$2" web="$3"
+	echo "table $ESCUT_TAULA {"
+	echo "	chain entrada {"
+	echo "		type filter hook input priority 0; policy accept;"
+	echo "		iifname != \"$wan\" accept"
+	echo "		ct state established,related accept"
+	echo "		ct state invalid drop"
+	echo "		ip saddr 127.0.0.0/8 drop"
+	echo "		udp sport 67 udp dport 68 accept"
+	echo "		udp sport 547 udp dport 546 accept"
+	echo "		icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-advert, destination-unreachable, packet-too-big, time-exceeded, parameter-problem } accept"
+	echo "		icmp type echo-request limit rate 5/second burst 10 packets accept"
+	[ -n "$vpn" ] && echo "		udp dport $vpn accept comment \"VPN WireGuard\""
+	[ "$web" = 1 ] && echo "		tcp dport { 80, 443 } accept comment \"web de administración (WAN_WEB=1)\""
+	echo "		counter drop comment \"escudo WAN: entrada no permitida\""
+	echo "	}"
+	echo "	chain pas {"
+	echo "		type filter hook forward priority 0; policy accept;"
+	echo "		iifname != \"$wan\" accept"
+	echo "		ct state established,related accept"
+	echo "		ct status dnat accept"
+	echo "		counter drop comment \"escudo WAN: Internet no abre conexiones hacia la LAN\""
+	echo "	}"
+	echo "}"
+}
+
+fnc_escut_treure() {
+	command nft list table $ESCUT_TAULA >/dev/null 2>&1 && command nft delete table $ESCUT_TAULA
+	return 0
+}
+
+fnc_escut_aplicar() {
+	local wan vpn web regles
+	wan=$(fnc_interface_wan)
+	if [ -z "$wan" ]; then
+		fnc_escut_treure
+		echo "Escudo WAN: no hay interfaz WAN configurada"
+		return 0
+	fi
+	vpn=$(fnc_escut_port_vpn)
+	web=$(fnc_escut_web)
+	regles=$(fnc_escut_regles "$wan" "$vpn" "$web")
+	# Se comprueba antes de cambiar nada; el cambio es atómico (un solo nft -f)
+	if ! command nft -c -f - <<< "$regles" >/dev/null 2>&1; then
+		echo "Error: el escudo WAN no se ha podido cargar"
+		return 1
+	fi
+	{ command nft list table $ESCUT_TAULA >/dev/null 2>&1 && echo "delete table $ESCUT_TAULA"; echo "$regles"; } | nft -f -
+	# Antispoofing en la WAN: un paquete con origen de la LAN no entra por la WAN
+	sysctl -qw "net.ipv4.conf.$wan.rp_filter=1" 2>/dev/null
+	sysctl -qw net.ipv4.conf.all.accept_redirects=0 net.ipv4.conf.default.accept_redirects=0 \
+		net.ipv4.conf.all.send_redirects=0 net.ipv4.conf.all.accept_source_route=0 \
+		net.ipv6.conf.all.accept_redirects=0 2>/dev/null
+	echo "OK Escudo WAN en $wan$([ -n "$vpn" ] && echo ", VPN UDP $vpn")$([ "$web" = 1 ] && echo ", web abierta desde Internet" || echo ", web cerrada desde Internet")"
+}
+
+fnc_escut_mostrar() {
+	echo "taula|$(command nft list table $ESCUT_TAULA >/dev/null 2>&1 && echo 1 || echo 0)"
+	echo "wan|$(fnc_interface_wan)"
+	echo "web|$(fnc_escut_web)"
+	echo "vpn|$(fnc_escut_port_vpn)"
+}
+
+# WAN_WEB=0|1 en wan.conf (se conserva al guardar la WAN)
+fnc_escut_posa_web() {
+	[[ "$1" =~ ^[01]$ ]] || { echo "Error: valor no válido (0 o 1)"; return 1; }
+	local f="$DIR_WAN/wan.conf" tmp
+	tmp=$(mktemp "$DIR_WAN/.wan.conf.XXXXXX") || return 1
+	{ grep -v '^WAN_WEB=' "$f" 2>/dev/null; echo "WAN_WEB=$1"; } > "$tmp"
+	chmod 644 "$tmp" && mv -f "$tmp" "$f"
+	fnc_escut_aplicar
+}
+
+case "$1" in
+aplicar) fnc_escut_aplicar ;;
+treure) fnc_escut_treure; echo "Escudo WAN quitado" ;;
+mostrar) fnc_escut_mostrar ;;
+web) fnc_escut_posa_web "$2" ;;
+*) echo "Error: opción desconocida, falta [ aplicar | treure | mostrar | web 0|1 ]" ;;
+esac

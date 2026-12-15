@@ -5,6 +5,12 @@ source ../../scripts/utils/web_lan
 fnc_web_capcalera "LAN"
 
 comand=$(fnc_web_get comand)
+# Las acciones (iniciar/detener...) solo desde la propia web: un enlace
+# abierto desde otro sitio (correo, chat) no lleva el origen y se rechaza (CSRF)
+if [ -n "$comand" ] && ! fnc_web_mateix_origen; then
+	fnc_web_error "Acción rechazada: origen no válido. Usa los botones de la web."
+	comand=""
+fi
 
 case $comand in
 iniciar|aturar|reiniciar)

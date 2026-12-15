@@ -317,7 +317,10 @@ echo "</div>"
 ######################################################################
 ###  Configuración de un cliente (archivo y QR)
 ######################################################################
-if [ -n "$CLIENT_VEURE" ]; then
+if [ -n "$CLIENT_VEURE" ] && [ "$REMOTE_USER" != admin ]; then
+	# La configuración de un cliente lleva su clave privada: solo la cuenta admin
+	echo "<div class=\"card\" id=\"client\"><div class=\"msg-error\">Solo la cuenta admin puede ver la configuración de los clientes (lleva la clave privada).</div></div>"
+elif [ -n "$CLIENT_VEURE" ]; then
 	fila=""
 	for l in "${CLIENTS[@]}"; do [ "${l%%|*}" = "$CLIENT_VEURE" ] && fila=$l; done
 	if [ -n "$fila" ]; then

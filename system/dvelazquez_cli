@@ -14,35 +14,35 @@ fnc_cli_ordre() {
 		echo "$PROMPT""_v""$VERSIO"
 		;;
 	"wan")
-		"$DIR_WAN/wan" $Arguments
+		"$DIR_WAN/wan" "${ARGS[@]}"
 		;;
 	"enrutar")
-		"$DIR_ENRUTAR/enrutar" $Arguments
+		"$DIR_ENRUTAR/enrutar" "${ARGS[@]}"
 		;;
 	"lan")
-		"$DIR_LAN/lan" $Arguments
+		"$DIR_LAN/lan" "${ARGS[@]}"
 		;;
 	"firewall")
 		# Firewall (nftables): firewall estat | taules | regles [familia taula]
-		"$DIR_FIREWALL/firewall" $Arguments
+		"$DIR_FIREWALL/firewall" "${ARGS[@]}"
 		;;
 	"gestio")
 		# Gestión interna: gestio tftp ... | gestio vpn ... | gestio estat
-		"$DIR_GESTIO/gestio" $Arguments
+		"$DIR_GESTIO/gestio" "${ARGS[@]}"
 		;;
 	"monitor")
 		# Monitor de la red: monitor equips ... | monitor trafic ... | monitor vigila ...
-		"$DIR_SCRIPTS/monitor/monitor" $Arguments
+		"$DIR_SCRIPTS/monitor/monitor" "${ARGS[@]}"
 		;;
 	"config")
 		# config guardar | estat | arrencar
-		"$DIR_SCRIPTS/config/config" $Arguments
+		"$DIR_SCRIPTS/config/config" "${ARGS[@]}"
 		;;
 	"desinstalar")
 		# desinstalar pla | desinstalar confirmar <frase>
-		case "${Arguments%% *}" in
+		case "${ARGS[0]}" in
 		pla) bash "$DIR/$DIR_PROJECTE/install/uninstall_dvz" --pla ;;
-		confirmar) bash "$DIR/$DIR_PROJECTE/install/uninstall_dvz" --web ${Arguments#confirmar } ;;
+		confirmar) bash "$DIR/$DIR_PROJECTE/install/uninstall_dvz" --web "${ARGS[@]:1}" ;;
 		*) echo "Uso: desinstalar pla | desinstalar confirmar <frase>" ;;
 		esac
 		;;
@@ -56,16 +56,42 @@ fnc_cli_ordre() {
 	esac
 }
 
-read ordre
+######################################################################
+###  Lectura segura de la orden (se ejecuta como root)
+######################################################################
+# - Sin comodines: una palabra como /root/.s* nunca se expande
+# - Una sola línea, con tiempo máximo y tamaño máximo
+# - Solo caracteres de la lista: el texto libre (nombres, comentarios,
+#   contraseñas) llega siempre codificado %XX desde la web, así que nunca
+#   hacen falta $ ` ; | & < > ( ) ' " \ * ? [ ] ni caracteres de control
+set -f
+ORDRE_MAX=4096
+ORDRE_PERMESOS='^[A-Za-z0-9 _.,:/=%@+#~!-]*$'
+
+IFS= read -r -t 10 -n "$ORDRE_MAX" ordre
+if [ "${#ordre}" -ge "$ORDRE_MAX" ]; then
+	echo "Error: orden demasiado larga"
+	exit 1
+fi
+ordre="${ordre%$'\r'}"
 if [[ -n $ordre ]]; then
-	Comando=$(echo $ordre | awk '{print $1}')
-	Arguments=$(echo $ordre | awk '{for (i=2; i<=NF; ++i) printf "%s ", $i }')
+	if ! [[ "$ordre" =~ $ORDRE_PERMESOS ]]; then
+		fnc_debug_escriu REQ "" "[orden rechazada: caracteres no permitidos]" 2>/dev/null
+		echo "Error: la orden contiene caracteres no permitidos"
+		exit 1
+	fi
+	read -r -a ARGS <<< "$ordre"
+	Comando="${ARGS[0]}"
+	ARGS=("${ARGS[@]:1}")
+	# Compatibilidad: texto con los argumentos (sin comodines: set -f)
+	Arguments="${ARGS[*]}"
 
 	if [ "$Comando" = "log" ]; then
 		# Lectura del propio log: no se registra
-		fnc_debug_cli $Arguments
+		fnc_debug_cli "${ARGS[@]}"
 	else
-		fnc_debug_executa "$ordre" fnc_cli_ordre
+		# Se registra la orden normalizada (un espacio entre palabras): así el
+		# borrado de contraseñas del DEBUG-LOG no depende de cómo venga escrita
+		fnc_debug_executa "$Comando${ARGS[*]:+ ${ARGS[*]}}" fnc_cli_ordre
 	fi
 fi
-

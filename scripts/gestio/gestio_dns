@@ -175,7 +175,7 @@ fnc_dns_valida() {
 			vist+="${e%%:*} "
 		done
 		[[ "$v" != *,,* && "$v" != ,* && "$v" != *, ]] ;;
-	URL) [ "${#v}" -le 300 ] && [[ "$v" =~ $DNS_RE_URL ]] ;;
+	URL) [ "${#v}" -le 300 ] && [[ "$v" =~ $DNS_RE_URL ]] && fnc_dns_url_publica "$v" ;;
 	PERMES | BLOQUEJAT) fnc_dns_valida_domini "$v" ;;
 	*) return 1 ;;
 	esac
@@ -379,6 +379,35 @@ fnc_dns_apunta_info() {
 	echo "$ara|$2|$ant_ok|$3|$4|$(tr '\n|' '  ' <<< "$5" | cut -c1-200)" > "$DNS_DIR_LLISTES/$1.info"
 }
 
+# Una lista propia solo puede estar en un servidor de Internet (SSRF): con nombre
+# (no una IP), en el puerto 443 y que no sea del propio router ni de la red local
+fnc_dns_url_publica() {
+	local h="${1#https://}"
+	h=${h%%/*}
+	[[ "$h" == *:* ]] && { [ "${h##*:}" = 443 ] || return 1; h=${h%:*}; }
+	[[ "$h" =~ ^[0-9.]+$ ]] && return 1
+	[[ "$h" == *.* ]] || return 1
+	[[ "$h" =~ (^|\.)(localhost|local|lan|internal|home|arpa)$ ]] && return 1
+	[ "$h" = "${DNS[DOMINI]}" ] || [[ "$h" == *".${DNS[DOMINI]}" ]] && return 1
+	return 0
+}
+
+# ¿La IP $1 es de Internet? (no privada, loopback, enlace local, CGNAT, multidifusión...)
+fnc_dns_ip_publica() {
+	local a b
+	IFS=. read -r a b _ _ <<< "$1"
+	[[ "$a" =~ ^[0-9]+$ && "$b" =~ ^[0-9]+$ ]] || return 1
+	case "$a" in
+	0 | 10 | 127) return 1 ;;
+	100) [ "$b" -ge 64 ] && [ "$b" -le 127 ] && return 1 ;;
+	169) [ "$b" = 254 ] && return 1 ;;
+	172) [ "$b" -ge 16 ] && [ "$b" -le 31 ] && return 1 ;;
+	192) [ "$b" = 168 ] && return 1 ;;
+	esac
+	[ "$a" -ge 224 ] && return 1
+	return 0
+}
+
 # Descarga una lista: $1 id $2 url. Escribe el mensaje; devuelve 1 si falla
 # (entonces se conserva la anterior)
 fnc_dns_baixa() {
@@ -387,7 +416,28 @@ fnc_dns_baixa() {
 	tmp=$(mktemp -d "$DNS_DIR_DADES/.baixa.XXXXXX") || return 1
 	# http:// solo puede venir del archivo de pruebas (las propias se validan https)
 	[[ "$url" == http://* ]] && proto="=http,https"
-	curl -s -S -L --max-redirs 3 --proto "$proto" --proto-redir "$proto" --connect-timeout 15 --max-time 180 \
+	local redir=(-L --max-redirs 3) h ips ip
+	if [[ "$id" == url-* ]] && [ "$proto" = "=https" ]; then
+		# Lista propia: el nombre debe resolver solo a IPs de Internet y se descarga
+		# de esa IP (--resolve: sin cambios de DNS entre la comprobación y la
+		# descarga) y sin seguir redirecciones (no puede acabar en la red local)
+		h=${url#https://}; h=${h%%/*}; h=${h%:443}
+		ips=$(getent ahostsv4 "$h" 2>/dev/null | awk '{print $1}' | sort -u)
+		res=""
+		for ip in $ips; do
+			fnc_dns_ip_publica "$ip" || res="$h apunta a una dirección que no es de Internet ($ip)"
+		done
+		[ -n "$ips" ] || res="no se ha podido resolver $h"
+		if [ -n "$res" ]; then
+			rm -rf "$tmp"
+			ant=$(cut -d'|' -f4 "$DNS_DIR_LLISTES/$id.info" 2>/dev/null)
+			fnc_dns_apunta_info "$id" error "${ant:-0}" 0 "$res"
+			echo "$res"
+			return 1
+		fi
+		redir=(--max-redirs 0 --resolve "$h:443:$(head -n 1 <<< "$ips")")
+	fi
+	curl -s -S "${redir[@]}" --proto "$proto" --proto-redir "$proto" --connect-timeout 15 --max-time 180 \
 		--max-filesize "$DNS_MAX_BYTES" --fail -A "DVelazquez/$VERSIO" -o "$tmp/llista" --url "$url" 2> "$tmp/err"
 	rc=$?
 	ant=$(cut -d'|' -f4 "$DNS_DIR_LLISTES/$id.info" 2>/dev/null)
@@ -517,21 +567,29 @@ fnc_dns_noms_genera() {
 	ara=$(date +%s)
 	tmp=$(mktemp "$DNS_NOMS.XXXXXX") || return 1
 	{
-		fnc_dns_vlans | awk -F'|' '$5 != "-" {print $2 " router"}'
-		sqlite3 "$DIR_BD/$BD" "SELECT ip, lower(nom) FROM dhcp_reserva WHERE nom <> '';" 2>/dev/null | tr '|' ' '
-		if [ -s "$DNS_LEASES" ]; then
-			while read -r caduca _ ip nom _; do
-				[[ "$caduca" =~ ^[0-9]+$ ]] || continue
-				[ "$caduca" = 0 ] || [ "$caduca" -gt "$ara" ] || continue
-				[ "$accio" = del ] && [ "$ip" = "$ip_c" ] && continue
-				echo "$ip ${nom,,}"
-			done < "$DNS_LEASES"
-		fi
-		[ "$accio" != del ] && [ -n "$ip_c" ] && [ -n "$nom_c" ] && echo "$ip_c $nom_c"
-	} | while read -r ip nom; do
-		# Los nombres los eligen los equipos: solo letras, cifras y guiones
-		fnc_valida_ip "$ip" && [[ "$nom" =~ $re_nom ]] && [ "$nom" != localhost ] && echo "$ip $nom.$dom $nom"
-	done | awk '$3 == "router" || !vist[$3]++' > "$tmp"
+		# El router en cada VLAN con DNS (router.lan es la web de administración)
+		fnc_dns_vlans | awk -F'|' '$5 != "-" {print $2}' | while read -r ip; do
+			fnc_valida_ip "$ip" && echo "$ip router.$dom router"
+		done
+		{
+			sqlite3 "$DIR_BD/$BD" "SELECT ip, lower(nom) FROM dhcp_reserva WHERE nom <> '';" 2>/dev/null | tr '|' ' '
+			if [ -s "$DNS_LEASES" ]; then
+				while read -r caduca _ ip nom _; do
+					[[ "$caduca" =~ ^[0-9]+$ ]] || continue
+					[ "$caduca" = 0 ] || [ "$caduca" -gt "$ara" ] || continue
+					[ "$accio" = del ] && [ "$ip" = "$ip_c" ] && continue
+					echo "$ip ${nom,,}"
+				done < "$DNS_LEASES"
+			fi
+			[ "$accio" != del ] && [ -n "$ip_c" ] && [ -n "$nom_c" ] && echo "$ip_c $nom_c"
+		} | while read -r ip nom; do
+			# Los nombres los eligen los equipos: solo letras, cifras y guiones, y nunca
+			# un nombre reservado (router: la web; wpad/isatap: proxy automático de Windows)
+			fnc_valida_ip "$ip" && [[ "$nom" =~ $re_nom ]] || continue
+			case "$nom" in localhost | router | wpad | wpad-* | isatap) continue ;; esac
+			echo "$ip $nom.$dom $nom"
+		done
+	} | awk '$3 == "router" || !vist[$3]++' > "$tmp"
 	chmod 644 "$tmp"
 	if cmp -s "$tmp" "$DNS_NOMS"; then
 		rm -f "$tmp"
@@ -568,6 +626,10 @@ fnc_dns_conf_instancia() {
 	for s in ${DNS[SERVIDORS]//,/ }; do echo "server=$s"; done
 	echo "domain-needed"
 	echo "bogus-priv"
+	# DNS rebinding: un nombre de Internet no puede apuntar a la red local
+	echo "stop-dns-rebind"
+	echo "rebind-localhost-ok"
+	echo "rebind-domain-ok=/${DNS[DOMINI]}/"
 	echo "local=/${DNS[DOMINI]}/"
 	echo "domain=${DNS[DOMINI]}"
 	echo "expand-hosts"

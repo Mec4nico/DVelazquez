@@ -105,9 +105,9 @@ fnc_wan_config_mostrar() {
 source "$DIR_BD/lan_bd"
 fnc_lan_inici_bd
 
-source "$DIR_WAN/wan.conf"
+fnc_wan_llegir_conf
 
-MSG="Error: opción desconocida, falta [ iniciar | aturar | configurar | estat ]"
+MSG="Error: opción desconocida, falta [ iniciar | aturar | configurar | estat | escut ]"
 
 # Comprobamos que haya al menos un argumento
 if [ $# -lt 1 ]; then
@@ -121,7 +121,8 @@ shift
 case "$OPCIO_1" in
 iniciar)
 	source "$DIR_WAN/wan_iniciar_aturar"
-	fnc_wan_iniciar $@
+	fnc_wan_iniciar "$@"
+	"$DIR_WAN/wan_escut" aplicar >/dev/null 2>&1
 	# El bloqueo automático del firewall mira la interfaz WAN: se pone al día
 	command nft list table inet dvelazquez >/dev/null 2>&1 && "$DIR_FIREWALL/firewall" aplicar >/dev/null 2>&1
 	# El DNS dinámico va con la WAN
@@ -134,7 +135,9 @@ iniciar)
 	;;
 aturar)
 	source "$DIR_WAN/wan_iniciar_aturar"
-	fnc_wan_aturar $@
+	fnc_wan_aturar "$@"
+	# El escudo sigue con la WAN detenida (vuelve el IPv6 por la interfaz WAN)
+	"$DIR_WAN/wan_escut" aplicar >/dev/null 2>&1
 	"$DIR_GESTIO/gestio" ddns aturar >/dev/null 2>&1
 	rc=$?
 	[ "$(cat /proc/sys/net/ipv6/conf/all/disable_ipv6 2>/dev/null)" != 1 ]
@@ -142,7 +145,14 @@ aturar)
 	[ "$rc" = 0 ]
 	;;
 configurar)
-	fnc_wan_configurar $@
+	fnc_wan_configurar "$@"
+	rc=$?
+	# Si cambia la interfaz WAN, el escudo pasa a la nueva
+	[ "$1" = guardar ] && "$DIR_WAN/wan_escut" aplicar >/dev/null 2>&1
+	exit "$rc"
+	;;
+escut)
+	"$DIR_WAN/wan_escut" "$@"
 	;;
 estat)
 	source "$DIR_WAN/wan_estat"
