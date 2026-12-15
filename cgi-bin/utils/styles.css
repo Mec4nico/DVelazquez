@@ -685,6 +685,9 @@ tr.fw-off td { opacity: .55; }
 /* Gestión → DNS dinámico */
 .passos { margin: 4px 0 12px 20px; padding: 0; }
 .passos li { margin: 6px 0; line-height: 1.5; }
+/* Gestión → DNS local */
+.dns-dues { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; margin: 8px 0; }
+.dns-dues h4 { margin: 4px 0 8px; }
 /* Inicio → Servicios */
 .srv-punt { width: 9px; height: 9px; border-radius: 50%; flex: none; background: var(--text-3, #8a94a6); box-shadow: 0 0 0 3px var(--chip); }
 .srv-punt.srv-actiu, .srv-item.srv-actiu > .srv-punt { background: var(--ok); box-shadow: 0 0 0 3px var(--ok-soft); }

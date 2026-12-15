@@ -13,6 +13,15 @@ Cada versión tiene su etiqueta git `v<versión>`. Las versiones publicadas ante
 
 ---
 
+## 0.23.0 — 2026-12-15
+
+- **GESTIÓN → DNS local**: el router como servidor DNS de la LAN. Resuelve los nombres de los equipos (router.lan, reservas DHCP y concesiones, p. ej. plc1.lan), reenvía el resto a los DNS de Internet elegidos y bloquea publicidad, rastreadores y malware con listas que se descargan solas una vez al día (OISD small/big, StevenBlack, HaGeZi light, URLhaus y hasta 5 listas propias HTTPS), con permitidos y bloqueados propios.
+- Modo por VLAN: DNS del router con bloqueo, sin bloqueo (otra instancia de dnsmasq) o sin el DNS del router. El DHCP reparte la IP del router como DNS (y el dominio local) a las VLANs que lo usan.
+- Estadísticas: consultas, bloqueadas, dominios más bloqueados (con botón Permitir) y equipos que más preguntan; registro acotado y que se puede desactivar.
+- INICIO → Servicios: «DNS local» y «DNS local: listas de bloqueo».
+- Seguridad: el DNS local solo escucha en las IPs del router de cada VLAN (nunca en la WAN ni en 0.0.0.0) y su propia tabla nftables (`inet dvelazquez_dns`) solo deja preguntar desde la VLAN de cada IP, con límite por equipo. Las listas descargadas se validan línea a línea con una expresión estricta de dominio, con tamaño máximo, cambio atómico y comprobación con `dnsmasq --test`; si una descarga falla se conserva la anterior. `dns.conf` va en Guardar Config y en el paquete del TFTP (validado al importar).
+- Pruebas: sección 8o (DNS de Internet y listas simuladas en el laboratorio).
+
 ## 0.22.0 — 2026-12-15
 
 - **MONITOR → Vigilancia**: ping periódico (30 s por defecto, en paralelo) a la puerta de enlace de la WAN, a hosts de Internet (de fábrica 1.1.1.1 y 8.8.8.8: «¿hay Internet?») y a los equipos importantes que se añadan con nombre e IP (PLC, cámaras...).

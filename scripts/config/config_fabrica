@@ -94,6 +94,8 @@ fnc_fabrica_escriu() {
 	# Monitor → Vigilancia de fábrica: sin historial
 	"$DIR_SCRIPTS/monitor/monitor" vigila aturar >/dev/null 2>&1
 	rm -rf /var/lib/dvelazquez/vigila
+	# DNS local de fábrica: sin listas descargadas ni registro de consultas
+	rm -rf /var/lib/dvelazquez/dns /var/log/dvelazquez/dns
 	sed -i "s/^WAN_INT=.*/WAN_INT=$(grep '^wan|' <<< "$pla" | cut -d'|' -f2)/" "$DIR_WAN/wan.conf"
 	grep '^port|' <<< "$pla" | while IFS='|' read -r _ port vid _; do
 		sqlite3 "$DIR_BD/$BD" "INSERT INTO bridge_ports (interface, vlan_untag, vlans_tag, bridge) VALUES ('$port', $vid, '0', 'br0');"

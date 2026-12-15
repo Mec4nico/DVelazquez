@@ -146,7 +146,7 @@ fnc_pla() {
 	esac
 	grep '^es-mante ' <<< "$paquets" | while read -r _ p m; do echo "es-mante|$p (lo necesita: $m)"; done
 	paquets=$(grep -v '^es-mante ' <<< "$paquets")
-	echo "router|Detiene Enrutar, LAN (y el servidor DHCP) y WAN: quita el NAT y los bridges (br0...), vuelve a activar el IPv6 y el NetworkManager"
+	echo "router|Detiene Enrutar, LAN (y los servidores DHCP y DNS local) y WAN: quita el NAT y los bridges (br0...), vuelve a activar el IPv6 y el NetworkManager"
 	echo "servei|dvelazquez_srv y dvelazquez-arranque (se detienen y se borran), con la configuración guardada"
 	echo "web|Sitio dvelazquez de Apache, certificado HTTPS y clave de sesión"
 	for p in $paquets; do echo "paquet|$p"; done
@@ -187,6 +187,11 @@ fnc_atura_router() {
 	# Monitor → Vigilancia
 	systemctl stop dvelazquez-vigila.timer dvelazquez-vigila.service 2>/dev/null
 	systemctl reset-failed dvelazquez-vigila.timer dvelazquez-vigila.service 2>/dev/null
+	# DNS local (dnsmasq con y sin bloqueo, temporizadores de las listas y del registro, tabla nftables)
+	fnc_cli gestio dns aturar
+	systemctl stop dvelazquez-dns dvelazquez-dns-sensefiltre dvelazquez-dns-llistes.timer dvelazquez-dns-llistes.service dvelazquez-dns-llistes-ara dvelazquez-dns-registre.timer dvelazquez-dns-registre.service 2>/dev/null
+	systemctl reset-failed dvelazquez-dns dvelazquez-dns-sensefiltre dvelazquez-dns-llistes.timer dvelazquez-dns-llistes.service dvelazquez-dns-llistes-ara dvelazquez-dns-registre.timer dvelazquez-dns-registre.service 2>/dev/null
+	nft delete table inet dvelazquez_dns 2>/dev/null
 	while read -r -a regla; do
 		regla[0]="-D"
 		iptables "${regla[@]}" 2>/dev/null

@@ -9,7 +9,7 @@
 ###
 ###    config guardar   copia la configuración en uso a $DIR_CONFIG_GUARDADA
 ###                     (base de datos, wan.conf, bridge.conf, tftp.conf, vpn.conf,
-###                     firewall.conf, ddns.conf, vigila.conf y qué módulos están en marcha; las claves
+###                     firewall.conf, ddns.conf, vigila.conf, dns.conf y qué módulos están en marcha; las claves
 ###                     privadas de la VPN se quedan en /etc/dvelazquez/wireguard y el token
 ###                     del DNS dinámico en /etc/dvelazquez/ddns)
 ###    config estat     guardada|0/1, data|..., canvis|0/1, moduls|...
@@ -32,9 +32,9 @@ DIR_CONFIG_GUARDADA="${DIR_CONFIG_GUARDADA:-/etc/dvelazquez/config}"
 DIR_FABRICA="$DIR_CONFIG/fabrica"
 
 # Ficheros de configuración (relativos a $DIR_SCRIPTS)
-CONFIG_FITXERS="wan/wan.conf lan/bridge.conf gestio/tftp.conf gestio/vpn.conf firewall/firewall.conf gestio/ddns.conf monitor/vigila.conf"
+CONFIG_FITXERS="wan/wan.conf lan/bridge.conf gestio/tftp.conf gestio/vpn.conf firewall/firewall.conf gestio/ddns.conf monitor/vigila.conf gestio/dns.conf"
 # Contenido de un paquete exportado (config exportar / importar)
-CONFIG_PAQUET="$BD wan.conf bridge.conf tftp.conf vpn.conf firewall.conf ddns.conf vigila.conf moduls data versio"
+CONFIG_PAQUET="$BD wan.conf bridge.conf tftp.conf vpn.conf firewall.conf ddns.conf vigila.conf dns.conf moduls data versio"
 # Base de datos de los paquetes exportados con el nombre anterior (JSBach)
 CONFIG_BD_ANTIGA="jsbach.db"
 CONFIG_PAQUET_MAX=5242880
@@ -96,7 +96,7 @@ fnc_config_empremta_actual() {
 
 # Archivo .conf de una configuración guardada; si es de una versión que no lo
 # tenía (tftp.conf antes de la 0.11.0, vpn.conf antes de la 0.15.0, firewall.conf
-# antes de la 0.16.0, ddns.conf antes de la 0.19.0, vigila.conf antes de la 0.22.0), el de fábrica
+# antes de la 0.16.0, ddns.conf antes de la 0.19.0, vigila.conf antes de la 0.22.0, dns.conf antes de la 0.23.0), el de fábrica
 fnc_config_fitxer_de() {
 	local b
 	b=$(basename "$2")
@@ -457,6 +457,9 @@ fnc_config_prepara_paquet() {
 	# Monitor → Vigilancia
 	if [ -f "$dir/vigila.conf" ]; then
 		err=$(source "$DIR_SCRIPTS/utils/utils"; source "$DIR_SCRIPTS/monitor/monitor_vigila"; fnc_vigila_conf_valida "$dir/vigila.conf") || { echo "Error: vigila.conf no válido: $err"; return 1; }
+	fi
+	if [ -f "$dir/dns.conf" ]; then
+		err=$(source "$DIR_SCRIPTS/gestio/gestio_dns"; fnc_dns_conf_valida "$dir/dns.conf") || { echo "Error: dns.conf no válido: $err"; return 1; }
 	fi
 	if [ -f "$dir/firewall.conf" ]; then
 		err=$(FW_TEMP=/nonexistent; FW_TAULA="inet dvelazquez"; source "$DIR_FIREWALL/firewall_ips"; fnc_fw_conf_valida "$dir/firewall.conf") || { echo "Error: firewall.conf no válido: $err"; return 1; }

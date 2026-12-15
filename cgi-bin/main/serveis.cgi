@@ -65,7 +65,7 @@ for s in "${SERVEIS[@]}"; do
 		[ -n "$grup_actual" ] && echo "</div></div>"
 		case "$grup" in
 		panel) t="Panel General" ; st="Los mismos que en las tarjetas del Panel General" ;;
-		red) t="Red" ; st="Lo que reparte direcciones y protege la red" ;;
+		red) t="Red" ; st="Lo que reparte direcciones y nombres, y protege la red" ;;
 		gestio) t="Gestión interna" ; st="TFTP y sus ayudantes, y el DNS dinámico" ;;
 		monitor) t="Monitor" ; st="Equipos de la red, tráfico y vigilancia" ;;
 		sistema) t="Sistema" ; st="Servicios de Ubuntu de los que depende el router (o que pueden molestar)" ;;

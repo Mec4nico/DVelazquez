@@ -722,7 +722,7 @@ comprova "web: activar sin origen rechazado (CSRF)" bash -c "test '$r' = 200 && 
 # Exportar e importar: un paquete subido por TFTP no es de fiar
 P=$(mktemp -d)
 comprova "config exportar: paquete .tgz" grep -q "^OK" <<< "$(cli config exportar $P/ok.tgz)"
-comprova "el paquete tiene la base de datos y los .conf (sin la huella)" test "$(tar -tzf $P/ok.tgz | sort | tr '\n' ' ')" = "bridge.conf data ddns.conf dvelazquez.db firewall.conf moduls tftp.conf versio vigila.conf vpn.conf wan.conf "
+comprova "el paquete tiene la base de datos y los .conf (sin la huella)" test "$(tar -tzf $P/ok.tgz | sort | tr '\n' ' ')" = "bridge.conf data ddns.conf dns.conf dvelazquez.db firewall.conf moduls tftp.conf versio vigila.conf vpn.conf wan.conf "
 comprova "config importar comprovar: paquete válido" grep -q "^OK Paquete válido" <<< "$(cli config importar comprovar $P/ok.tgz)"
 # Paquete para modificar: $1 (por defecto el exportado al principio)
 mal() { rm -rf $P/x; mkdir $P/x; tar -xzf "${1:-$P/ok.tgz}" -C $P/x; }
@@ -1391,9 +1391,9 @@ rm -f /var/lib/dvelazquez/tftp/switch_ultim
 seccio "8j. Inicio → Panel General y Servicios"
 ######################################################################
 SRV=$(cli config serveis)
-comprova "servicios: una línea por servicio (20), cada una activa, inactiva o con error" bash -c "[ \"\$(grep -c . <<< \"\$1\")\" -eq 20 ] && ! awk -F'|' 'NF != 8 || \$3 !~ /^(actiu|inactiu|error)\$/' <<< \"\$1\" | grep -q ." _ "$SRV"
+comprova "servicios: una línea por servicio (22), cada una activa, inactiva o con error" bash -c "[ \"\$(grep -c . <<< \"\$1\")\" -eq 22 ] && ! awk -F'|' 'NF != 8 || \$3 !~ /^(actiu|inactiu|error)\$/' <<< \"\$1\" | grep -q ." _ "$SRV"
 comprova "servicios: primero los del Panel General, en el mismo orden" test "$(cut -d'|' -f1 <<< "$SRV" | head -5 | paste -sd' ')" = "wan enrutar lan firewall vpn"
-comprova "servicios: después el resto (DHCP, TFTP, dvelazquez_srv, Apache, arranque, NetworkManager...)" bash -c "for i in dhcpcd auto dhcp tftp tftp_auto tftp_switch ddns equips trafic vigila srv arranque apache nm tftpd; do grep -q \"^\$i|\" <<< \"\$1\" || exit 1; done" _ "$SRV"
+comprova "servicios: después el resto (DHCP, TFTP, dvelazquez_srv, Apache, arranque, NetworkManager...)" bash -c "for i in dhcpcd auto dhcp dns dns_llistes tftp tftp_auto tftp_switch ddns equips trafic vigila srv arranque apache nm tftpd; do grep -q \"^\$i|\" <<< \"\$1\" || exit 1; done" _ "$SRV"
 comprova "servicios: WAN, Enrutamiento, LAN y dvelazquez_srv activos" bash -c "for i in wan enrutar lan srv apache; do grep -q \"^\$i|[^|]*|actiu|\" <<< \"\$1\" || exit 1; done" _ "$SRV"
 comprova "servicios: es una consulta (C) en el DEBUG-LOG" grep -qE '\|REQ\|[0-9]+\|C\|\|config serveis' /var/log/dvelazquez/debug.log
 cli firewall desactivar >/dev/null
@@ -1412,11 +1412,11 @@ comprova "web: menú de Inicio con el punto rojo del TFTP" grep -q 'id="nav-srv-
 install -m 600 "$SRV_TFTP" "$DVELAZQUEZ/scripts/gestio/tftp.conf"; rm -f "$SRV_TFTP"; cli gestio tftp aplicar >/dev/null
 comprova "servicios: TFTP desactivado otra vez → Inactivo" grep -q '^tftp|Servidor TFTP|inactiu|' <<< "$(cli config serveis)"
 pag=$(web main/serveis.cgi)
-comprova "web: Servicios con una tarjeta por servicio (20) y sus grupos" bash -c "[ \"\$(grep -o 'class=\"srv-item ' <<< \"\$1\" | wc -l)\" -eq 20 ] && grep -q '<h3>Panel General</h3>' <<< \"\$1\" && grep -q '<h3>Sistema</h3>' <<< \"\$1\"" _ "$pag"
+comprova "web: Servicios con una tarjeta por servicio (22) y sus grupos" bash -c "[ \"\$(grep -o 'class=\"srv-item ' <<< \"\$1\" | wc -l)\" -eq 22 ] && grep -q '<h3>Panel General</h3>' <<< \"\$1\" && grep -q '<h3>Sistema</h3>' <<< \"\$1\"" _ "$pag"
 comprova "web: Servicios en el mismo orden que el Panel General" bash -c "tr -d '\n' <<< \"\$1\" | grep -qE 'id=\"srv-wan\".*id=\"srv-enrutar\".*id=\"srv-lan\".*id=\"srv-firewall\".*id=\"srv-vpn\".*id=\"srv-dhcpcd\"'" _ "$pag"
 comprova "web: resumen Activos / Inactivos / Con error y Actualizar cada 15 s" bash -c "grep -q 'data-filtre=\"error\"' <<< \"\$1\" && grep -q 'id=\"srv-auto\"' <<< \"\$1\"" _ "$pag"
 menu=$(web main/blanc.cgi)
-comprova "web: menú de Inicio: Panel General, Servicios y un acceso por servicio" bash -c "grep -q '>Panel General</a>' <<< \"\$1\" && grep -q 'main/serveis.cgi\" target=\"body\"><span class=\"ico\">&#9776;</span>Servicios</a>' <<< \"\$1\" && [ \"\$(grep -c 'class=\"nav-item nav-srv\"' <<< \"\$1\")\" -eq 20 ] && grep -q 'serveis.cgi#srv-dhcp' <<< \"\$1\"" _ "$menu"
+comprova "web: menú de Inicio: Panel General, Servicios y un acceso por servicio" bash -c "grep -q '>Panel General</a>' <<< \"\$1\" && grep -q 'main/serveis.cgi\" target=\"body\"><span class=\"ico\">&#9776;</span>Servicios</a>' <<< \"\$1\" && [ \"\$(grep -c 'class=\"nav-item nav-srv\"' <<< \"\$1\")\" -eq 22 ] && grep -q 'serveis.cgi#srv-dhcp' <<< \"\$1\"" _ "$menu"
 comprova "web: el Panel se llama Panel General" grep -q '<h2>Panel General' <<< "$(web main/estat.cgi)"
 
 ######################################################################
@@ -1934,6 +1934,373 @@ rm -rf "$VG_DIR"
 if [ -f "$VG_COPIA/esdeveniments" ]; then cp -a "$VG_COPIA/esdeveniments" "$VG_EV"; else rm -f "$VG_EV"; fi
 cli monitor vigila aplicar >/dev/null
 rm -rf "$VG_COPIA"
+seccio "8o. DNS local y bloqueo de publicidad"
+######################################################################
+# Sin Internet: un DNS de Internet simulado en el «ISP» (203.0.113.1:5300; el 53
+# es del dnsmasq del laboratorio) y las listas servidas por HTTP desde el «ISP»
+# (archivo de pruebas /run/dvelazquez/dns_proves). Las consultas y el DHCPDISCOVER
+# se hacen con python3 desde los PCs (no hay dig)
+cat > /tmp/proves-dns.py <<'PYDNS'
+#!/usr/bin/env python3
+"""Ayudante de las pruebas del DNS local (sin dig ni clientes DHCP):
+  q <servidor> <nombre> [puerto]     consulta A: «NOERROR 1.2.3.4», «NXDOMAIN -» o «SIN_RESPUESTA»
+  upstream <ip> <puerto> <registro>  DNS de Internet simulado: todo A es 198.51.100.7
+  dhcp <interfaz>                    DHCPDISCOVER (MAC inventada): «dns=... domini=...»"""
+import random, socket, struct, sys, time
+
+def salta_nom(d, i):
+    while True:
+        l = d[i]
+        if l == 0:
+            return i + 1
+        if l & 0xC0 == 0xC0:
+            return i + 2
+        i += l + 1
+
+def consulta(servidor, nom, port=53):
+    tid = random.randint(0, 65535)
+    p = struct.pack(">HHHHHH", tid, 0x0100, 1, 0, 0, 0)
+    for e in nom.rstrip(".").split("."):
+        p += bytes([len(e)]) + e.encode()
+    p += b"\0" + struct.pack(">HH", 1, 1)
+    for _ in range(2):
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.settimeout(1.5)
+        try:
+            s.sendto(p, (servidor, port))
+            while True:
+                d = s.recv(4096)
+                if len(d) >= 12 and struct.unpack(">H", d[:2])[0] == tid:
+                    break
+        except OSError:
+            s.close()
+            continue
+        rcode = d[3] & 15
+        an = struct.unpack(">H", d[6:8])[0]
+        i = salta_nom(d, 12) + 4
+        ips = []
+        for _ in range(an):
+            i = salta_nom(d, i)
+            t, _c, _ttl, n = struct.unpack(">HHIH", d[i:i + 10])
+            i += 10
+            if t == 1 and n == 4:
+                ips.append(socket.inet_ntoa(d[i:i + 4]))
+            i += n
+        noms = {0: "NOERROR", 2: "SERVFAIL", 3: "NXDOMAIN", 5: "REFUSED"}
+        print(noms.get(rcode, "RCODE%d" % rcode), ",".join(ips) or "-")
+        return
+    print("SIN_RESPUESTA")
+
+def upstream(ip, port, registre):
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.bind((ip, int(port)))
+    while True:
+        d, a = s.recvfrom(4096)
+        try:
+            i, parts = 12, []
+            while d[i]:
+                parts.append(d[i + 1:i + 1 + d[i]].decode("ascii", "replace"))
+                i += d[i] + 1
+            qtype = struct.unpack(">H", d[i + 1:i + 3])[0]
+            fi = i + 5
+        except (IndexError, struct.error):
+            continue
+        with open(registre, "a") as f:
+            f.write(".".join(parts).lower() + "\n")
+        resp = b""
+        an = 0
+        if qtype == 1:
+            resp = b"\xc0\x0c" + struct.pack(">HHIH", 1, 1, 60, 4) + socket.inet_aton("198.51.100.7")
+            an = 1
+        s.sendto(d[:2] + struct.pack(">HHHHH", 0x8180, 1, an, 0, 0) + d[12:fi] + resp, a)
+
+def dhcp(iface):
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+    s.setsockopt(socket.SOL_SOCKET, 25, iface.encode() + b"\0")   # SO_BINDTODEVICE
+    s.bind(("", 68))
+    mac = bytes([2, 0, 0, 0x8a, random.randint(0, 255), random.randint(0, 255)])
+    xid = random.randint(0, 0xFFFFFFFF)
+    p = struct.pack(">BBBBIHH", 1, 1, 6, 0, xid, 0, 0x8000) + b"\0" * 16 + mac + b"\0" * 10 + b"\0" * 192
+    p += b"\x63\x82\x53\x63" + bytes([53, 1, 1, 55, 4, 1, 3, 6, 15, 255])
+    # Hasta 20 s: el servidor DHCP puede estar reiniciándose tras un cambio
+    fi = time.time() + 20
+    while time.time() < fi:
+        s.sendto(p, ("255.255.255.255", 67))
+        s.settimeout(2)
+        try:
+            while True:
+                d = s.recv(4096)
+                if len(d) > 240 and d[0] == 2 and struct.unpack(">I", d[4:8])[0] == xid:
+                    break
+        except OSError:
+            continue
+        i, dns, dom = 240, "-", "-"
+        while i < len(d) and d[i] != 255:
+            if d[i] == 0:
+                i += 1
+                continue
+            o, n = d[i], d[i + 1]
+            v = d[i + 2:i + 2 + n]
+            if o == 6:
+                dns = ",".join(socket.inet_ntoa(v[j:j + 4]) for j in range(0, n, 4))
+            elif o == 15:
+                dom = v.decode("ascii", "replace").rstrip("\0")
+            i += 2 + n
+        print("dns=%s domini=%s" % (dns, dom))
+        return
+    print("SIN_RESPUESTA")
+
+if sys.argv[1] == "q":
+    consulta(sys.argv[2], sys.argv[3], int(sys.argv[4]) if len(sys.argv) > 4 else 53)
+elif sys.argv[1] == "upstream":
+    upstream(sys.argv[2], sys.argv[3], sys.argv[4])
+elif sys.argv[1] == "dhcp":
+    dhcp(sys.argv[2])
+PYDNS
+D_DB="$DVELAZQUEZ/scripts/bd/dvelazquez.db"
+D_CONF=$(mktemp); cp -a "$DVELAZQUEZ/scripts/gestio/dns.conf" "$D_CONF"
+D_COPIA=$(mktemp -d)
+[ -d /var/lib/dvelazquez/dns ] && mv /var/lib/dvelazquez/dns "$D_COPIA/dades"
+D_DHCP=$(sqlite3 "$D_DB" ".mode insert dhcp" "SELECT * FROM dhcp;"; sqlite3 "$D_DB" ".mode insert dhcp_reserva" "SELECT * FROM dhcp_reserva;")
+D_PC5_IPS=$(pc pc5 ip -4 -o addr show dev eth0 | awk '{print $4}')
+D_PC5_GW=$(pc pc5 ip -4 route show default | awk '{print $3; exit}')
+# Las listas de pruebas: una buena, una con líneas maliciosas y una sin ningún dominio
+D_WWW=$(mktemp -d); chmod 755 "$D_WWW"
+cat > "$D_WWW/llista1.txt" <<'L'
+# Lista de pruebas (formato hosts y otros)
+0.0.0.0 ads.proves8o.test
+127.0.0.1 tracker.proves8o.test
+0.0.0.0 permes.proves8o.test
+||adblock.proves8o.test^
+*.wild.proves8o.test
+L
+cat > "$D_WWW/mala.txt" <<'L'
+0.0.0.0 mal1.proves8o.test
+0.0.0.0 bo.proves8o.test # comentario al final
+evil.proves8o.test/#
+server=/injectat.proves8o.test/6.6.6.6
+address=/injectat2.proves8o.test/6.6.6.6
+conf-file=/etc/shadow
+0.0.0.0 espai .proves8o.test
+injectat3.proves8o.test#
+6.6.6.6 injectat4.proves8o.test
+-injectat5.proves8o.test
+mal2.proves8o.test
+l
+L
+printf 'server=/a.proves8o.test/6.6.6.6\n<script>\n../../etc/passwd\n' > "$D_WWW/buida.txt"
+chmod 644 "$D_WWW"/*.txt
+rm -f /tmp/proves-dns-up.log
+pc isp python3 /tmp/proves-dns.py upstream 203.0.113.1 5300 /tmp/proves-dns-up.log >/dev/null 2>&1 &
+D_UP=$!
+pc isp python3 -m http.server 8053 --bind 203.0.113.1 --directory "$D_WWW" >/dev/null 2>&1 &
+D_HTTP=$!
+printf 'URL_OISD_SMALL=http://203.0.113.1:8053/llista1.txt\nURL_URLHAUS=http://203.0.113.1:8053/mala.txt\n' > /run/dvelazquez/dns_proves
+chmod 644 /run/dvelazquez/dns_proves
+sleep 1
+q() { pc "$1" python3 /tmp/proves-dns.py q "$2" "$3"; }
+enc() { printf '%s' "$1" | od -An -tx1 | tr -d ' \n' | sed 's/../%&/g'; }
+# VLAN de pc1 (la de su puerta de enlace) y la de pc5 (la sin etiquetar de port5)
+D_GW1=$(pc pc1 ip -4 route show default | awk '{print $3; exit}'); D_GW1=${D_GW1:-10.0.1.1}
+D_IF1=$(cli gestio dns vlans | awk -F'|' -v g="$D_GW1" '$2 == g {print $1; exit}')
+D_P1=${D_GW1%.*}
+IFS='|' read -r _ _ _ _ D_VID5 _ D_BR5 _ <<< "$(cli lan configurar bridge mostrar ports | grep '^port5|')"
+D_IF5="${D_BR5:-br0}.$D_VID5"
+D_GW5=$(cli gestio dns vlans | awk -F'|' -v i="$D_IF5" '$1 == i {print $2; exit}')
+D_P5=${D_GW5%.*}
+D_WAN=$(ip -4 -o addr show dev wan0 | awk '{print $4}' | cut -d/ -f1 | head -n 1)
+
+# Configuración y validación (de fábrica: desactivado, OISD small, bloqueo con 0.0.0.0)
+install -m 644 "$DVELAZQUEZ/scripts/config/fabrica/dns.conf" "$DVELAZQUEZ/scripts/gestio/dns.conf"
+comprova "DNS local: de fábrica desactivado, con bloqueo (0.0.0.0) y OISD small" bash -c "grep -qx 'actiu|0' <<< \"\$1\" && grep -qx 'bloqueig|1' <<< \"\$1\" && grep -qx 'resposta|nul' <<< \"\$1\" && grep -qx 'llistes|oisd-small' <<< \"\$1\" && grep -qx 'domini|lan' <<< \"\$1\"" _ "$(cli gestio dns mostrar)"
+comprova "DNS local: VLANs de pc1 ($D_IF1, $D_GW1) y de pc5 ($D_IF5, $D_GW5) encontradas" test -n "$D_IF1" -a -n "$D_GW5"
+for a in "servidors=1.1.1.1;reboot" "servidors=0.0.0.0" "servidors=1.1.1.1#99999" "domini=a/b" "domini=local" "bloqueig=2" "resposta=redirigir" "llistes=desconeguda" "vlans=$D_IF1:tot" "vlans=$D_IF1:no,$D_IF1:dns" "registre=si" "clau=1"; do
+	comprova "DNS local: valor no válido rechazado ($a)" grep -q '^Error' <<< "$(cli gestio dns guardar "$a")"
+done
+comprova "DNS local: lista propia http:// rechazada (solo HTTPS)" grep -q '^Error' <<< "$(cli gestio dns url afegir "$(enc http://203.0.113.1:8053/llista1.txt)")"
+comprova "DNS local: lista propia con ?consulta rechazada" grep -q '^Error' <<< "$(cli gestio dns url afegir "$(enc 'https://ejemplo.org/l.txt?a=1')")"
+for d in "a/b.com" "-mal.com" "con espacio.com" "x.123" "solo"; do
+	comprova "DNS local: dominio propio no válido rechazado ($d)" grep -q '^Error' <<< "$(cli gestio dns permetre "$(enc "$d")")"
+done
+comprova "DNS local: no se puede bloquear un nombre del dominio local" grep -q '^Error: .*dominio local' <<< "$(cli gestio dns bloquejar router.lan)"
+comprova_no "DNS local: nada de lo rechazado ha llegado a dns.conf" bash -c "grep -v '^#' '$DVELAZQUEZ/scripts/gestio/dns.conf' | grep -qE ';|reboot|:tot|desconeguda|http:|espacio|99999|redirigir'"
+
+# Activar con el DNS de Internet simulado y las listas de pruebas
+r=$(cli gestio dns guardar "servidors=203.0.113.1#5300" domini=lan bloqueig=1 resposta=nul registre=1 llistes=oisd-small,urlhaus vlans=)
+comprova "DNS local: guardar la configuración" grep -q '^OK Configuración del DNS local guardada' <<< "$r"
+r=$(cli gestio dns activar)
+comprova "DNS local: activar" grep -q '^OK DNS local activado' <<< "$r"
+comprova "DNS local: unidad dvelazquez-dns en marcha" systemctl is-active --quiet dvelazquez-dns
+D_PID=$(systemctl show -p MainPID --value dvelazquez-dns)
+D_ESCOLTA=$(ss -Hlnup 'sport = :53' | grep "pid=$D_PID," | awk '{print $4}' | sed 's/%[^:]*//; s/:53$//' | sort -u)
+comprova "DNS local: escucha en la IP del router de cada VLAN ($D_GW1)" grep -qx "$D_GW1" <<< "$D_ESCOLTA"
+comprova_no "DNS local: nunca en 0.0.0.0, en todas las interfaces ni en la WAN ($D_WAN)" grep -qE "^(0\.0\.0\.0|\*|\[::\]|$D_WAN)$" <<< "$D_ESCOLTA"
+comprova "DNS local: systemd-resolved (127.0.0.53) no se toca" bash -c "! systemctl is-active --quiet systemd-resolved || ss -Hlnu 'sport = :53' | grep -q '127.0.0.53'"
+comprova "DNS local: cortafuegos propio (tabla inet dvelazquez_dns) cargado" nft list table inet dvelazquez_dns
+comprova "DNS local: temporizador diario de las listas" systemctl is-active --quiet dvelazquez-dns-llistes.timer
+r=$(cli gestio dns llistes actualitzar)
+comprova "DNS local: descarga las 2 listas (curl, archivo de pruebas)" grep -q '^OK 2 lista(s) actualizada(s)' <<< "$r"
+L=$(cli gestio dns llistes)
+comprova "DNS local: OISD small (lista de pruebas) con sus 5 dominios (hosts, ||dominio^, *.dominio)" grep -qE '^oisd-small\|[^|]*\|[^|]*\|1\|coneguda\|[0-9]+\|ok\|[0-9]+\|5\|0\|' <<< "$L"
+comprova "DNS local: la lista maliciosa: solo 3 dominios válidos y 10 líneas descartadas" grep -qE '^urlhaus\|[^|]*\|[^|]*\|1\|coneguda\|[0-9]+\|ok\|[0-9]+\|3\|10\|' <<< "$L"
+D_BLOQ=/var/lib/dvelazquez/dns/bloqueig.conf
+comprova "DNS local: la configuración compilada solo tiene líneas address=/dominio/# (nada de la lista maliciosa)" bash -c "test -s $D_BLOQ && ! grep -qvE '^address=/[a-z0-9_.-]+/#\$' $D_BLOQ && ! grep -qE 'injectat|6\.6\.6\.6|conf-file|shadow|evil' $D_BLOQ"
+comprova "DNS local: la lista compilada solo la lee root" test "$(stat -c '%U %a' $D_BLOQ)" = "root 600"
+
+# Consultas desde pc1 (VLAN $D_IF1)
+comprova "pc1: router.lan → $D_GW1 (la IP del router en su VLAN)" test "$(q pc1 "$D_GW1" router.lan)" = "NOERROR $D_GW1"
+comprova "pc1: un dominio de Internet se reenvía al DNS de Internet (simulado: 198.51.100.7)" test "$(q pc1 "$D_GW1" www.proves8o.test)" = "NOERROR 198.51.100.7"
+comprova "el DNS de Internet ha recibido la consulta reenviada" grep -qx 'www.proves8o.test' /tmp/proves-dns-up.log
+comprova "pc1: dominio de la lista bloqueado → 0.0.0.0" test "$(q pc1 "$D_GW1" ads.proves8o.test)" = "NOERROR 0.0.0.0"
+comprova "pc1: sus subdominios también (x.ads...)" test "$(q pc1 "$D_GW1" x.ads.proves8o.test)" = "NOERROR 0.0.0.0"
+comprova "pc1: *.wild y ||adblock^ bloqueados" bash -c "test \"\$(ip netns exec pc1 python3 /tmp/proves-dns.py q $D_GW1 a.wild.proves8o.test)\" = 'NOERROR 0.0.0.0' && test \"\$(ip netns exec pc1 python3 /tmp/proves-dns.py q $D_GW1 adblock.proves8o.test)\" = 'NOERROR 0.0.0.0'"
+comprova "pc1: dominios válidos de la lista maliciosa bloqueados (mal1, mal2, bo)" bash -c "for d in mal1 mal2 bo; do test \"\$(ip netns exec pc1 python3 /tmp/proves-dns.py q $D_GW1 \$d.proves8o.test)\" = 'NOERROR 0.0.0.0' || exit 1; done"
+comprova "pc1: la línea server=/injectat.../6.6.6.6 no ha llegado a dnsmasq (se reenvía normal)" test "$(q pc1 "$D_GW1" injectat.proves8o.test)" = "NOERROR 198.51.100.7"
+comprova_no "lo bloqueado no se pregunta a Internet" grep -qE '^(x\.)?ads\.proves8o\.test$' /tmp/proves-dns-up.log
+r=$(cli gestio dns guardar resposta=nxdomain)
+comprova "respuesta «no existe»: ads.proves8o.test → NXDOMAIN" test "$(q pc1 "$D_GW1" ads.proves8o.test)" = "NXDOMAIN -"
+cli gestio dns guardar resposta=nul >/dev/null
+comprova "respuesta 0.0.0.0 otra vez" test "$(q pc1 "$D_GW1" ads.proves8o.test)" = "NOERROR 0.0.0.0"
+# Permitidos y bloqueados propios
+comprova "permitir un dominio de la lista (permes.proves8o.test)" grep -q '^OK permes.proves8o.test permitido' <<< "$(cli gestio dns permetre permes.proves8o.test)"
+comprova "pc1: el permitido gana a la lista" test "$(q pc1 "$D_GW1" permes.proves8o.test)" = "NOERROR 198.51.100.7"
+cli gestio dns permetre cdn.tracker.proves8o.test >/dev/null
+comprova "pc1: permitir un subdominio deja pasar solo ese (cdn.tracker sí, tracker no)" bash -c "test \"\$(ip netns exec pc1 python3 /tmp/proves-dns.py q $D_GW1 cdn.tracker.proves8o.test)\" = 'NOERROR 198.51.100.7' && test \"\$(ip netns exec pc1 python3 /tmp/proves-dns.py q $D_GW1 tracker.proves8o.test)\" = 'NOERROR 0.0.0.0'"
+comprova "bloquear un dominio propio" grep -q '^OK propi.proves8o.test bloqueado' <<< "$(cli gestio dns bloquejar PROPI.proves8o.test)"
+comprova "pc1: el bloqueado propio → 0.0.0.0" test "$(q pc1 "$D_GW1" propi.proves8o.test)" = "NOERROR 0.0.0.0"
+cli gestio dns treure propi.proves8o.test >/dev/null
+comprova "pc1: quitado de los bloqueados → se resuelve" test "$(q pc1 "$D_GW1" propi.proves8o.test)" = "NOERROR 198.51.100.7"
+comprova "dns.conf: permitidos guardados uno por línea" bash -c "grep -qx 'DNS_PERMES=permes.proves8o.test' '$DVELAZQUEZ/scripts/gestio/dns.conf' && grep -qx 'DNS_PERMES=cdn.tracker.proves8o.test' '$DVELAZQUEZ/scripts/gestio/dns.conf'"
+
+# Una descarga que falla conserva la lista anterior
+printf 'URL_OISD_SMALL=http://203.0.113.1:8053/llista1.txt\nURL_URLHAUS=http://203.0.113.1:8053/no-existeix.txt\n' > /run/dvelazquez/dns_proves
+r=$(cli gestio dns llistes actualitzar)
+comprova "lista que falla (404): error que dice que se conserva la anterior" bash -c "grep -q '^Error: 1 lista(s) actualizada(s), 1 con error (se conserva la anterior)' <<< \"\$1\" && grep -q 'urlhaus: el servidor contesta con error' <<< \"\$1\"" _ "$r"
+comprova "pc1: lo de la lista que falla sigue bloqueado (mal1)" test "$(q pc1 "$D_GW1" mal1.proves8o.test)" = "NOERROR 0.0.0.0"
+comprova "llistes: urlhaus con error y sus 3 dominios de antes" grep -qE '^urlhaus\|[^|]*\|[^|]*\|1\|coneguda\|[0-9]+\|error\|[0-9]+\|3\|' <<< "$(cli gestio dns llistes)"
+printf 'URL_OISD_SMALL=http://203.0.113.1:8053/llista1.txt\nURL_URLHAUS=http://203.0.113.1:8053/buida.txt\n' > /run/dvelazquez/dns_proves
+r=$(cli gestio dns llistes actualitzar)
+comprova "lista sin ningún dominio válido: error y se conserva la anterior" bash -c "grep -q 'urlhaus: la lista no tiene ningún dominio válido' <<< \"\$1\" && test \"\$(ip netns exec pc1 python3 /tmp/proves-dns.py q $D_GW1 mal1.proves8o.test)\" = 'NOERROR 0.0.0.0'" _ "$r"
+comprova "servicios: la última descarga falló → Error en las listas" grep -q '^dns_llistes|DNS local: listas de bloqueo|error|' <<< "$(cli config serveis)"
+printf 'URL_OISD_SMALL=http://203.0.113.1:8053/llista1.txt\nURL_URLHAUS=http://203.0.113.1:8053/mala.txt\n' > /run/dvelazquez/dns_proves
+cli gestio dns llistes actualitzar >/dev/null
+comprova "servicios: DNS local Activo y listas Activo" bash -c "grep -q '^dns|DNS local (dnsmasq)|actiu|' <<< \"\$1\" && grep -q '^dns_llistes|DNS local: listas de bloqueo|actiu|' <<< \"\$1\"" _ "$(cli config serveis)"
+
+# Nombres locales: reservas DHCP y concesiones (dhcp-script)
+r=$(cli lan dhcp reservar 02:00:00:8a:00:01 "$D_P1.77" plc1)
+comprova "reserva DHCP plc1 ($D_P1.77) → nombre local plc1.lan" grep -qx "$D_P1.77|plc1.lan" <<< "$(cli gestio dns noms)"
+comprova "pc1: plc1.lan → $D_P1.77" test "$(q pc1 "$D_GW1" plc1.lan)" = "NOERROR $D_P1.77"
+comprova "pc1: un nombre local que no existe no se pregunta a Internet (NXDOMAIN)" bash -c "test \"\$(ip netns exec pc1 python3 /tmp/proves-dns.py q $D_GW1 noexisteix.lan)\" = 'NXDOMAIN -' && ! grep -q 'noexisteix' /tmp/proves-dns-up.log"
+"$DVELAZQUEZ/scripts/gestio/dns_dhcp" add 02:00:00:8a:00:02 "$D_P1.78" sensor-7
+comprova "concesión DHCP nueva (dhcp-script add) → sensor-7.lan" test "$(q pc1 "$D_GW1" sensor-7.lan)" = "NOERROR $D_P1.78"
+"$DVELAZQUEZ/scripts/gestio/dns_dhcp" add 02:00:00:8a:00:03 "$D_P1.79" 'x;reboot'
+"$DVELAZQUEZ/scripts/gestio/dns_dhcp" add 02:00:00:8a:00:04 "$D_P1.80" 'plc1'
+comprova "nombre de equipo con caracteres raros no entra; la reserva gana al nombre que dice el equipo" bash -c "! grep -qE 'reboot|$D_P1\.79|$D_P1\.80' <<< \"\$1\" && grep -qx '$D_P1.77|plc1.lan' <<< \"\$1\"" _ "$(cli gestio dns noms)"
+"$DVELAZQUEZ/scripts/gestio/dns_dhcp" del 02:00:00:8a:00:02 "$D_P1.78" sensor-7
+comprova "concesión liberada (dhcp-script del) → sensor-7.lan desaparece" test "$(q pc1 "$D_GW1" sensor-7.lan)" = "NXDOMAIN -"
+comprova "el servidor DHCP avisa al DNS local (dhcp-script)" grep -qx "dhcp-script=$DVELAZQUEZ/scripts/gestio/dns_dhcp" /run/dvelazquez/dhcp.conf
+
+# DHCP: las VLANs que usan el DNS local reciben la IP del router como DNS
+D_DNS5=$(cli lan dhcp mostrar | awk -F'|' -v i="$D_IF5" '$1 == i {print $6}')
+cli lan dhcp mostrar | grep -q "^$D_IF5|1|" || cli lan dhcp guardar "$D_VID5" 1 "$D_P5.200" "$D_P5.210" 1 "${D_DNS5:-1.1.1.1}" >/dev/null
+D_DNS5=$(cli lan dhcp mostrar | awk -F'|' -v i="$D_IF5" '$1 == i {print $6}')
+comprova "DHCP: dhcp.conf da la IP del router como DNS en $D_IF5" grep -qx "dhcp-option=tag:${D_IF5//./_},option:dns-server,$D_GW5" /run/dvelazquez/dhcp.conf
+# Las opciones de la concesión las apunta un script de dhcpcd (un socket UDP
+# normal no recibe la respuesta en una interfaz sin IP: dhcpcd usa sockets de bajo nivel)
+printf '#!/bin/sh\ncase "$reason" in BOUND|REBOOT|RENEW) echo "dns=$new_domain_name_servers domini=$new_domain_name" > /tmp/proves-dhcp-opcions ;; esac\n' > /tmp/proves-dhcp-hook.sh
+chmod 755 /tmp/proves-dhcp-hook.sh; rm -f /tmp/proves-dhcp-opcions /var/lib/dhcpcd/eth0*.lease*
+pc pc5 ip -4 addr flush dev eth0
+timeout 25 ip netns exec pc5 sh -c 'mount -t tmpfs tmpfs /run/dhcpcd && exec dhcpcd -1 -4 -t 12 -c /tmp/proves-dhcp-hook.sh -L eth0' >/dev/null 2>&1
+D_IP5=$(pc pc5 ip -4 -br addr show dev eth0 | awk '{print $3}')
+comprova "DHCP: pc5 (port5, $D_IF5) recibe en la concesión DNS=$D_GW5 y dominio lan" test "$(cat /tmp/proves-dhcp-opcions 2>/dev/null)" = "dns=$D_GW5 domini=lan"
+rm -f /tmp/proves-dhcp-hook.sh /tmp/proves-dhcp-opcions
+comprova "pc5 recibe IP por DHCP ($D_IP5) y le contesta su router ($D_GW5)" test "$(q pc5 "$D_GW5" router.lan)" = "NOERROR $D_GW5"
+if [ "$D_IF5" != "$D_IF1" ]; then
+	comprova "pc1 no puede usar la IP del router de otra VLAN ($D_GW5): sin respuesta" test "$(q pc1 "$D_GW5" router.lan)" = "SIN_RESPUESTA"
+fi
+# Por VLAN: sin bloqueo (otra instancia) y sin el DNS del router
+r=$(cli gestio dns guardar "vlans=$D_IF5:dns")
+comprova "VLAN $D_IF5 sin bloqueo: unidad dvelazquez-dns-sensefiltre en marcha" systemctl is-active --quiet dvelazquez-dns-sensefiltre
+comprova "pc5 ($D_IF5, sin bloqueo): ads.proves8o.test se resuelve" test "$(q pc5 "$D_GW5" ads.proves8o.test)" = "NOERROR 198.51.100.7"
+comprova "pc5 (sin bloqueo): los nombres locales siguen (plc1.lan)" test "$(q pc5 "$D_GW5" plc1.lan)" = "NOERROR $D_P1.77"
+[ "$D_IF5" != "$D_IF1" ] && comprova "pc1 (con bloqueo) sigue bloqueado" test "$(q pc1 "$D_GW1" ads.proves8o.test)" = "NOERROR 0.0.0.0"
+r=$(cli gestio dns guardar "vlans=$D_IF5:no")
+comprova "VLAN $D_IF5 sin el DNS del router: el DHCP vuelve a dar sus DNS ($D_DNS5)" test "$(pc pc5 python3 /tmp/proves-dns.py dhcp eth0)" = "dns=$D_DNS5 domini=-"
+comprova "VLAN $D_IF5 sin el DNS del router: no contesta en $D_GW5" test "$(q pc5 "$D_GW5" router.lan)" = "SIN_RESPUESTA"
+comprova "sin VLANs sin bloqueo: la otra instancia se para" bash -c "! systemctl is-active --quiet dvelazquez-dns-sensefiltre"
+cli gestio dns guardar vlans= >/dev/null
+
+# Desde la WAN: nunca (ni a la IP de la WAN ni a la de una VLAN)
+pc isp ip route replace "$D_P1.0/24" via "$D_WAN"
+n0=$(nft list chain inet dvelazquez_dns consulta | grep 'desde otra interfaz' | grep -o 'packets [0-9]*' | awk '{print $2}')
+comprova "desde la WAN: la IP del router en una VLAN ($D_GW1) no contesta" test "$(q isp "$D_GW1" router.lan)" = "SIN_RESPUESTA"
+n1=$(nft list chain inet dvelazquez_dns consulta | grep 'desde otra interfaz' | grep -o 'packets [0-9]*' | awk '{print $2}')
+comprova "desde la WAN: lo descarta el cortafuegos del DNS local ($n0 → $n1 paquetes)" test "${n1:-0}" -gt "${n0:-0}"
+comprova "desde la WAN: la IP de la WAN ($D_WAN) no contesta" test "$(q isp "$D_WAN" router.lan)" = "SIN_RESPUESTA"
+pc isp ip route del "$D_P1.0/24" 2>/dev/null
+
+# Estadísticas
+sleep 1
+E=$(cli gestio dns estadistiques)
+comprova "estadísticas: consultas, bloqueadas y el dominio más bloqueado" bash -c "grep -qE '^consultes\|[1-9]' <<< \"\$1\" && grep -qE '^bloquejades\|[1-9]' <<< \"\$1\" && grep -qE '^top\|ads\.proves8o\.test\|[1-9]' <<< \"\$1\" && grep -qE '^client\|[0-9.]+\|[1-9]' <<< \"\$1\"" _ "$E"
+comprova "estadísticas: el registro de consultas solo lo lee root" bash -c "test \"\$(stat -c '%U %a' /var/log/dvelazquez/dns)\" = 'root 750' && test -z \"\$(find /var/log/dvelazquez/dns -type f -perm /o+r)\""
+comprova "estadísticas: es una consulta (C) en el DEBUG-LOG" grep -qE '\|REQ\|[0-9]+\|C\|\|gestio dns estadistiques' /var/log/dvelazquez/debug.log
+comprova "DEBUG-LOG: actualizar las listas es una acción (A)" grep -qE '\|REQ\|[0-9]+\|A\|\|gestio dns llistes actualitzar' /var/log/dvelazquez/debug.log
+cli gestio dns registre esborrar >/dev/null
+comprova "vaciar las estadísticas" grep -qE '^consultes\|0' <<< "$(cli gestio dns estadistiques)"
+
+# Paquete de configuración
+P8=/tmp/proves-dns.tgz; cli config exportar $P8 >/dev/null
+comprova "paquete: lleva dns.conf con los permitidos" bash -c "tar -xzOf $P8 dns.conf | grep -qx 'DNS_PERMES=permes.proves8o.test'"
+for l in 'DNS_SERVIDORS=1.1.1.1;reboot' 'DNS_PERMES=a.com/#' 'DNS_URL=http://ejemplo.org/l.txt' 'DNS_DOMINI=$(id)' 'DNS_BLOQUEJAT=a b.com' 'DNS_EXTRA=1' 'conf-file=/etc/shadow'; do
+	TD=$(mktemp -d); tar -xzf $P8 -C "$TD"; printf '%s\n' "$l" >> "$TD/dns.conf"; (cd "$TD" && tar -czf /tmp/proves-dns-mal.tgz -- *)
+	comprova "paquete con dns.conf manipulado rechazado ($l)" grep -q '^Error: dns.conf no válido' <<< "$(cli config importar comprovar /tmp/proves-dns-mal.tgz)"
+	rm -rf "$TD"
+done
+rm -f $P8 /tmp/proves-dns-mal.tgz
+
+# Web
+pag=$(web gestio/gestio_dns.cgi)
+comprova "web: página DNS local con estado, configuración, VLANs, listas, propios y estadísticas" bash -c "for i in estat form-dns vlans llistes propis estadistiques noms; do grep -q \"id=\\\"\$i\\\"\" <<< \"\$1\" || exit 1; done" _ "$pag"
+comprova "web: listas con su última descarga y dominios; permitidos y nombres locales" bash -c "grep -q '203.0.113.1:8053/llista1.txt' <<< \"\$1\" && grep -q 'permes.proves8o.test' <<< \"\$1\" && grep -q 'plc1.lan' <<< \"\$1\"" _ "$pag"
+comprova "web: menú de Gestión con DNS local" grep -q 'gestio_dns.cgi#llistes' <<< "$(web gestio/gestio-menu.cgi)"
+comprova "web: la página DHCP avisa de que la VLAN recibe el DNS del router" grep -q 'Con el DNS local activado, esta VLAN recibe como DNS el router' <<< "$(web lan/lan_dhcp.cgi)"
+r=$(web_post gestio/gestio_dns.cgi "accio=bloquejar&domini=web.proves8o.test")
+comprova "web: bloquear un dominio (303) y queda bloqueado" bash -c "grep -q '^303' <<< \"\$1\" && test \"\$(ip netns exec pc1 python3 /tmp/proves-dns.py q $D_GW1 web.proves8o.test)\" = 'NOERROR 0.0.0.0'" _ "$r"
+r=$(web_post gestio/gestio_dns.cgi "accio=permetre&domini=%3Cscript%3Ealert(1)%3C%2Fscript%3E")
+comprova "web: un dominio con <script> se rechaza (303 con error) y no llega a dns.conf" bash -c "grep -q '^303 .*e=%45%72%72%6f%72' <<< \"\$1\" && ! grep -q 'script' '$DVELAZQUEZ/scripts/gestio/dns.conf'" _ "$r"
+comprova_no "web: el mensaje de la URL se pinta escapado" grep -q '<script>alert' <<< "$(web 'gestio/gestio_dns.cgi?e=%3Cscript%3Ealert%281%29%3C%2Fscript%3E')"
+comprova "web: sin el mismo origen se rechaza" bash -c "grep -q 'origen no válido' <<< \"\$(curl -s -b \"\$1\" --data 'accio=bloquejar&domini=csrf.proves8o.test' '$WEB/gestio/gestio_dns.cgi')\" && ! grep -q 'csrf.proves8o.test' '$DVELAZQUEZ/scripts/gestio/dns.conf'" _ "$(sessio "$AUTH")"
+
+# LAN: arranca y para el DNS local
+cli lan reiniciar >/dev/null 2>&1
+comprova "lan reiniciar: el DNS local vuelve a arrancar y contesta" bash -c "systemctl is-active --quiet dvelazquez-dns && test \"\$(ip netns exec pc1 python3 /tmp/proves-dns.py q $D_GW1 ads.proves8o.test)\" = 'NOERROR 0.0.0.0'"
+comprova "desinstalación: para el DNS local y borra su tabla" bash -c "grep -q 'dvelazquez-dns-llistes.timer' '$DVELAZQUEZ/install/uninstall_dvz' && grep -q 'inet dvelazquez_dns' '$DVELAZQUEZ/install/uninstall_dvz'"
+comprova "instalador: conserva dns.conf al reinstalar" grep -q 'scripts/gestio/dns.conf' "$DVELAZQUEZ/install/install_variables.conf"
+
+# Desactivar
+r=$(cli gestio dns desactivar)
+comprova "desactivar: para las unidades, el cortafuegos y los temporizadores" bash -c "! systemctl is-active --quiet dvelazquez-dns && ! systemctl is-active --quiet dvelazquez-dns-llistes.timer && ! nft list table inet dvelazquez_dns >/dev/null 2>&1"
+comprova "desactivar: el DHCP vuelve a dar los DNS de la VLAN y sin dhcp-script" bash -c "grep -qx 'dhcp-option=tag:${D_IF5//./_},option:dns-server,$D_DNS5' /run/dvelazquez/dhcp.conf && ! grep -q '^dhcp-script' /run/dvelazquez/dhcp.conf"
+
+# Limpieza: todo como estaba
+kill "$D_UP" "$D_HTTP" 2>/dev/null; wait "$D_UP" "$D_HTTP" 2>/dev/null
+pkill -f '/tmp/proves-dns.py upstream' 2>/dev/null
+cli gestio dns aturar >/dev/null
+install -m 644 "$D_CONF" "$DVELAZQUEZ/scripts/gestio/dns.conf"; rm -f "$D_CONF"
+rm -rf /var/lib/dvelazquez/dns /var/log/dvelazquez/dns
+[ -d "$D_COPIA/dades" ] && mv "$D_COPIA/dades" /var/lib/dvelazquez/dns
+rm -rf "$D_COPIA" "$D_WWW"
+rm -f /run/dvelazquez/dns_proves /tmp/proves-dns.py /tmp/proves-dns-up.log
+sqlite3 "$D_DB" "DELETE FROM dhcp; DELETE FROM dhcp_reserva;"
+[ -n "$D_DHCP" ] && sqlite3 "$D_DB" <<< "$D_DHCP"
+cli lan dhcp aplicar >/dev/null
+cli gestio dns aplicar >/dev/null
+pc pc5 ip -4 addr flush dev eth0
+for a in $D_PC5_IPS; do pc pc5 ip addr add "$a" dev eth0; done
+[ -n "$D_PC5_GW" ] && pc pc5 ip route replace default via "$D_PC5_GW" 2>/dev/null
 
 ######################################################################
 seccio "9. Reiniciar y detener"

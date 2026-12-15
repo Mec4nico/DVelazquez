@@ -118,7 +118,7 @@ Se ejecuta siempre con `sudo bash install/install_dvz [opción]` desde la carpet
 |---|---|---|
 | *(ninguna)* | Instalación completa: paquetes, ficheros, usuario web, Apache + HTTPS, servicios, configuración de fábrica (si es nueva) y diagnóstico. | Primera instalación y **actualizar** (`git pull` y otra vez). Conserva la configuración, la guardada y los usuarios. |
 | `-a` | Solo instala los paquetes con `apt` (lista `APPS` de `install_variables.conf`). | Si falta algún programa (lo dice el diagnóstico). |
-| `-f` | Solo copia los ficheros a `/usr/local/DVelazquez`, conservando la base de datos y los `.conf` en uso (`wan.conf`, `bridge.conf`, `tftp.conf`, `vpn.conf`, `firewall.conf`). | Actualizar solo el código. Después reinicia el servicio con `-s`. |
+| `-f` | Solo copia los ficheros a `/usr/local/DVelazquez`, conservando la base de datos y los `.conf` en uso (`wan.conf`, `bridge.conf`, `tftp.conf`, `vpn.conf`, `firewall.conf`, `ddns.conf`, `dns.conf`). | Actualizar solo el código. Después reinicia el servicio con `-s`. |
 | `-w` | Solo configura el sitio web de Apache (puertos, `APACHE_IPS`, login, HTTPS). | Tras cambiar `APACHE_IPS` o los puertos en `install_variables.conf`. |
 | `-u` | Solo configura la autenticación web (usuario inicial `AUTH_USUARI` / `AUTH_CONTRASENYA`). | Si has perdido el acceso a la web. |
 | `-s` | Solo instala los servicios `dvelazquez_srv` (y lo arranca) y `dvelazquez-arranque` (al encender el PC). | Tras `-f`, o si el servicio no arranca. |
@@ -141,7 +141,7 @@ DVelázquez convierte un PC con Ubuntu 24.04 y varias tarjetas de red en un rout
 - **Enrutar**: reenvío IPv4 y NAT de las VLANs hacia la WAN.
 - **Web** de administración por **HTTPS** con página de login y usuarios.
 - **Firewall**: cortafuegos con **nftables**: consulta del motor, las tablas y las reglas cargadas, y **Conexiones**, un mapa de las IPs que hacen peticiones al router con listas para bloquearlas o marcarlas de confianza y bloqueo automático de escaneos.
-- **Gestión**: servicios del propio router: el **TFTP** para bajar y subir la configuración (solo desde la VLAN Admin) y copiar la de un switch TP-Link Omada, una **VPN WireGuard** para entrar a la red desde Internet y **DNS dinámico** (DuckDNS) para tener un nombre fijo.
+- **Gestión**: servicios del propio router: el **TFTP** para bajar y subir la configuración (solo desde la VLAN Admin) y copiar la de un switch TP-Link Omada, una **VPN WireGuard** para entrar a la red desde Internet, **DNS dinámico** (DuckDNS) para tener un nombre fijo y un **DNS local** que da nombre a los equipos y bloquea publicidad y malware.
 - **Monitor**: lo que pasa en la red: **inventario de equipos** (todos los equipos vistos en la LAN, con su VLAN, puerto, IP, nombre y fabricante), aviso de los **equipos nuevos** gráficas de **tráfico por equipo y por VLAN** (ahora, 24 horas y 7 días) y **vigilancia** de la WAN, de Internet y de los equipos importantes (latencia, pérdida y caídas, con gráficas e historial).
 - **DEBUG-LOG**: terminal en la web con todos los comandos que ejecuta el router.
 - **Modo oscuro**: interruptor sol / luna en la barra superior.
@@ -259,7 +259,7 @@ En cada VLAN:
 | Servidor DHCP | Activat | |
 | Rango | `10.0.1.100` – `10.0.1.200` | Dentro de la red de la VLAN, sin la puerta de enlace. Deja fuera las IPs fijas. |
 | Duración | 12 h | Cada cuánto renuevan los equipos. |
-| DNS | `1.1.1.1,8.8.8.8` | La puerta de enlace (`10.0.1.1`) se envía sola. |
+| DNS | `1.1.1.1,8.8.8.8` | La puerta de enlace (`10.0.1.1`) se envía sola. Con el **DNS local** activado (paso 8c-quater), las VLANs que lo usan reciben como DNS la IP del router. |
 
 Abajo:
 
@@ -430,6 +430,41 @@ Cómo funciona:
 
 Por consola: `gestio ddns mostrar | guardar clave=valor... (token=<%XX>) | activar | desactivar | actualitzar | estat | registre`.
 
+### Paso 8c-quater — Gestión → DNS local (opcional): nombres locales y bloqueo de publicidad y malware
+
+Con el **DNS local** el router es el servidor DNS de la LAN, como un Pi-hole, pfBlockerNG o el *adblock* de OpenWrt:
+
+- **Nombres locales**: el router (`router.lan`), las **reservas DHCP** con nombre y los equipos que piden IP por DHCP diciendo su nombre (p. ej. `plc1.lan`). El dominio (`lan`) se cambia en la configuración y nunca se pregunta a Internet por él.
+- **Reenvía** lo demás a los servidores DNS de Internet que elijas (`1.1.1.1,9.9.9.9` por defecto) y guarda las respuestas en caché.
+- **Bloquea** los dominios de listas que se descargan solas (publicidad, rastreadores, malware) y los que añadas a mano; lo bloqueado contesta `0.0.0.0` (o *no existe*, si lo prefieres). Una lista de **permitidos** gana a las listas.
+- **Por VLAN** se elige: *DNS del router con bloqueo* (por defecto), *DNS del router sin bloqueo* o *no usa el DNS del router*.
+- **Estadísticas**: consultas, bloqueadas, dominios más bloqueados (con botón **Permitir**) y equipos que más preguntan.
+
+1. **GESTIÓN → DNS local → Activar DNS local**. A partir de ese momento el DHCP da a cada VLAN que lo usa la IP del router en esa VLAN como DNS (y el dominio local). Los equipos con IP fija: pon como DNS la puerta de enlace de su VLAN.
+2. En **Listas de bloqueo** marca las que quieras y pulsa **Guardar listas** y **Actualizar ahora** (si no, se bajan solas a los pocos minutos y después una vez al día):
+
+| Lista | Qué bloquea | URL |
+|---|---|---|
+| **OISD small** (por defecto) | Publicidad y rastreadores sin romper webs | `https://small.oisd.nl/domainswild2` |
+| OISD big | Además malware y phishing | `https://big.oisd.nl/domainswild2` |
+| StevenBlack unified | Publicidad y malware (archivo hosts) | `https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts` |
+| HaGeZi Multi LIGHT | Protección básica | `https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/light-onlydomains.txt` |
+| URLhaus (malware-filter) | Webs que reparten malware | `https://malware-filter.gitlab.io/malware-filter/urlhaus-filter-hosts.txt` |
+
+   Puedes añadir hasta 5 listas propias (solo **HTTPS**) en formato hosts (`0.0.0.0 dominio`), un dominio por línea, `*.dominio` o `||dominio^`.
+3. En **VLANs** elige qué hace cada una y, si quieres, en **Permitidos y bloqueados** añade dominios a mano.
+
+Cómo funciona:
+- Es un `dnsmasq` aparte del DHCP (que sigue sin DNS): funciona aunque ninguna VLAN tenga DHCP, y un problema con las listas no afecta al DHCP. dnsmasq no sabe filtrar por equipo, así que las VLANs **con** bloqueo las atiende `dvelazquez-dns` y las **sin** bloqueo `dvelazquez-dns-sensefiltre`, cada uno **solo en las IPs del router de sus VLANs**: nunca en la WAN ni en `0.0.0.0:53` (donde está el `systemd-resolved` de Ubuntu).
+- Un cortafuegos propio (tabla nftables `inet dvelazquez_dns`) deja preguntar a cada IP del router **solo desde su VLAN** (nunca desde la WAN ni desde otra VLAN, para que no se salte el bloqueo) y limita a 300 consultas por segundo cada equipo. Funciona aunque el firewall de DVelázquez esté desactivado.
+- Las listas las baja `curl` por HTTPS el temporizador `dvelazquez-dns-llistes` (una vez al día). Una lista de Internet **no es de fiar** (acaba dentro de la configuración de dnsmasq): cada línea se comprueba con una expresión estricta de dominio y lo demás se descarta (y se cuenta). Como mucho 40 MB y 1,5 millones de dominios por lista y 2 millones en total. El cambio es atómico y se comprueba con `dnsmasq --test`; si una descarga falla, **se sigue usando la anterior**.
+- Los nombres locales se ponen al día solos cada vez que un equipo pide o deja su IP (el DHCP avisa al DNS).
+- Las consultas, para las estadísticas, se apuntan en `/var/log/dvelazquez/dns` (solo root). El registro se recorta cada 2 minutos (como mucho unos 8 MB): las estadísticas son de lo que cabe. Se puede desactivar (**No apuntar consultas**) o vaciar.
+- Arranca y se para con la LAN. `dns.conf` (opciones, listas, VLANs, permitidos y bloqueados) va en **Guardar Config** y en el paquete del TFTP, validado línea a línea al importar. Las listas descargadas están en `/var/lib/dvelazquez/dns`.
+- Sale en **INICIO → Servicios**: *DNS local* y *DNS local: listas de bloqueo* (Error si la última descarga falló).
+
+Por consola: `gestio dns mostrar | guardar clave=valor... | activar | desactivar | aplicar | estat | vlans | llistes | llistes actualitzar [auto|fons] | url afegir|esborrar <url> | permetre|bloquejar|treure <dominio> | estadistiques [n] | registre esborrar | noms`. Claves de `guardar`: `servidors`, `domini`, `bloqueig` (0/1), `resposta` (nul/nxdomain), `llistes` (ids separados por comas), `registre` (0/1) y `vlans` (excepciones `interfaz:modo`, modo `bloqueig`, `dns` o `no`, p. ej. `vlans=br0.2:dns,br0.6:no`).
+
 ### Paso 8d — Firewall
 
 La pestaña **FIREWALL** (entre LAN y GESTIÓN) muestra el cortafuegos del router, que funciona con **nftables**:
@@ -512,7 +547,7 @@ Si has activado el **DHCP** en la VLAN (paso 7c), conecta el equipo y ya recibe 
 |---|---|
 | IP | `10.0.1.10` / `255.255.255.0` |
 | Puerta de enlace | `10.0.1.1` |
-| DNS | `1.1.1.1` o `8.8.8.8` |
+| DNS | `1.1.1.1` o `8.8.8.8` (con el **DNS local** activado: `10.0.1.1`, la puerta de enlace) |
 
 Comprueba con `ping 10.0.1.1` (router) y `ping 8.8.8.8` (Internet).
 
@@ -535,7 +570,7 @@ En **INICIO**, debajo de **Panel General**, está **Servicios**. El menú de la 
 | Grupo | Servicios |
 |---|---|
 | Panel General (mismo orden) | Internet (WAN), Enrutamiento, LAN, Firewall, VPN |
-| Red | Cliente DHCP de la WAN (`dhcpcd`), Bloqueo automático del firewall, Servidor DHCP de la LAN (`dvelazquez-dhcp`) |
+| Red | Cliente DHCP de la WAN (`dhcpcd`), Bloqueo automático del firewall, Servidor DHCP de la LAN (`dvelazquez-dhcp`), DNS local (`dvelazquez-dns`) y sus listas de bloqueo (`dvelazquez-dns-llistes.timer`) |
 | Gestión interna | Servidor TFTP (`dvelazquez-tftp`), aplicación automática (`dvelazquez-tftp-auto.path`), TFTP de la copia de un switch (`dvelazquez-tftp-switch`), DNS dinámico (`dvelazquez-ddns.timer`) |
 | Monitor | Inventario de equipos (`dvelazquez-equips.timer`), tráfico por equipo y por VLAN (`dvelazquez-trafic.timer`), vigilancia (`dvelazquez-vigila.timer`) |
 | Sistema | `dvelazquez_srv`, arranque al encender (`dvelazquez-arranque`), Apache, NetworkManager y el `tftpd-hpa` del sistema (estos dos deben estar parados mientras el router funciona) |
@@ -670,4 +705,5 @@ La versión instalada se ve en la barra superior de la web. Los cambios de cada 
 
 - La web va por **HTTPS** (solo TLS 1.2 y 1.3) con certificado autofirmado: el puerto 80 solo redirige y nunca pide la contraseña, así que usuario y contraseña viajan siempre cifrados. La clave privada está en `/etc/dvelazquez/tls/dvelazquez.key` (solo root) y se conserva al reinstalar.
 - **Firewall → Conexiones**: activa el **bloqueo automático** si el router da a Internet, y pon en **Confianza** tu red de administración para no quedarte fuera. Los bloqueos son solo IPv4.
+- **DNS local** (GESTIÓN → DNS local): solo contesta en las IPs del router de las VLANs que lo usan y su cortafuegos descarta las consultas que llegan por la WAN. Las listas se descargan por HTTPS y cada línea se valida antes de usarla. El registro de consultas dice qué equipo visita qué dominio: si no quieres guardarlo, elige **No apuntar consultas**.
 - **VPN** (GESTIÓN → VPN): el puerto UDP de WireGuard no contesta a quien no tenga una clave válida. Quien tenga el `.conf` o el QR de un cliente puede entrar: si se pierde un equipo, **desactiva o borra ese cliente**. Desde la VPN el puerto 1234 del servicio está siempre cerrado, y cada cliente solo llega a lo que le hayas marcado.

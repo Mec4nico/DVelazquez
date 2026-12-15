@@ -2,6 +2,7 @@
 
 ######################################################################
 ###  Servidor DHCP de la LAN (dnsmasq, solo DHCP: sin DNS)
+###  (el DNS local es otro dnsmasq: Gestión → DNS local, gestio_dns)
 ######################################################################
 #
 # Como en un router con switch gestionado, el DHCP es por red: cada interfaz
@@ -285,7 +286,8 @@ fnc_dhcp_aturar() {
 # Genera la configuración de dnsmasq y (re)arranca el servidor si hace falta
 fnc_dhcp_aplicar() {
 	local iface actiu inici fi hores dns xarxa_cidr gw xarxa broadcast mascara prefix tag
-	local mac ip nom n=0 conf
+	local mac ip nom n=0 conf dns_vlan d_iface d_ip d_dom
+	local -A dns_local=()
 
 	# Sin LAN no hay interfaces donde servir
 	if ! ip link show br0 &>/dev/null; then
@@ -303,6 +305,16 @@ dhcp-authoritative
 dhcp-leasefile=$DHCP_LEASES
 log-facility=-
 "
+	# DNS local activado (Gestión → DNS local): las VLANs que lo usan reciben la
+	# IP del router como DNS y el dominio local; cada cambio de concesión pone al
+	# día los nombres locales (dhcp-script)
+	if [ -f "$DIR_GESTIO/gestio_dns" ]; then
+		while IFS='|' read -r d_iface d_ip d_dom; do
+			[ -n "$d_iface" ] && fnc_valida_ip "$d_ip" && dns_local[$d_iface]="$d_ip|$d_dom"
+		done < <(source "$DIR_GESTIO/gestio_dns"; fnc_dns_dhcp 2>/dev/null)
+		[ ${#dns_local[@]} -gt 0 ] && [ -f "$DIR_GESTIO/dns_dhcp" ] && conf+="dhcp-script=$DIR_GESTIO/dns_dhcp
+"
+	fi
 	while IFS='|' read -r iface actiu inici fi hores dns; do
 		[ "$actiu" = "1" ] || continue
 		# Solo interfaces creadas (una interfaz nueva se activa al reiniciar la LAN)
@@ -310,15 +322,22 @@ log-facility=-
 		read -r xarxa_cidr gw <<< "$(fnc_dhcp_vlan "$iface")"
 		read -r xarxa broadcast mascara prefix <<< "$(fnc_dhcp_xarxa "$xarxa_cidr")"
 		tag="${iface//./_}"
+		dns_vlan=$dns
+		[ -n "${dns_local[$iface]}" ] && dns_vlan=${dns_local[$iface]%%|*}
 		conf+="
 # $iface ($xarxa_cidr)
 interface=$iface
 dhcp-range=set:$tag,$inici,$fi,$(fnc_n2ip "$mascara"),${hores}h
 dhcp-option=tag:$tag,option:router,${gw%/*}
-dhcp-option=tag:$tag,option:dns-server,$dns
+dhcp-option=tag:$tag,option:dns-server,$dns_vlan
+"
+		[ -n "${dns_local[$iface]}" ] && conf+="dhcp-option=tag:$tag,option:domain-name,${dns_local[$iface]#*|}
 "
 		n=$((n + 1))
 	done < <(fnc_dhcp_mostrar)
+
+	# Las reservas también son nombres locales del DNS local
+	[ ${#dns_local[@]} -gt 0 ] && "$DIR_GESTIO/gestio" dns noms dhcp >/dev/null 2>&1
 
 	if [ "$n" -eq 0 ]; then
 		fnc_dhcp_aturar

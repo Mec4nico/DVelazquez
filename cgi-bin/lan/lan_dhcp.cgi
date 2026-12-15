@@ -56,6 +56,9 @@ for r in "${RESERVES[@]}"; do
 	RESERVA_IP[$mac]="$ip"
 done
 mapfile -t CONCESSIONS < <(fnc_dvelazquez lan dhcp concessions | grep '|' | sort -t'|' -k2,2V)
+# DNS local (Gestión → DNS local): las VLANs que lo usan reciben la IP del router como DNS
+declare -A DNS_LOCAL=()
+while IFS='|' read -r iface ip _; do [ -n "$iface" ] && DNS_LOCAL[$iface]="$ip"; done < <(fnc_dvelazquez gestio dns dhcp)
 
 lan_activa=0
 [ "$(fnc_dvelazquez lan estat | head -n 1)" = "ACTIVAT" ] && lan_activa=1
@@ -177,7 +180,7 @@ for iface in "${IF_LIST[@]}"; do
   <select id="h$vid" name="hores">$hores_opts</select>
   <label for="n$vid">Servidores DNS</label>
   <input type="text" id="n$vid" name="dns" required value="$(fnc_web_html "${D_DNS[$iface]}")" class="mono" pattern="[0-9., ]{7,50}">
-  <div class="hint">Separados por comas. Puerta de enlace que recibirán los equipos: <span class="mono">$(fnc_web_html "$gw")</span> (la del router en esta VLAN).</div>
+  <div class="hint">Separados por comas. Puerta de enlace que recibirán los equipos: <span class="mono">$(fnc_web_html "$gw")</span> (la del router en esta VLAN).$([ -n "${DNS_LOCAL[$iface]}" ] && echo " <b>Con el DNS local activado, esta VLAN recibe como DNS el router (<span class='mono'>$(fnc_web_html "${DNS_LOCAL[$iface]}")</span>)</b>: ver <a href='../gestio/gestio_dns.cgi#vlans'>Gestión → DNS local</a>.")</div>
 </div>
 <div class="form-actions"><button type="submit">Guardar</button></div>
 </form>

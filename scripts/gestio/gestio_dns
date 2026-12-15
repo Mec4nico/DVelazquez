@@ -1,0 +1,1119 @@
+#!/bin/bash
+
+######################################################################
+###  Gestión interna: DNS local con bloqueo de publicidad y malware
+######################################################################
+#
+# El router pasa a ser el servidor DNS de la LAN (como Pi-hole, pfBlockerNG o
+# el adblock de OpenWrt):
+#   - reenvía las consultas a los servidores DNS de Internet (SERVIDORS)
+#   - resuelve los nombres locales: el router (router.lan), las reservas DHCP
+#     con nombre y los equipos con concesión DHCP (p. ej. plc1.lan)
+#   - bloquea los dominios de listas descargadas (publicidad, rastreadores,
+#     malware) y de una lista propia, con una lista de permitidos que gana
+#   - por VLAN se elige: bloqueig (DNS del router con bloqueo, por defecto),
+#     dns (DNS del router sin bloqueo) o no (la VLAN no usa el DNS del router)
+#
+# Diseño:
+#   - dnsmasq aparte del DHCP (que sigue con port=0): el DNS funciona aunque
+#     ninguna VLAN tenga DHCP, un fallo de las listas no tumba el DHCP y se
+#     puede reiniciar al cambiar las listas sin tocar las concesiones.
+#   - dnsmasq no filtra por cliente: las VLANs con bloqueo las atiende la
+#     unidad dvelazquez-dns y las de «sin bloqueo», otra (dvelazquez-dns-sensefiltre).
+#     Cada una escucha solo en las IPs del router de sus VLANs
+#     (bind-interfaces + listen-address): nunca en 0.0.0.0:53 (ahí está
+#     systemd-resolved, 127.0.0.53) ni en la WAN.
+#   - Tabla nftables propia (inet dvelazquez_dns): al puerto 53 de una IP del
+#     router solo se llega desde la VLAN de esa IP (nunca desde la WAN ni desde
+#     otra VLAN), con un límite de consultas por equipo. No depende del
+#     interruptor del firewall (como los cortafuegos de la VPN y del TFTP).
+#   - Nombres locales: archivo hosts en /run (addn-hosts) que se pone al día al
+#     cambiar una concesión (dhcp-script del servidor DHCP → dns_dhcp) y se
+#     recarga con SIGHUP.
+#   - Listas: las descarga con curl (HTTPS) un temporizador diario
+#     (dvelazquez-dns-llistes). Cada línea se valida con una expresión estricta
+#     de dominio (lo demás se descarta: la lista no es de fiar y acaba en la
+#     configuración de dnsmasq), con tamaño máximo, cambio atómico y, si falla,
+#     se conserva la lista anterior.
+#   - Estadísticas: log-queries a /var/log/dvelazquez/dns (acotado: se recorta
+#     cada 2 minutos, dvelazquez-dns-registre) y se cuenta al pedirlas.
+#
+# Arranca y se para con la LAN. La configuración (dns.conf, con los permitidos
+# y bloqueados propios) se lee sin ejecutarla y va en Guardar Config y en el
+# paquete del TFTP.
+#
+# Órdenes (gestio dns ...):
+#   mostrar                         clave|valor (y url|, permes|, bloquejat| repetidos)
+#   guardar <clave=valor>...        servidors domini bloqueig resposta registre llistes vlans
+#   activar | desactivar            enciende / apaga (se guarda en dns.conf)
+#   aplicar | aturar                arranca o para según la configuración / para (lan aturar)
+#   estat                           clave|valor del estado
+#   vlans                           iface|ip|nombre|modo|instancia|creada
+#   llistes                         id|nombre|url|activa|tipo|intento|resultado|ok|dominios|descartadas|mensaje
+#   llistes actualitzar [auto|fons] descarga las listas (auto: solo las de hace más de 20 h;
+#                                   fons: en segundo plano)
+#   url afegir|esborrar <url>       lista propia (https)
+#   permetre | bloquejar | treure <dominio>
+#   estadistiques [n]               consultas, bloqueadas, top de dominios bloqueados y de equipos
+#   registre esborrar | retalla     vacía / recorta el registro de consultas
+#   noms                            nombres locales: ip|nombre
+#   noms dhcp <add|old|del> <ip> [nombre]   (lo llama dns_dhcp desde el servidor DHCP)
+#   dhcp                            iface|ip|dominio de las VLANs que reciben el DNS del router
+
+DNS_CONF="$DIR_SCRIPTS/gestio/dns.conf"
+DNS_DIR_RUN="/run/dvelazquez/dns"
+DNS_DIR_DADES="${DNS_DIR_DADES:-/var/lib/dvelazquez/dns}"
+DNS_DIR_LLISTES="$DNS_DIR_DADES/llistes"
+DNS_BLOQUEIG_CONF="$DNS_DIR_DADES/bloqueig.conf"      # address=/dominio/# o local=/dominio/
+DNS_PERMESOS_CONF="$DNS_DIR_DADES/permesos.conf"      # server=/dominio/#
+DNS_COMPILAT="$DNS_DIR_DADES/compilat"                # fecha|dominios|mensaje
+DNS_DARRERA="$DNS_DIR_DADES/darrera"                  # fecha|correctas|con error|mensaje (última actualización)
+DNS_NOMS="$DNS_DIR_RUN/noms.hosts"
+DNS_DIR_LOG="/var/log/dvelazquez/dns"
+DNS_LEASES="/var/lib/dvelazquez/dhcp.leases"          # el del servidor DHCP (lan_dhcp)
+DNS_UNITAT="dvelazquez-dns"
+DNS_UNITAT_SF="dvelazquez-dns-sensefiltre"
+DNS_UNITAT_LLISTES="dvelazquez-dns-llistes"
+DNS_UNITAT_ARA="dvelazquez-dns-llistes-ara"
+DNS_UNITAT_REGISTRE="dvelazquez-dns-registre"
+DNS_TAULA="inet dvelazquez_dns"
+DNS_BLOQUEIG_LOCK="/run/dvelazquez/dns.lock"
+DNS_DNSMASQ="${DNS_DNSMASQ:-/usr/sbin/dnsmasq}"
+DNS_MAX_BYTES=$((40 * 1024 * 1024))    # tamaño máximo de una lista descargada
+DNS_MAX_LLISTA=1500000                 # dominios por lista
+DNS_MAX_TOTAL=2000000                  # dominios bloqueados en total
+DNS_MAX_PROPIS=500                     # permitidos y bloqueados propios (cada uno)
+DNS_MAX_URLS=5
+DNS_REGISTRE_MAX=4194304               # 4 MB por registro (más el .1)
+DNS_REFRESC=72000                      # auto: se vuelven a bajar las de hace más de 20 h
+DNS_LIMIT=300                          # consultas por segundo y equipo
+# Dominio estricto (en minúsculas): etiquetas de letras, cifras, _ y -, al menos un punto
+DNS_RE_DOMINI='^([a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$'
+DNS_RE_URL='^https://[a-z0-9.-]{1,253}(:[0-9]{1,5})?(/[A-Za-z0-9._~%/+=-]*)?$'
+
+# Listas conocidas (id: nombre, URL). URLs comprobadas el 15/12/2026; la de
+# URLhaus es la de malware-filter (abuse.ch ya no publica el hostfile: 410 Gone)
+DNS_PRESETS="oisd-small oisd-big stevenblack hagezi-light urlhaus"
+declare -A DNS_PRESET_NOM=(
+	[oisd-small]="OISD small: publicidad y rastreadores, sin romper webs (recomendada)"
+	[oisd-big]="OISD big: publicidad, rastreadores, malware y phishing (más completa)"
+	[stevenblack]="StevenBlack unified hosts: publicidad y malware"
+	[hagezi-light]="HaGeZi Multi LIGHT: protección básica"
+	[urlhaus]="URLhaus (abuse.ch, vía malware-filter): webs que reparten malware"
+)
+declare -A DNS_PRESET_URL=(
+	[oisd-small]="https://small.oisd.nl/domainswild2"
+	[oisd-big]="https://big.oisd.nl/domainswild2"
+	[stevenblack]="https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts"
+	[hagezi-light]="https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/light-onlydomains.txt"
+	[urlhaus]="https://malware-filter.gitlab.io/malware-filter/urlhaus-filter-hosts.txt"
+)
+# Pruebas del laboratorio (sin Internet): un archivo de root en /run puede
+# cambiar la URL de las listas conocidas (URL_OISD_SMALL=http://...). Solo esas
+# claves; no se ejecuta. Una URL http:// solo se acepta desde aquí
+DNS_PROVES="/run/dvelazquez/dns_proves"
+if [ -f "$DNS_PROVES" ] && [ "$(stat -c %u "$DNS_PROVES")" = 0 ]; then
+	while IFS='=' read -r _k _v; do
+		[[ "$_k" =~ ^URL_([A-Z_]+)$ ]] || continue
+		_k=${BASH_REMATCH[1],,}; _k=${_k//_/-}
+		[ -n "${DNS_PRESET_URL[$_k]}" ] && [[ "$_v" =~ ^https?://[A-Za-z0-9.:/_-]+$ ]] && DNS_PRESET_URL[$_k]=$_v
+	done < "$DNS_PROVES"
+	unset _k _v
+fi
+
+DNS_CLAUS="ACTIU SERVIDORS DOMINI BLOQUEIG RESPOSTA LLISTES REGISTRE VLANS"
+declare -A DNS_DEFECTE=(
+	[ACTIU]=0 [SERVIDORS]="1.1.1.1,9.9.9.9" [DOMINI]=lan [BLOQUEIG]=1 [RESPOSTA]=nul
+	[LLISTES]=oisd-small [REGISTRE]=1 [VLANS]=""
+)
+
+######################################################################
+###  Validaciones
+######################################################################
+
+# Dominio para bloquear o permitir (ya en minúsculas)
+fnc_dns_valida_domini() {
+	[ "${#1}" -le 253 ] && [[ "$1" =~ $DNS_RE_DOMINI ]] && ! [[ "$1" =~ \.[0-9]+$ ]]
+}
+
+# Servidor DNS de Internet: IPv4 o IPv4#puerto
+fnc_dns_valida_servidor() {
+	local ip="${1%%#*}" port="" o
+	[[ "$1" == *#* ]] && port="${1#*#}"
+	fnc_valida_ip "$ip" || return 1
+	o=${ip%%.*}
+	[ "$o" != 0 ] && [ "$o" -lt 224 ] || return 1
+	[ -z "$port" ] || { [[ "$port" =~ ^[1-9][0-9]{0,4}$ ]] && [ "$port" -le 65535 ]; }
+}
+
+fnc_dns_valida() {
+	local clau="$1" v="$2" e vist=" "
+	case "$clau" in
+	ACTIU | BLOQUEIG | REGISTRE) [[ "$v" =~ ^[01]$ ]] ;;
+	SERVIDORS)
+		[[ "$v" =~ ^[0-9.#]+(,[0-9.#]+){0,3}$ ]] || return 1
+		for e in ${v//,/ }; do fnc_dns_valida_servidor "$e" || return 1; done ;;
+	DOMINI)
+		[ "${#v}" -le 63 ] && [ "$v" != local ] &&
+			[[ "$v" =~ ^[a-z]([a-z0-9-]{0,30}[a-z0-9])?(\.[a-z]([a-z0-9-]{0,30}[a-z0-9])?)?$ ]] ;;
+	RESPOSTA) [[ "$v" =~ ^(nul|nxdomain)$ ]] ;;
+	LLISTES)
+		[ -z "$v" ] && return 0
+		[[ "$v" =~ ^[a-z-]+(,[a-z-]+)*$ ]] || return 1
+		for e in ${v//,/ }; do
+			[[ " $DNS_PRESETS " == *" $e "* ]] && [[ "$vist" != *" $e "* ]] || return 1
+			vist+="$e "
+		done ;;
+	VLANS)
+		[ -z "$v" ] && return 0
+		[ "${#v}" -le 1500 ] || return 1
+		for e in ${v//,/ }; do
+			[[ "$e" =~ ^(br[0-9]{1,2}\.[0-9]{1,4}):(bloqueig|dns|no)$ ]] && fnc_valida_iface_bridge "${BASH_REMATCH[1]}" || return 1
+			[[ "$vist" != *" ${e%%:*} "* ]] || return 1
+			vist+="${e%%:*} "
+		done
+		[[ "$v" != *,,* && "$v" != ,* && "$v" != *, ]] ;;
+	URL) [ "${#v}" -le 300 ] && [[ "$v" =~ $DNS_RE_URL ]] ;;
+	PERMES | BLOQUEJAT) fnc_dns_valida_domini "$v" ;;
+	*) return 1 ;;
+	esac
+}
+
+fnc_dns_text_error() {
+	case "$1" in
+	ACTIU | BLOQUEIG | REGISTRE) echo "debe ser 0 o 1" ;;
+	SERVIDORS) echo "de 1 a 4 IPv4 separadas por comas (puerto opcional con #, p. ej. 1.1.1.1,9.9.9.9)" ;;
+	DOMINI) echo "dominio local no válido: minúsculas, cifras y guiones, como mucho dos partes (p. ej. lan o casa.lan; no «local»)" ;;
+	RESPOSTA) echo "debe ser nul (0.0.0.0) o nxdomain" ;;
+	LLISTES) echo "lista desconocida (conocidas: ${DNS_PRESETS// /, })" ;;
+	VLANS) echo "debe ser interfaz:modo separados por comas (modo bloqueig, dns o no), p. ej. br0.2:dns" ;;
+	URL) echo "URL no válida: solo https://, sin espacios, comas, ? ni # (p. ej. https://ejemplo.org/lista.txt)" ;;
+	PERMES | BLOQUEJAT) echo "dominio no válido (p. ej. ads.ejemplo.com)" ;;
+	*) echo "clave desconocida" ;;
+	esac
+}
+
+######################################################################
+###  Configuración (dns.conf)
+######################################################################
+
+fnc_dns_llegir_conf() {
+	local fitxer="${1:-$DNS_CONF}" clau linia v
+	declare -gA DNS=()
+	DNS_URLS=(); DNS_PERM=(); DNS_BLOQ=()
+	for clau in $DNS_CLAUS; do DNS[$clau]="${DNS_DEFECTE[$clau]}"; done
+	[ -f "$fitxer" ] || return 0
+	while IFS= read -r linia || [ -n "$linia" ]; do
+		[[ "$linia" =~ ^DNS_([A-Z]+)=(.*)$ ]] || continue
+		clau=${BASH_REMATCH[1]}; v=${BASH_REMATCH[2]%"${BASH_REMATCH[2]##*[![:space:]]}"}
+		fnc_dns_valida "$clau" "$v" || continue
+		case "$clau" in
+		URL) [ "${#DNS_URLS[@]}" -lt "$DNS_MAX_URLS" ] && DNS_URLS+=("$v") ;;
+		PERMES) [ "${#DNS_PERM[@]}" -lt "$DNS_MAX_PROPIS" ] && DNS_PERM+=("$v") ;;
+		BLOQUEJAT) [ "${#DNS_BLOQ[@]}" -lt "$DNS_MAX_PROPIS" ] && DNS_BLOQ+=("$v") ;;
+		*) [[ " $DNS_CLAUS " == *" $clau "* ]] && DNS[$clau]="$v" ;;
+		esac
+	done < "$fitxer"
+	return 0
+}
+
+# Comprueba un dns.conf de fuera (paquete importado). Escribe el error y devuelve 1
+fnc_dns_conf_valida() {
+	local linia clau v nu=0 np=0 nb=0
+	while IFS= read -r linia || [ -n "$linia" ]; do
+		[[ "$linia" =~ ^[[:space:]]*(#.*)?$ ]] && continue
+		[[ "$linia" =~ ^DNS_([A-Z]+)=([A-Za-z0-9.,:#/_~%+=-]*)$ ]] || { echo "línea no válida: ${linia:0:60}"; return 1; }
+		clau=${BASH_REMATCH[1]}; v=${BASH_REMATCH[2]}
+		[[ " $DNS_CLAUS URL PERMES BLOQUEJAT " == *" $clau "* ]] || { echo "clave desconocida: DNS_$clau"; return 1; }
+		fnc_dns_valida "$clau" "$v" || { echo "DNS_$clau: $(fnc_dns_text_error "$clau")"; return 1; }
+		case "$clau" in
+		URL) nu=$((nu + 1)) ;;
+		PERMES) np=$((np + 1)) ;;
+		BLOQUEJAT) nb=$((nb + 1)) ;;
+		esac
+	done < "$1"
+	[ "$nu" -le "$DNS_MAX_URLS" ] || { echo "demasiadas listas propias (máximo $DNS_MAX_URLS)"; return 1; }
+	[ "$np" -le "$DNS_MAX_PROPIS" ] && [ "$nb" -le "$DNS_MAX_PROPIS" ] || { echo "demasiados dominios propios (máximo $DNS_MAX_PROPIS)"; return 1; }
+	return 0
+}
+
+fnc_dns_escriure_conf() {
+	local clau tmp e
+	tmp=$(mktemp "$DNS_CONF.XXXXXX") || return 1
+	{
+		echo "# Gestión interna → DNS local (se guarda desde la web; se lee sin ejecutarlo)"
+		echo "# SERVIDORS: DNS de Internet (IPv4[#puerto], hasta 4) · DOMINI: dominio de los nombres locales (plc1.lan)"
+		echo "# BLOQUEIG: 1 = bloquea con las listas · RESPOSTA: nul (0.0.0.0) | nxdomain · LLISTES: listas conocidas"
+		echo "# REGISTRE: 1 = apunta las consultas (estadísticas) · VLANS: excepciones interfaz:modo (bloqueig | dns | no)"
+		echo "# URL: lista propia (https) · PERMES / BLOQUEJAT: dominios permitidos / bloqueados a mano"
+		for clau in $DNS_CLAUS; do echo "DNS_$clau=${DNS[$clau]}"; done
+		for e in "${DNS_URLS[@]}"; do echo "DNS_URL=$e"; done
+		for e in "${DNS_PERM[@]}"; do echo "DNS_PERMES=$e"; done
+		for e in "${DNS_BLOQ[@]}"; do echo "DNS_BLOQUEJAT=$e"; done
+	} > "$tmp"
+	chmod 644 "$tmp"
+	mv -f "$tmp" "$DNS_CONF"
+}
+
+# Texto sin codificar de un valor %XX
+fnc_dns_decodifica() {
+	printf '%b' "${1//%/\\x}"
+}
+
+# Dominio que llega del CLI o de la web: minúsculas, sin «*.» ni punto final
+fnc_dns_normalitza() {
+	local d
+	d=$(fnc_dns_decodifica "$1")
+	d=${d,,}; d=${d#\*.}; d=${d%.}
+	printf '%s' "$d"
+}
+
+######################################################################
+###  VLANs
+######################################################################
+
+# Modo de una interfaz: bloqueig (por defecto) | dns | no
+fnc_dns_mode() {
+	local e
+	for e in ${DNS[VLANS]//,/ }; do
+		[ "${e%%:*}" = "$1" ] && { echo "${e#*:}"; return; }
+	done
+	echo bloqueig
+}
+
+# iface|ip|nombre|modo|instancia (principal | sensefiltre | -)|creada (la IP está en la interfaz)
+fnc_dns_vlans() {
+	local iface gw nom mode inst creada
+	while IFS='|' read -r iface gw nom; do
+		[ -n "$iface" ] || continue
+		mode=$(fnc_dns_mode "$iface")
+		if [ "$mode" = no ]; then inst=-
+		elif [ "$mode" = dns ] && [ "${DNS[BLOQUEIG]}" = 1 ]; then inst=sensefiltre
+		else inst=principal; fi
+		creada=0
+		command ip -4 -o addr show dev "$iface" 2>/dev/null | grep -qF " ${gw%/*}/" && creada=1
+		echo "$iface|${gw%/*}|$nom|$mode|$inst|$creada"
+	done < <(sqlite3 "$DIR_BD/$BD" "SELECT l.if_lan, l.ip_gateway, v.nom FROM vlan v JOIN lan l ON l.id = v.lan_id
+		ORDER BY CAST(substr(v.bridge, 3) AS INTEGER), v.vid;" 2>/dev/null)
+}
+
+# Para el servidor DHCP: iface|ip|dominio de las VLANs que usan el DNS del router
+fnc_dns_dhcp() {
+	fnc_dns_llegir_conf
+	[ "${DNS[ACTIU]}" = 1 ] || return 0
+	fnc_dns_vlans | awk -F'|' -v d="${DNS[DOMINI]}" '$5 != "-" {print $1 "|" $2 "|" d}'
+}
+
+fnc_dns_lan_activa() {
+	command ip link show br0 &>/dev/null
+}
+
+######################################################################
+###  Listas: descarga y conversión
+######################################################################
+
+# id|nombre|url|activa|tipo (de las listas conocidas y las propias)
+fnc_dns_fonts() {
+	local id u a
+	for id in $DNS_PRESETS; do
+		[[ ",${DNS[LLISTES]}," == *",$id,"* ]] && a=1 || a=0
+		echo "$id|${DNS_PRESET_NOM[$id]}|${DNS_PRESET_URL[$id]}|$a|coneguda"
+	done
+	for u in "${DNS_URLS[@]}"; do
+		echo "$(fnc_dns_id_url "$u")|Lista propia|$u|1|propia"
+	done
+}
+
+# Identificador de una lista propia: url-<12 primeras cifras del sha256 de la URL>
+fnc_dns_id_url() {
+	echo "url-$(printf '%s' "$1" | sha256sum | cut -c1-12)"
+}
+
+# Convierte una lista descargada (no es de fiar) en un dominio por línea.
+# Formatos: hosts (0.0.0.0 / 127.0.0.1 / :: dominio), un dominio por línea,
+# *.dominio y ||dominio^ (Adblock). Cualquier otra cosa se descarta.
+# $1 entrada, $2 salida. Escribe "válidos descartados"
+fnc_dns_converteix() {
+	local ent="$1" sor="$2" cand total valids
+	cand=$(mktemp "${sor}.cand.XXXXXX") || return 1
+	LC_ALL=C tr -d '\000\r' < "$ent" | LC_ALL=C tr 'A-Z' 'a-z' | LC_ALL=C awk '
+		{
+			l = $0
+			if (l ~ /^[ \t]*([#!]|$)/) next
+			sub(/[ \t]+#.*$/, "", l); sub(/^[ \t]+/, "", l); sub(/[ \t]+$/, "", l)
+			n = split(l, f, /[ \t]+/)
+			if (n >= 2 && (f[1] == "0.0.0.0" || f[1] == "127.0.0.1" || f[1] == "::" || f[1] == "::1" || f[1] == "0:0:0:0:0:0:0:0")) {
+				for (i = 2; i <= n; i++) print f[i]
+				next
+			}
+			if (n == 1) {
+				d = f[1]
+				if (substr(d, 1, 2) == "*.") d = substr(d, 3)
+				else if (substr(d, 1, 2) == "||" && substr(d, length(d), 1) == "^") d = substr(d, 3, length(d) - 3)
+				print d
+				next
+			}
+			print "#descartada"
+		}' > "$cand"
+	total=$(wc -l < "$cand")
+	# Validación estricta: cualquier carácter raro (/ = # espacio...) queda fuera
+	LC_ALL=C grep -Ex -- "$DNS_RE_DOMINI" "$cand" | LC_ALL=C awk 'length($0) <= 253 && $0 !~ /\.[0-9]+$/ && $0 !~ /^localhost\./ && $0 !~ /\.arpa$/' > "$cand.ok"
+	valids=$(wc -l < "$cand.ok")
+	LC_ALL=C sort -u "$cand.ok" > "$sor"
+	rm -f "$cand" "$cand.ok"
+	echo "$(wc -l < "$sor") $((total - valids))"
+}
+
+# Estado de una lista: intento|resultado (ok/error)|último ok|dominios|descartadas|mensaje
+fnc_dns_info() {
+	cat "$DNS_DIR_LLISTES/$1.info" 2>/dev/null
+}
+
+fnc_dns_apunta_info() {
+	# $1 id $2 ok/error $3 dominios $4 descartadas $5 mensaje
+	local ant_ok="" ara
+	ara=$(date +%s)
+	[ "$2" = ok ] && ant_ok=$ara || ant_ok=$(cut -d'|' -f3 "$DNS_DIR_LLISTES/$1.info" 2>/dev/null)
+	echo "$ara|$2|$ant_ok|$3|$4|$(tr '\n|' '  ' <<< "$5" | cut -c1-200)" > "$DNS_DIR_LLISTES/$1.info"
+}
+
+# Descarga una lista: $1 id $2 url. Escribe el mensaje; devuelve 1 si falla
+# (entonces se conserva la anterior)
+fnc_dns_baixa() {
+	local id="$1" url="$2" tmp proto="=https" rc mida res valids desc ant
+	mkdir -p "$DNS_DIR_LLISTES"
+	tmp=$(mktemp -d "$DNS_DIR_DADES/.baixa.XXXXXX") || return 1
+	# http:// solo puede venir del archivo de pruebas (las propias se validan https)
+	[[ "$url" == http://* ]] && proto="=http,https"
+	curl -s -S -L --max-redirs 3 --proto "$proto" --proto-redir "$proto" --connect-timeout 15 --max-time 180 \
+		--max-filesize "$DNS_MAX_BYTES" --fail -A "DVelazquez/$VERSIO" -o "$tmp/llista" --url "$url" 2> "$tmp/err"
+	rc=$?
+	ant=$(cut -d'|' -f4 "$DNS_DIR_LLISTES/$id.info" 2>/dev/null)
+	if [ "$rc" != 0 ]; then
+		case "$rc" in
+		6 | 7 | 28) res="no se ha podido conectar (curl $rc): ¿hay Internet?" ;;
+		22) res="el servidor contesta con error: $(grep -o 'error: [0-9]*' "$tmp/err" | head -n 1)" ;;
+		63) res="la lista es demasiado grande (más de $((DNS_MAX_BYTES / 1048576)) MB)" ;;
+		1) res="protocolo no permitido (solo HTTPS)" ;;
+		*) res="error al descargar (curl $rc)" ;;
+		esac
+		rm -rf "$tmp"
+		fnc_dns_apunta_info "$id" error "${ant:-0}" 0 "$res$([ -f "$DNS_DIR_LLISTES/$id.dominis" ] && echo "; se conserva la anterior")"
+		echo "$res"
+		return 1
+	fi
+	mida=$(stat -c %s "$tmp/llista" 2>/dev/null || echo 0)
+	if [ "$mida" -gt "$DNS_MAX_BYTES" ]; then
+		rm -rf "$tmp"
+		res="la lista es demasiado grande (más de $((DNS_MAX_BYTES / 1048576)) MB)"
+		fnc_dns_apunta_info "$id" error "${ant:-0}" 0 "$res; se conserva la anterior"
+		echo "$res"
+		return 1
+	fi
+	read -r valids desc <<< "$(fnc_dns_converteix "$tmp/llista" "$tmp/dominis")"
+	if [ "${valids:-0}" -eq 0 ]; then
+		rm -rf "$tmp"
+		res="la lista no tiene ningún dominio válido (${desc:-0} líneas descartadas)"
+		fnc_dns_apunta_info "$id" error "${ant:-0}" "${desc:-0}" "$res$([ -f "$DNS_DIR_LLISTES/$id.dominis" ] && echo "; se conserva la anterior")"
+		echo "$res"
+		return 1
+	fi
+	if [ "$valids" -gt "$DNS_MAX_LLISTA" ]; then
+		rm -rf "$tmp"
+		res="la lista tiene demasiados dominios ($valids; máximo $DNS_MAX_LLISTA)"
+		fnc_dns_apunta_info "$id" error "${ant:-0}" "$desc" "$res; se conserva la anterior"
+		echo "$res"
+		return 1
+	fi
+	chmod 600 "$tmp/dominis"
+	mv -f "$tmp/dominis" "$DNS_DIR_LLISTES/$id.dominis"
+	rm -rf "$tmp"
+	fnc_dns_apunta_info "$id" ok "$valids" "$desc" "$valids dominios$([ "$desc" -gt 0 ] && echo ", $desc líneas descartadas")"
+	echo "$valids dominios$([ "$desc" -gt 0 ] && echo " ($desc líneas descartadas)")"
+}
+
+######################################################################
+###  Lista de bloqueo compilada (la que carga dnsmasq)
+######################################################################
+
+# Junta las listas activas y los bloqueados propios, quita los permitidos, el
+# dominio local y los subdominios de otro dominio ya bloqueado, y escribe
+# bloqueig.conf y permesos.conf. Antes lo comprueba con dnsmasq --test; si algo
+# falla se conserva el anterior. Escribe el mensaje; devuelve 1 si falla
+fnc_dns_compila() {
+	local id fitxers=() tmp n prova e linia
+	mkdir -p "$DNS_DIR_DADES" "$DNS_DIR_LLISTES" "$DNS_DIR_RUN"
+	while IFS='|' read -r id _ _ a _; do
+		[ "$a" = 1 ] && [ -f "$DNS_DIR_LLISTES/$id.dominis" ] && fitxers+=("$DNS_DIR_LLISTES/$id.dominis")
+	done < <(fnc_dns_fonts)
+	tmp=$(mktemp -d "$DNS_DIR_DADES/.compila.XXXXXX") || return 1
+	printf '%s\n' "${DNS_PERM[@]}" > "$tmp/permesos"
+	{
+		for e in "${DNS_BLOQ[@]}"; do echo "$e"; done
+		[ ${#fitxers[@]} -gt 0 ] && cat -- "${fitxers[@]}"
+	} | LC_ALL=C grep -Ex -- "$DNS_RE_DOMINI" > "$tmp/tots"
+	# Se vuelve a validar todo (los .dominis están en disco); los permitidos exactos
+	# fuera; un subdominio de algo ya bloqueado sobra (address=/d/ incluye los subdominios)
+	LC_ALL=C awk -v loc="${DNS[DOMINI]}" -v mode="${DNS[RESPOSTA]}" -v max="$DNS_MAX_TOTAL" '
+		FNR == NR { if ($0 != "") perm[$0] = 1; next }
+		{
+			d = $0
+			if (length(d) > 253 || (d in perm) || (d in vist) || d ~ /\.[0-9]+$/ || d ~ /\.arpa$/) next
+			if (d == loc || substr(d, length(d) - length(loc)) == "." loc) next
+			vist[d] = 1; ordre[++n] = d
+		}
+		END {
+			for (i = 1; i <= n; i++) {
+				d = ordre[i]; p = d; sobra = 0
+				while ((k = index(p, ".")) > 0) {
+					p = substr(p, k + 1)
+					if (p in vist) { sobra = 1; break }
+				}
+				if (sobra) continue
+				if (++m > max) { print "#massa" > "/dev/stderr"; exit 1 }
+				if (mode == "nxdomain") print "local=/" d "/"; else print "address=/" d "/#"
+			}
+		}' "$tmp/permesos" "$tmp/tots" > "$tmp/bloqueig.conf" 2> "$tmp/err"
+	if grep -q '#massa' "$tmp/err"; then
+		rm -rf "$tmp"
+		echo "Error: demasiados dominios para bloquear (máximo $DNS_MAX_TOTAL): quita alguna lista"
+		return 1
+	fi
+	n=$(wc -l < "$tmp/bloqueig.conf")
+	for e in "${DNS_PERM[@]}"; do echo "server=/$e/#"; done > "$tmp/permesos.conf"
+	# Comprobación de dnsmasq con las dos piezas
+	prova="$tmp/prova.conf"
+	printf 'port=0\nno-resolv\nserver=127.0.0.1\nconf-file=%s\nconf-file=%s\n' "$tmp/permesos.conf" "$tmp/bloqueig.conf" > "$prova"
+	if [ -x "$DNS_DNSMASQ" ] && ! linia=$("$DNS_DNSMASQ" --test --conf-file="$prova" 2>&1); then
+		rm -rf "$tmp"
+		echo "Error: dnsmasq no acepta la lista de bloqueo: $(head -n 1 <<< "$linia")"
+		return 1
+	fi
+	chmod 600 "$tmp/bloqueig.conf" "$tmp/permesos.conf"
+	mv -f "$tmp/permesos.conf" "$DNS_PERMESOS_CONF"
+	mv -f "$tmp/bloqueig.conf" "$DNS_BLOQUEIG_CONF"
+	rm -rf "$tmp"
+	echo "$(date +%s)|$n|${#fitxers[@]} lista(s), ${#DNS_BLOQ[@]} propio(s), ${#DNS_PERM[@]} permitido(s)|${DNS[RESPOSTA]}" > "$DNS_COMPILAT"
+	echo "$n dominios bloqueados"
+}
+
+######################################################################
+###  Nombres locales (addn-hosts)
+######################################################################
+
+# Genera el archivo de nombres: el router en cada VLAN con DNS, las reservas DHCP
+# con nombre y las concesiones vigentes. $1 $2 $3: cambio que acaba de avisar el
+# DHCP (add|old|del ip nombre), por si aún no está en el archivo de concesiones.
+# Si cambia, las instancias en marcha lo vuelven a leer (SIGHUP)
+fnc_dns_noms_genera() {
+	local accio="$1" ip_c="$2" nom_c="${3,,}" dom="${DNS[DOMINI]}" tmp ara
+	local re_nom='^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$'
+	# dnsmasq vuelve a leer el archivo con SIGHUP ya sin ser root: legible por todos
+	mkdir -p "$DNS_DIR_RUN"; chmod 755 "$DNS_DIR_RUN"
+	fnc_valida_ip "$ip_c" || ip_c=""
+	[[ "$nom_c" =~ $re_nom ]] || nom_c=""
+	ara=$(date +%s)
+	tmp=$(mktemp "$DNS_NOMS.XXXXXX") || return 1
+	{
+		fnc_dns_vlans | awk -F'|' '$5 != "-" {print $2 " router"}'
+		sqlite3 "$DIR_BD/$BD" "SELECT ip, lower(nom) FROM dhcp_reserva WHERE nom <> '';" 2>/dev/null | tr '|' ' '
+		if [ -s "$DNS_LEASES" ]; then
+			while read -r caduca _ ip nom _; do
+				[[ "$caduca" =~ ^[0-9]+$ ]] || continue
+				[ "$caduca" = 0 ] || [ "$caduca" -gt "$ara" ] || continue
+				[ "$accio" = del ] && [ "$ip" = "$ip_c" ] && continue
+				echo "$ip ${nom,,}"
+			done < "$DNS_LEASES"
+		fi
+		[ "$accio" != del ] && [ -n "$ip_c" ] && [ -n "$nom_c" ] && echo "$ip_c $nom_c"
+	} | while read -r ip nom; do
+		# Los nombres los eligen los equipos: solo letras, cifras y guiones
+		fnc_valida_ip "$ip" && [[ "$nom" =~ $re_nom ]] && [ "$nom" != localhost ] && echo "$ip $nom.$dom $nom"
+	done | awk '$3 == "router" || !vist[$3]++' > "$tmp"
+	chmod 644 "$tmp"
+	if cmp -s "$tmp" "$DNS_NOMS"; then
+		rm -f "$tmp"
+		return 0
+	fi
+	mv -f "$tmp" "$DNS_NOMS"
+	systemctl kill -s HUP "$DNS_UNITAT" "$DNS_UNITAT_SF" 2>/dev/null
+	return 0
+}
+
+fnc_dns_noms() {
+	[ -f "$DNS_NOMS" ] && awk '{print $1 "|" $2}' "$DNS_NOMS"
+}
+
+######################################################################
+###  Servidor (dnsmasq) y cortafuegos
+######################################################################
+
+# Las lecturas usan "command": no pasan por el DEBUG-LOG
+fnc_dns_unitat_activa() {
+	command systemctl is-active --quiet "$1"
+}
+
+# Configuración de una instancia: $1 instancia (principal | sensefiltre), resto IPs
+fnc_dns_conf_instancia() {
+	local inst="$1" ip s
+	shift
+	echo "# Generado por DVelázquez (gestio dns, instancia $inst): no lo edites a mano"
+	echo "port=53"
+	echo "bind-interfaces"
+	for ip in "$@"; do echo "listen-address=$ip"; done
+	echo "no-resolv"
+	echo "no-hosts"
+	for s in ${DNS[SERVIDORS]//,/ }; do echo "server=$s"; done
+	echo "domain-needed"
+	echo "bogus-priv"
+	echo "local=/${DNS[DOMINI]}/"
+	echo "domain=${DNS[DOMINI]}"
+	echo "expand-hosts"
+	echo "localise-queries"
+	echo "addn-hosts=$DNS_NOMS"
+	echo "cache-size=10000"
+	echo "local-ttl=60"
+	echo "dns-forward-max=500"
+	echo "pid-file=$DNS_DIR_RUN/$inst.pid"
+	if [ "${DNS[REGISTRE]}" = 1 ]; then
+		echo "log-queries"
+		echo "log-async=50"
+		echo "log-facility=$DNS_DIR_LOG/$inst.log"
+	else
+		echo "log-facility=-"
+	fi
+	if [ "$inst" = principal ] && [ "${DNS[BLOQUEIG]}" = 1 ]; then
+		[ -f "$DNS_PERMESOS_CONF" ] && echo "conf-file=$DNS_PERMESOS_CONF"
+		[ -f "$DNS_BLOQUEIG_CONF" ] && echo "conf-file=$DNS_BLOQUEIG_CONF"
+	fi
+}
+
+# ¿Escucha ya en el puerto 53 de la IP $1? (con listas grandes tarda en arrancar)
+fnc_dns_escolta() {
+	command ss -Hlnu 'sport = :53' 2>/dev/null | grep -qF " $1:53 "
+}
+
+# Arranca una instancia: $1 unidad, $2 configuración, $3 descripción, $4 primera IP
+fnc_dns_arrenca() {
+	local i
+	systemctl stop "$1" 2>/dev/null
+	systemctl reset-failed "$1" 2>/dev/null
+	# Unidad propia: no depende de dvelazquez_srv. Si dnsmasq cae, systemd lo vuelve a arrancar
+	systemd-run --quiet --unit="$1" --description="$3" -p Restart=on-failure -p RestartSec=3 \
+		"$DNS_DNSMASQ" --keep-in-foreground --conf-file="$2"
+	for i in $(seq 1 40); do
+		fnc_dns_escolta "$4" && return 0
+		fnc_dns_unitat_activa "$1" || break
+		sleep 0.25
+	done
+	echo "Error: $3 no ha arrancado: $(journalctl -u "$1" -n 3 -o cat --no-pager 2>/dev/null | tr '\n' ' ' | cut -c1-240)"
+	return 1
+}
+
+fnc_dns_atura_unitat() {
+	systemctl stop "$1" 2>/dev/null
+	systemctl reset-failed "$1" 2>/dev/null
+	rm -f "$DNS_DIR_RUN/${2:-x}.conf"
+	return 0
+}
+
+# Tabla nftables: $@ = parejas interfaz|ip que pueden consultar
+fnc_dns_tallafocs() {
+	local p iface ip adreces="" parells="" script err
+	command -v nft >/dev/null || { echo "Aviso: falta nftables: el DNS local queda sin su cortafuegos"; return 0; }
+	for p in "$@"; do
+		iface=${p%%|*}; ip=${p#*|}
+		[[ "$iface" =~ ^[A-Za-z0-9._-]{1,15}$ ]] && fnc_valida_ip "$ip" || continue
+		[[ ",$adreces," == *",$ip,"* ]] || adreces+="${adreces:+, }$ip"
+		parells+="${parells:+, }\"$iface\" . $ip"
+	done
+	if [ -z "$adreces" ]; then
+		command nft delete table $DNS_TAULA 2>/dev/null
+		return 0
+	fi
+	script="table $DNS_TAULA
+delete table $DNS_TAULA
+table $DNS_TAULA {
+	set adreces { type ipv4_addr; elements = { $adreces } }
+	set permesos { typeof iifname . ip daddr; elements = { $parells } }
+	set limit4 { type ipv4_addr; flags dynamic,timeout; timeout 60s; size 8192; }
+	chain entrada {
+		type filter hook input priority -20; policy accept;
+		iifname \"lo\" return
+		ip daddr @adreces meta l4proto { tcp, udp } th dport 53 jump consulta
+	}
+	chain consulta {
+		udp dport 53 update @limit4 { ip saddr limit rate over $DNS_LIMIT/second burst $((DNS_LIMIT * 2)) packets } counter drop comment \"DNS local: más de $DNS_LIMIT consultas por segundo\"
+		iifname . ip daddr @permesos return comment \"DNS local: desde la VLAN de esa IP del router\"
+		counter drop comment \"DNS local: desde otra interfaz (WAN, otra VLAN o VLAN sin DNS local)\"
+	}
+}"
+	if ! err=$(command nft -f - <<< "$script" 2>&1); then
+		echo "Error: nftables no acepta el cortafuegos del DNS local: $(head -n 1 <<< "$err")"
+		return 1
+	fi
+}
+
+fnc_dns_timers_atura() {
+	local u
+	for u in "$DNS_UNITAT_LLISTES" "$DNS_UNITAT_REGISTRE"; do
+		systemctl stop "$u.timer" "$u.service" 2>/dev/null
+		systemctl reset-failed "$u.timer" "$u.service" 2>/dev/null
+	done
+	return 0
+}
+
+# Temporizadores: $1 listas (una vez al día), $2 recorte del registro (cada 2 min).
+# Uno que ya está en marcha no se toca: «aplicar» se ejecuta también desde la
+# propia descarga de las listas (pararlo la cortaría)
+fnc_dns_timers() {
+	if [ "$1" = 1 ]; then
+		command systemctl is-active --quiet "$DNS_UNITAT_LLISTES.timer" || {
+			systemctl reset-failed "$DNS_UNITAT_LLISTES.timer" "$DNS_UNITAT_LLISTES.service" 2>/dev/null
+			systemd-run --quiet --unit="$DNS_UNITAT_LLISTES" \
+				--description="DVelázquez: DNS local (descarga las listas de bloqueo)" \
+				--on-active=3min --on-unit-active=24h --timer-property=RandomizedDelaySec=30min --timer-property=AccuracySec=1min \
+				/bin/bash "$DIR_SCRIPTS/gestio/gestio" dns llistes actualitzar auto
+		}
+	else
+		systemctl stop "$DNS_UNITAT_LLISTES.timer" 2>/dev/null
+		systemctl reset-failed "$DNS_UNITAT_LLISTES.timer" "$DNS_UNITAT_LLISTES.service" 2>/dev/null
+	fi
+	if [ "$2" = 1 ]; then
+		command systemctl is-active --quiet "$DNS_UNITAT_REGISTRE.timer" || {
+			systemctl reset-failed "$DNS_UNITAT_REGISTRE.timer" "$DNS_UNITAT_REGISTRE.service" 2>/dev/null
+			systemd-run --quiet --unit="$DNS_UNITAT_REGISTRE" \
+				--description="DVelázquez: DNS local (recorta el registro de consultas)" \
+				--on-active=2min --on-unit-active=2min --timer-property=AccuracySec=20s \
+				/bin/bash "$DIR_SCRIPTS/gestio/gestio" dns registre retalla
+		}
+	else
+		systemctl stop "$DNS_UNITAT_REGISTRE.timer" "$DNS_UNITAT_REGISTRE.service" 2>/dev/null
+		systemctl reset-failed "$DNS_UNITAT_REGISTRE.timer" "$DNS_UNITAT_REGISTRE.service" 2>/dev/null
+	fi
+	return 0
+}
+
+# Tras cambiar la lista compilada: vuelve a arrancar solo la instancia con
+# bloqueo (dnsmasq no relee address= con SIGHUP); si no estaba, aplica todo
+fnc_dns_reinicia_principal() {
+	local ip
+	[ "${DNS[ACTIU]}" = 1 ] && fnc_dns_lan_activa || return 0
+	ip=$(sed -n 's/^listen-address=//p' "$DNS_DIR_RUN/principal.conf" 2>/dev/null | head -n 1)
+	if [ -n "$ip" ] && fnc_dns_unitat_activa "$DNS_UNITAT"; then
+		fnc_dns_arrenca "$DNS_UNITAT" "$DNS_DIR_RUN/principal.conf" "DVelázquez: DNS local con bloqueo" "$ip"
+	else
+		fnc_dns_aplicar >/dev/null
+	fi
+}
+
+fnc_dns_aturar() {
+	fnc_dns_timers_atura
+	systemctl stop "$DNS_UNITAT_ARA" 2>/dev/null; systemctl reset-failed "$DNS_UNITAT_ARA" 2>/dev/null
+	fnc_dns_atura_unitat "$DNS_UNITAT" principal
+	fnc_dns_atura_unitat "$DNS_UNITAT_SF" sensefiltre
+	command nft delete table $DNS_TAULA 2>/dev/null
+	return 0
+}
+
+# Arranca o para según la configuración y la LAN
+fnc_dns_aplicar() {
+	local -a principal=() sensefiltre=() parells=()
+	local iface ip nom mode inst creada rc=0 err falten=""
+	fnc_dns_llegir_conf
+	if [ "${DNS[ACTIU]}" != 1 ]; then
+		fnc_dns_aturar
+		echo "DNS local desactivado"
+		return 0
+	fi
+	if ! fnc_dns_lan_activa; then
+		fnc_dns_aturar
+		echo "DNS local: arrancará al iniciar la LAN"
+		return 0
+	fi
+	[ -x "$DNS_DNSMASQ" ] || { echo "Error: falta dnsmasq (paquete dnsmasq-base): sudo apt install dnsmasq-base"; return 1; }
+	while IFS='|' read -r iface ip nom mode inst creada; do
+		[ "$inst" = - ] && continue
+		if [ "$creada" != 1 ]; then
+			# Interfaz nueva: se crea al reiniciar la LAN
+			falten+="${falten:+, }$iface"
+			continue
+		fi
+		[ "$inst" = principal ] && principal+=("$ip") || sensefiltre+=("$ip")
+		parells+=("$iface|$ip")
+	done < <(fnc_dns_vlans)
+	mkdir -p "$DNS_DIR_RUN" "$DNS_DIR_DADES"
+	[ "${DNS[REGISTRE]}" = 1 ] && { mkdir -p "$DNS_DIR_LOG"; chmod 750 "$DNS_DIR_LOG"; }
+	[ "${DNS[REGISTRE]}" = 1 ] || rm -rf "$DNS_DIR_LOG"
+	# Primera vez (o con otro tipo de respuesta): la lista compilada con lo que haya
+	if [ "${DNS[BLOQUEIG]}" = 1 ] && { [ ! -f "$DNS_BLOQUEIG_CONF" ] || [ "$(cut -d'|' -f4 "$DNS_COMPILAT" 2>/dev/null)" != "${DNS[RESPOSTA]}" ]; }; then
+		err=$(fnc_dns_compila) || echo "$err"
+	fi
+	fnc_dns_noms_genera
+
+	if [ ${#principal[@]} -gt 0 ]; then
+		fnc_dns_conf_instancia principal "${principal[@]}" > "$DNS_DIR_RUN/principal.conf"
+		fnc_dns_arrenca "$DNS_UNITAT" "$DNS_DIR_RUN/principal.conf" "DVelázquez: DNS local$([ "${DNS[BLOQUEIG]}" = 1 ] && echo " con bloqueo")" "${principal[0]}" || rc=1
+	else
+		fnc_dns_atura_unitat "$DNS_UNITAT" principal
+	fi
+	if [ ${#sensefiltre[@]} -gt 0 ]; then
+		fnc_dns_conf_instancia sensefiltre "${sensefiltre[@]}" > "$DNS_DIR_RUN/sensefiltre.conf"
+		fnc_dns_arrenca "$DNS_UNITAT_SF" "$DNS_DIR_RUN/sensefiltre.conf" "DVelázquez: DNS local sin bloqueo" "${sensefiltre[0]}" || rc=1
+	else
+		fnc_dns_atura_unitat "$DNS_UNITAT_SF" sensefiltre
+	fi
+	fnc_dns_tallafocs "${parells[@]}" || rc=1
+
+	# Temporizadores: listas (una vez al día) y recorte del registro de consultas
+	local t_ll=0 t_reg=0
+	[ ${#principal[@]} -gt 0 ] && [ "${DNS[BLOQUEIG]}" = 1 ] && fnc_dns_fonts | grep -q '|1|[a-z]*$' && t_ll=1
+	[ ${#parells[@]} -gt 0 ] && [ "${DNS[REGISTRE]}" = 1 ] && t_reg=1
+	fnc_dns_timers "$t_ll" "$t_reg"
+
+	if [ ${#parells[@]} -eq 0 ]; then
+		echo "DNS local activado, pero ninguna VLAN lo usa$([ -n "$falten" ] && echo " todavía ($falten: reinicia la LAN)")"
+		return 0
+	fi
+	if [ "$rc" = 0 ]; then
+		if [ "${DNS[BLOQUEIG]}" = 1 ]; then
+			echo "DNS local activo: ${#principal[@]} VLAN(s) con bloqueo, ${#sensefiltre[@]} sin bloqueo$([ -n "$falten" ] && echo "; $falten arrancará al reiniciar la LAN")"
+		else
+			echo "DNS local activo (bloqueo desactivado): ${#principal[@]} VLAN(s)$([ -n "$falten" ] && echo "; $falten arrancará al reiniciar la LAN")"
+		fi
+	fi
+	return $rc
+}
+
+# Vuelve a generar el DHCP (el DNS que reparte) si la LAN está en marcha
+fnc_dns_dhcp_aplicar() {
+	fnc_dns_lan_activa && "$DIR_LAN/lan" dhcp aplicar >/dev/null 2>&1
+	return 0
+}
+
+######################################################################
+###  Mostrar / guardar / activar
+######################################################################
+
+fnc_dns_mostrar() {
+	local clau e
+	fnc_dns_llegir_conf
+	for clau in $DNS_CLAUS; do echo "${clau,,}|${DNS[$clau]}"; done
+	for e in "${DNS_URLS[@]}"; do echo "url|$e"; done
+	for e in "${DNS_PERM[@]}"; do echo "permes|$e"; done
+	for e in "${DNS_BLOQ[@]}"; do echo "bloquejat|$e"; done
+}
+
+fnc_dns_guardar() {
+	local parell clau v canvi_dhcp=0
+	[ $# -gt 0 ] || { echo "Error: falta clave=valor (claves: servidors domini bloqueig resposta llistes registre vlans)"; return 1; }
+	fnc_dns_llegir_conf
+	for parell in "$@"; do
+		[[ "$parell" == *=* ]] || { echo "Error: '$parell' no es clave=valor"; return 1; }
+		clau=${parell%%=*}; clau=${clau^^}; v=${parell#*=}
+		[[ " SERVIDORS DOMINI BLOQUEIG RESPOSTA LLISTES REGISTRE VLANS " == *" $clau "* ]] || { echo "Error: clave desconocida: ${clau,,}"; return 1; }
+		[ "$clau" = DOMINI ] && v=${v,,}
+		fnc_dns_valida "$clau" "$v" || { echo "Error: ${clau,,}: $(fnc_dns_text_error "$clau")"; return 1; }
+		[ "${DNS[$clau]}" != "$v" ] && [[ " DOMINI VLANS BLOQUEIG " == *" $clau "* ]] && canvi_dhcp=1
+		DNS[$clau]="$v"
+	done
+	fnc_dns_escriure_conf || { echo "Error: no se puede escribir dns.conf"; return 1; }
+	echo "OK Configuración del DNS local guardada"
+	if [ "${DNS[ACTIU]}" = 1 ]; then
+		[ "${DNS[BLOQUEIG]}" = 1 ] && fnc_dns_compila >/dev/null
+		fnc_dns_aplicar
+		[ "$canvi_dhcp" = 1 ] && fnc_dns_dhcp_aplicar
+	fi
+	return 0
+}
+
+fnc_dns_activar() {
+	fnc_dns_llegir_conf
+	DNS[ACTIU]=$1
+	fnc_dns_escriure_conf || { echo "Error: no se puede escribir dns.conf"; return 1; }
+	if [ "$1" = 1 ]; then
+		echo "OK DNS local activado: las VLANs que lo usan reciben por DHCP la IP del router como DNS"
+	else
+		echo "OK DNS local desactivado: el DHCP vuelve a repartir los DNS de cada VLAN"
+	fi
+	fnc_dns_aplicar
+	fnc_dns_dhcp_aplicar
+}
+
+######################################################################
+###  Listas: órdenes
+######################################################################
+
+fnc_dns_llistes() {
+	local id nom url a tipus info
+	fnc_dns_llegir_conf
+	while IFS='|' read -r id nom url a tipus; do
+		info=$(fnc_dns_info "$id")
+		[ -n "$info" ] || info="||||| "
+		echo "$id|$nom|$url|$a|$tipus|$info"
+	done < <(fnc_dns_fonts)
+}
+
+# llistes actualitzar [auto|fons]
+fnc_dns_llistes_actualitzar() {
+	local mode="$1" id nom url a tipus info t_ok ara ok=0 ko=0 res msg="" err
+	fnc_dns_llegir_conf
+	if [ "$mode" = fons ]; then
+		systemctl is-active --quiet "$DNS_UNITAT_ARA" && { echo "Error: ya hay una actualización en curso"; return 1; }
+		systemctl reset-failed "$DNS_UNITAT_ARA" 2>/dev/null
+		systemd-run --quiet --collect --unit="$DNS_UNITAT_ARA" --description="DVelázquez: DNS local (descarga las listas ahora)" \
+			/bin/bash "$DIR_SCRIPTS/gestio/gestio" dns llistes actualitzar
+		echo "OK Descargando las listas en segundo plano: actualiza la página en unos segundos"
+		return 0
+	fi
+	fnc_dns_fonts | grep -q '|1|[a-z]*$' || { echo "Error: no hay ninguna lista activada"; return 1; }
+	command -v curl >/dev/null || { echo "Error: falta curl (sudo apt install curl)"; return 1; }
+	mkdir -p "$DNS_DIR_LLISTES" /run/dvelazquez
+	exec 8> "$DNS_BLOQUEIG_LOCK"
+	flock -w 60 8 || { echo "Error: ya hay una actualización en curso"; return 1; }
+	ara=$(date +%s)
+	while IFS='|' read -r id nom url a tipus; do
+		[ "$a" = 1 ] || continue
+		if [ "$mode" = auto ]; then
+			t_ok=$(fnc_dns_info "$id" | cut -d'|' -f3)
+			[[ "$t_ok" =~ ^[0-9]+$ ]] && [ $((ara - t_ok)) -lt "$DNS_REFRESC" ] && [ -f "$DNS_DIR_LLISTES/$id.dominis" ] && continue
+		fi
+		if res=$(fnc_dns_baixa "$id" "$url"); then
+			ok=$((ok + 1)); msg+="${msg:+; }$id: $res"
+		else
+			ko=$((ko + 1)); msg+="${msg:+; }$id: $res"
+		fi
+	done < <(fnc_dns_fonts)
+	# Listas que ya no se usan: fuera
+	for info in "$DNS_DIR_LLISTES"/*.info; do
+		[ -f "$info" ] || continue
+		id=$(basename "$info" .info)
+		fnc_dns_fonts | grep -q "^$id|" || rm -f "$DNS_DIR_LLISTES/$id.info" "$DNS_DIR_LLISTES/$id.dominis"
+	done
+	[ $((ok + ko)) -eq 0 ] && { echo "OK Listas al día (descargadas hace menos de $((DNS_REFRESC / 3600)) h)"; return 0; }
+	echo "$(date +%s)|$ok|$ko|$(tr '\n|' '  ' <<< "$msg" | cut -c1-400)" > "$DNS_DARRERA"
+	if [ "$ok" -gt 0 ]; then
+		# Con la configuración de ahora (los permitidos pueden haber cambiado mientras se descargaba)
+		fnc_dns_llegir_conf
+		if err=$(fnc_dns_compila); then
+			fnc_dns_reinicia_principal >/dev/null
+		else
+			ko=$((ko + 1)); msg+="; ${err#Error: }"
+		fi
+	fi
+	exec 8>&-
+	if [ "$ko" -gt 0 ]; then
+		echo "Error: $ok lista(s) actualizada(s), $ko con error (se conserva la anterior): $msg"
+		return 1
+	fi
+	echo "OK $ok lista(s) actualizada(s): $msg"
+}
+
+fnc_dns_url() {
+	local accio="$1" url u nou=() id
+	url=$(fnc_dns_decodifica "$2")
+	fnc_dns_llegir_conf
+	case "$accio" in
+	afegir)
+		fnc_dns_valida URL "$url" || { echo "Error: $(fnc_dns_text_error URL)"; return 1; }
+		for u in "${DNS_URLS[@]}"; do [ "$u" = "$url" ] && { echo "Error: esa lista ya está"; return 1; }; done
+		[ "${#DNS_URLS[@]}" -lt "$DNS_MAX_URLS" ] || { echo "Error: como mucho $DNS_MAX_URLS listas propias"; return 1; }
+		DNS_URLS+=("$url")
+		fnc_dns_escriure_conf
+		echo "OK Lista propia añadida: se descargará en la próxima actualización (o pulsa Actualizar ahora)"
+		;;
+	esborrar)
+		for u in "${DNS_URLS[@]}"; do
+			[ "$u" = "$url" ] || [ "$(fnc_dns_id_url "$u")" = "$url" ] || nou+=("$u")
+		done
+		[ "${#nou[@]}" -lt "${#DNS_URLS[@]}" ] || { echo "Error: esa lista no está"; return 1; }
+		DNS_URLS=("${nou[@]}")
+		fnc_dns_escriure_conf
+		echo "OK Lista propia borrada"
+		if [ "${DNS[ACTIU]}" = 1 ] && [ "${DNS[BLOQUEIG]}" = 1 ]; then fnc_dns_compila >/dev/null; fnc_dns_reinicia_principal >/dev/null; fi
+		;;
+	*) echo "Error: falta [ afegir | esborrar ] <url>"; return 1 ;;
+	esac
+}
+
+# permetre | bloquejar | treure <dominio>
+fnc_dns_propi() {
+	local accio="$1" d e perm=() bloq=() estava=0 err
+	d=$(fnc_dns_normalitza "$2")
+	fnc_dns_valida_domini "$d" || { echo "Error: dominio no válido (p. ej. ads.ejemplo.com)"; return 1; }
+	fnc_dns_llegir_conf
+	if [ "$accio" = bloquejar ] && { [ "$d" = "${DNS[DOMINI]}" ] || [[ "$d" == *".${DNS[DOMINI]}" ]]; }; then
+		echo "Error: $d es del dominio local (${DNS[DOMINI]}): no se puede bloquear"
+		return 1
+	fi
+	for e in "${DNS_PERM[@]}"; do [ "$e" = "$d" ] && estava=1 || perm+=("$e"); done
+	for e in "${DNS_BLOQ[@]}"; do [ "$e" = "$d" ] && estava=1 || bloq+=("$e"); done
+	case "$accio" in
+	permetre) [ "${#perm[@]}" -lt "$DNS_MAX_PROPIS" ] || { echo "Error: como mucho $DNS_MAX_PROPIS permitidos"; return 1; }; perm+=("$d") ;;
+	bloquejar) [ "${#bloq[@]}" -lt "$DNS_MAX_PROPIS" ] || { echo "Error: como mucho $DNS_MAX_PROPIS bloqueados"; return 1; }; bloq+=("$d") ;;
+	treure) [ "$estava" = 1 ] || { echo "Error: $d no está en ninguna lista propia"; return 1; } ;;
+	esac
+	DNS_PERM=("${perm[@]}"); DNS_BLOQ=("${bloq[@]}")
+	fnc_dns_escriure_conf || { echo "Error: no se puede escribir dns.conf"; return 1; }
+	case "$accio" in
+	permetre) echo "OK $d permitido (gana a las listas de bloqueo)" ;;
+	bloquejar) echo "OK $d bloqueado (con sus subdominios)" ;;
+	treure) echo "OK $d quitado de las listas propias" ;;
+	esac
+	if [ "${DNS[ACTIU]}" = 1 ] && [ "${DNS[BLOQUEIG]}" = 1 ]; then
+		mkdir -p /run/dvelazquez
+		exec 8> "$DNS_BLOQUEIG_LOCK"
+		flock -w 60 8
+		err=$(fnc_dns_compila) || { echo "$err"; return 1; }
+		exec 8>&-
+		fnc_dns_reinicia_principal >/dev/null
+	fi
+	return 0
+}
+
+######################################################################
+###  Registro de consultas y estadísticas
+######################################################################
+
+# Recorta los registros de más de DNS_REGISTRE_MAX: el actual pasa a .1 y se vacía
+# (dnsmasq escribe con O_APPEND: sigue en el mismo archivo, sin reabrirlo)
+fnc_dns_registre_retalla() {
+	local f
+	for f in "$DNS_DIR_LOG"/*.log; do
+		[ -f "$f" ] || continue
+		if [ "$(stat -c %s "$f")" -gt "$DNS_REGISTRE_MAX" ]; then
+			cp -f "$f" "$f.1" && : > "$f"
+			chmod 600 "$f.1"
+		fi
+	done
+	return 0
+}
+
+fnc_dns_registre_esborra() {
+	local f
+	for f in "$DNS_DIR_LOG"/*.log; do [ -f "$f" ] && : > "$f"; done
+	rm -f "$DNS_DIR_LOG"/*.log.1
+	echo "OK Estadísticas del DNS local vaciadas"
+}
+
+# estadistiques [n]: clave|valor y top|dominio|veces, client|ip|consultas
+fnc_dns_estadistiques() {
+	local n="${1:-10}" fitxers=() f
+	[[ "$n" =~ ^[1-9][0-9]?$ ]] || n=10
+	fnc_dns_llegir_conf
+	echo "registre|${DNS[REGISTRE]}"
+	for f in "$DNS_DIR_LOG"/*.log.1 "$DNS_DIR_LOG"/*.log; do [ -s "$f" ] && fitxers+=("$f"); done
+	if [ ${#fitxers[@]} -eq 0 ]; then
+		echo "consultes|0"; echo "bloquejades|0"; echo "cache|0"; echo "reenviades|0"; echo "locals|0"; echo "des_de|"
+		return 0
+	fi
+	LC_ALL=C awk -v loc="${DNS[DOMINI]}" -v n="$n" '
+		$4 ~ /^dnsmasq\[/ {
+			if (t0 == "") t0 = $1 " " $2 " " $3
+			if ($5 ~ /^query\[/) { q++; if ($7 == "from") cli[$8]++; next }
+			if ($5 == "cached") { c++; next }
+			if ($5 == "forwarded") { f++; next }
+			if ($5 == "config" && $7 == "is") {
+				d = $6; r = $8
+				if (r !~ /^(0\.0\.0\.0|::|NXDOMAIN|NODATA)/) next
+				if (index(d, ".") == 0 || d ~ /\.arpa$/ || d == loc || substr(d, length(d) - length(loc)) == "." loc) { l++; next }
+				b++; top[d]++
+				next
+			}
+			if (substr($5, 1, 1) == "/") l++
+		}
+		END {
+			print "consultes|" q + 0; print "bloquejades|" b + 0; print "cache|" c + 0
+			print "reenviades|" f + 0; print "locals|" l + 0; print "des_de|" t0
+			fflush()
+			for (k in top) print "top|" k "|" top[k] | "sort -t\"|\" -k3,3nr | head -n " n
+			close("sort -t\"|\" -k3,3nr | head -n " n)
+			fflush()
+			for (k in cli) print "client|" k "|" cli[k] | "sort -t\"|\" -k3,3nr | head -n " n " "
+		}' "${fitxers[@]}"
+}
+
+######################################################################
+###  Estado
+######################################################################
+
+fnc_dns_estat() {
+	local p s d t proper vl
+	fnc_dns_llegir_conf
+	p=$(command systemctl show -p ActiveState --value "$DNS_UNITAT" 2>/dev/null)
+	s=$(command systemctl show -p ActiveState --value "$DNS_UNITAT_SF" 2>/dev/null)
+	{ [ "$p" = active ] || [ "$s" = active ]; } && echo "actiu|1" || echo "actiu|0"
+	echo "configurat|${DNS[ACTIU]}"
+	fnc_dns_lan_activa && echo "lan|1" || echo "lan|0"
+	echo "principal|${p:-inactive}"
+	echo "sensefiltre|${s:-inactive}"
+	echo "adreces|$(sed -n 's/^listen-address=//p' "$DNS_DIR_RUN/principal.conf" 2>/dev/null | paste -sd, -)"
+	echo "adreces_sf|$(sed -n 's/^listen-address=//p' "$DNS_DIR_RUN/sensefiltre.conf" 2>/dev/null | paste -sd, -)"
+	echo "vlans_dns|$(fnc_dns_vlans | awk -F'|' '$5 != "-" {print $1}' | paste -sd, -)"
+	echo "bloqueig|${DNS[BLOQUEIG]}"
+	echo "compilat|$(cat "$DNS_COMPILAT" 2>/dev/null)"
+	echo "darrera|$(cat "$DNS_DARRERA" 2>/dev/null)"
+	echo "noms|$(grep -c . "$DNS_NOMS" 2>/dev/null || echo 0)"
+	command nft list table $DNS_TAULA >/dev/null 2>&1 && echo "tallafocs|1" || echo "tallafocs|0"
+	command systemctl is-active --quiet "$DNS_UNITAT_LLISTES.timer" && echo "temporitzador|1" || echo "temporitzador|0"
+	command systemctl is-active --quiet "$DNS_UNITAT_ARA" && echo "actualitzant|1" || echo "actualitzant|0"
+	t=$(command systemctl list-timers --all --no-legend "$DNS_UNITAT_LLISTES.timer" 2>/dev/null | awk 'NR == 1 && $1 != "-" {print $1, $2, $3, $4}')
+	proper=""; [ -n "$t" ] && proper=$(date -d "$t" +%s 2>/dev/null)
+	echo "proper|$proper"
+	# Error: debería estar en marcha y no lo está
+	d=""
+	if [ "${DNS[ACTIU]}" = 1 ] && fnc_dns_lan_activa; then
+		vl=$(fnc_dns_vlans)
+		if awk -F'|' '$5 == "principal" && $6 == 1 {t = 1} END {exit !t}' <<< "$vl" && [ "$p" != active ]; then
+			d="el DNS local con bloqueo no está en marcha"
+			[ "$p" = failed ] && d+=": $(journalctl -u "$DNS_UNITAT" -n 2 -o cat --no-pager 2>/dev/null | tr '\n' ' ' | cut -c1-200)"
+		elif awk -F'|' '$5 == "sensefiltre" && $6 == 1 {t = 1} END {exit !t}' <<< "$vl" && [ "$s" != active ]; then
+			d="el DNS local sin bloqueo no está en marcha"
+			[ "$s" = failed ] && d+=": $(journalctl -u "$DNS_UNITAT_SF" -n 2 -o cat --no-pager 2>/dev/null | tr '\n' ' ' | cut -c1-200)"
+		fi
+	fi
+	echo "error|$d"
+}
+
+######################################################################
+###  Órdenes
+######################################################################
+
+fnc_gestio_dns() {
+	local ordre="$1"
+	shift
+	case "$ordre" in
+	mostrar) fnc_dns_mostrar ;;
+	guardar) fnc_dns_guardar "$@" ;;
+	activar) fnc_dns_activar 1 ;;
+	desactivar) fnc_dns_activar 0 ;;
+	aplicar) fnc_dns_aplicar ;;
+	aturar) fnc_dns_aturar ;;
+	estat) fnc_dns_estat ;;
+	vlans) fnc_dns_llegir_conf; fnc_dns_vlans ;;
+	llistes)
+		case "$1" in
+		"") fnc_dns_llistes ;;
+		actualitzar) fnc_dns_llistes_actualitzar "$2" ;;
+		*) echo "Error: falta [ actualitzar [auto|fons] ]" ;;
+		esac ;;
+	url) fnc_dns_url "$1" "$2" ;;
+	permetre | bloquejar | treure) fnc_dns_propi "$ordre" "$1" ;;
+	estadistiques) fnc_dns_estadistiques "$@" ;;
+	registre)
+		case "$1" in
+		retalla) fnc_dns_registre_retalla ;;
+		esborrar) fnc_dns_registre_esborra ;;
+		*) echo "Error: falta [ esborrar | retalla ]" ;;
+		esac ;;
+	noms)
+		if [ "$1" = dhcp ]; then
+			fnc_dns_llegir_conf
+			[ "${DNS[ACTIU]}" = 1 ] && fnc_dns_noms_genera "$2" "$3" "$4"
+		else
+			fnc_dns_noms
+		fi ;;
+	dhcp) fnc_dns_dhcp ;;
+	*) echo "Error: opción desconocida, falta [ mostrar | guardar | activar | desactivar | aplicar | aturar | estat | vlans | llistes | url | permetre | bloquejar | treure | estadistiques | registre | noms | dhcp ]" ;;
+	esac
+}

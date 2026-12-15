@@ -1,0 +1,16 @@
+#!/bin/bash
+
+# Lo ejecuta el servidor DHCP de la LAN (dnsmasq, opción dhcp-script) cada vez
+# que cambia una concesión, solo con el DNS local activado:
+#
+#   dns_dhcp add|old|del <mac> <ip> [nombre]
+#
+# Pone al día los nombres locales del DNS local (plc1.lan...). El nombre lo
+# elige el equipo: gestio_dns lo valida (letras, cifras y guiones) antes de usarlo.
+# Las demás acciones de dnsmasq (init, tftp, arp...) no hacen nada.
+
+case "$1" in
+add | old | del) ;;
+*) exit 0 ;;
+esac
+exec /bin/bash "$(dirname "$(readlink -f "$0")")/gestio" dns noms dhcp "$1" "$3" "${4:-}" >/dev/null 2>&1

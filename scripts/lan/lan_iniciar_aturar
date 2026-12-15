@@ -100,6 +100,9 @@ fnc_lan_iniciar() {
 	# VPN WireGuard, si está activada (Gestión → VPN): sus reglas usan las redes de las VLANs
 	source "$DIR_GESTIO/gestio_vpn"
 	fnc_vpn_aplicar | grep -v "^VPN desactivada$"
+
+	# DNS local, si está activado (Gestión → DNS local): escucha en las IPs del router de las VLANs
+	"$DIR_GESTIO/gestio" dns aplicar | grep -v "^DNS local desactivado$"
 	return $rc
 }
 
@@ -123,6 +126,8 @@ fnc_lan_aturar() {
 	# La VPN da acceso a las VLANs: se para con la LAN
 	source "$DIR_GESTIO/gestio_vpn"
 	fnc_vpn_aturar
+	# El DNS local escucha en las interfaces <bridge>.<vid>
+	"$DIR_GESTIO/gestio" dns aturar
 
 	# Al borrar cada bridge se borran también sus subinterfaces y los puertos
 	# quedan liberados

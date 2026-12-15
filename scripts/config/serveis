@@ -162,6 +162,38 @@ fnc_serveis() {
 		fnc_srv_linia dhcp "Servidor DHCP de la LAN (dnsmasq)" inactiu "Ninguna VLAN tiene el DHCP activado" dvelazquez-dhcp "" /dvelazquez/lan/lan_dhcp.cgi red
 	fi
 
+	# DNS local (dnsmasq con bloqueo y, si alguna VLAN lo pide, sin bloqueo)
+	declare -A DN=()
+	while IFS='|' read -r k v; do [ -n "$k" ] && DN[$k]=$v; done < <("$DIR_GESTIO/gestio" dns estat 2>/dev/null)
+	local dn_n dn_t dn_ok dn_ko dn_msg u_dns=dvelazquez-dns
+	IFS='|' read -r _ dn_n _ <<< "${DN[compilat]}"
+	IFS='|' read -r dn_t dn_ok dn_ko dn_msg <<< "${DN[darrera]}"
+	[ "${DN[principal]}" != active ] && [ "${DN[sensefiltre]}" = active ] && u_dns=dvelazquez-dns-sensefiltre
+	IFS='|' read -r st res desde hab <<< "$(fnc_srv_unitat "$u_dns")"
+	if [ -n "${DN[error]}" ]; then
+		fnc_srv_linia dns "DNS local (dnsmasq)" error "Activado y con la LAN en marcha, pero ${DN[error]}" "$u_dns" "$desde" /dvelazquez/gestio/gestio_dns.cgi#estat red
+	elif [ "${DN[actiu]}" = 1 ]; then
+		fnc_srv_linia dns "DNS local (dnsmasq)" actiu "VLAN(s) ${DN[vlans_dns]//,/, } · $([ "${DN[bloqueig]}" = 1 ] && echo "${dn_n:-0} dominios bloqueados" || echo "sin bloqueo") · ${DN[noms]:-0} nombres locales" "$u_dns" "$desde" /dvelazquez/gestio/gestio_dns.cgi#estat red
+	elif [ "${DN[configurat]}" = 1 ] && [ "${DN[lan]}" = 1 ]; then
+		fnc_srv_linia dns "DNS local (dnsmasq)" inactiu "Activado, pero ninguna VLAN usa el DNS del router" "$u_dns" "" /dvelazquez/gestio/gestio_dns.cgi#vlans red
+	elif [ "${DN[configurat]}" = 1 ]; then
+		fnc_srv_linia dns "DNS local (dnsmasq)" inactiu "Activado: arrancará al iniciar la LAN" "$u_dns" "" /dvelazquez/gestio/gestio_dns.cgi#estat red
+	else
+		fnc_srv_linia dns "DNS local (dnsmasq)" inactiu "Desactivado: los equipos usan los DNS que reparte el DHCP" "$u_dns" "" /dvelazquez/gestio/gestio_dns.cgi#estat red
+	fi
+	IFS='|' read -r st res desde hab <<< "$(fnc_srv_unitat dvelazquez-dns-llistes.timer)"
+	if [ "$st" = active ] && [ "${dn_ko:-0}" -gt 0 ] 2>/dev/null; then
+		fnc_srv_linia dns_llistes "DNS local: listas de bloqueo" error "La última descarga falló en $dn_ko lista(s) (se conservan las anteriores): $dn_msg" dvelazquez-dns-llistes.timer "$dn_t" /dvelazquez/gestio/gestio_dns.cgi#llistes red
+	elif [ "$st" = active ]; then
+		fnc_srv_linia dns_llistes "DNS local: listas de bloqueo" actiu "Se descargan una vez al día · ${dn_n:-0} dominios bloqueados$([ -n "$dn_t" ] && echo " · última descarga $(date -d "@$dn_t" '+%d/%m %H:%M' 2>/dev/null)")" dvelazquez-dns-llistes.timer "$desde" /dvelazquez/gestio/gestio_dns.cgi#llistes red
+	elif [ "$st" = failed ]; then
+		fnc_srv_linia dns_llistes "DNS local: listas de bloqueo" error "Ha fallado: $(fnc_srv_journal dvelazquez-dns-llistes.service)" dvelazquez-dns-llistes.timer "$desde" /dvelazquez/gestio/gestio_dns.cgi#llistes red
+	elif [ "${DN[actiu]}" = 1 ] && [ "${DN[bloqueig]}" = 1 ]; then
+		fnc_srv_linia dns_llistes "DNS local: listas de bloqueo" inactiu "Sin descargas automáticas: no hay ninguna lista activada (solo la lista propia)" dvelazquez-dns-llistes.timer "" /dvelazquez/gestio/gestio_dns.cgi#llistes red
+	else
+		fnc_srv_linia dns_llistes "DNS local: listas de bloqueo" inactiu "Va con el DNS local con bloqueo" dvelazquez-dns-llistes.timer "" /dvelazquez/gestio/gestio_dns.cgi#llistes red
+	fi
+
 	# ---- Gestión interna
 	declare -A TF=()
 	while IFS='|' read -r k v; do [ -n "$k" ] && TF[$k]=$v; done < <("$DIR_GESTIO/gestio" tftp estat 2>/dev/null; "$DIR_GESTIO/gestio" tftp mostrar 2>/dev/null | sed 's/^/c_/')

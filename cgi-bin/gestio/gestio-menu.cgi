@@ -1,8 +1,8 @@
 #!/bin/bash
 
 # Menú de Gestión interna: servicios del propio router (TFTP para bajar y subir
-# la configuración desde la VLAN Admin, VPN WireGuard para entrar desde Internet
-# y DNS dinámico para tener un nombre fijo)
+# la configuración desde la VLAN Admin, VPN WireGuard para entrar desde Internet,
+# DNS dinámico para tener un nombre fijo y DNS local con bloqueo de publicidad)
 
 source ../../scripts/utils/web_comu
 
@@ -15,6 +15,7 @@ fnc_web_capcalera "Gestión" sidebar
   <a class="nav-item actiu" href="/dvelazquez/gestio/gestio_tftp.cgi" target="body"><span class="ico">&#8645;</span>TFTP</a>
   <a class="nav-item" href="/dvelazquez/gestio/gestio_vpn.cgi" target="body"><span class="ico">&#128274;</span>VPN</a>
   <a class="nav-item" href="/dvelazquez/gestio/gestio_ddns.cgi" target="body"><span class="ico">&#127760;</span>DNS dinámico</a>
+  <a class="nav-item" href="/dvelazquez/gestio/gestio_dns.cgi" target="body"><span class="ico">&#128737;</span>DNS local</a>
 </div>
 <div class="nav-title">TFTP <span class="nav-nota">· solo VLAN Admin</span></div>
 <a class="nav-item" href="/dvelazquez/gestio/gestio_tftp.cgi#acces" target="body"><span class="ico">&#9000;</span>Cómo acceder</a>
@@ -33,6 +34,13 @@ fnc_web_capcalera "Gestión" sidebar
 <a class="nav-item" href="/dvelazquez/gestio/gestio_ddns.cgi#duckdns" target="body"><span class="ico">?</span>Conseguir un nombre</a>
 <a class="nav-item" href="/dvelazquez/gestio/gestio_ddns.cgi#configuracio" target="body"><span class="ico">&#9881;</span>Configuración</a>
 <a class="nav-item" href="/dvelazquez/gestio/gestio_ddns.cgi#registre" target="body"><span class="ico">&#9776;</span>Registro</a>
+<div class="nav-title">DNS local <span class="nav-nota">· bloqueo de anuncios</span></div>
+<a class="nav-item" href="/dvelazquez/gestio/gestio_dns.cgi#estat" target="body"><span class="ico">&#9673;</span>Estado</a>
+<a class="nav-item" href="/dvelazquez/gestio/gestio_dns.cgi#configuracio" target="body"><span class="ico">&#9881;</span>Configuración</a>
+<a class="nav-item" href="/dvelazquez/gestio/gestio_dns.cgi#vlans" target="body"><span class="ico">&#9776;</span>VLANs</a>
+<a class="nav-item" href="/dvelazquez/gestio/gestio_dns.cgi#llistes" target="body"><span class="ico">&#128683;</span>Listas de bloqueo</a>
+<a class="nav-item" href="/dvelazquez/gestio/gestio_dns.cgi#propis" target="body"><span class="ico">&#10003;</span>Permitidos / bloqueados</a>
+<a class="nav-item" href="/dvelazquez/gestio/gestio_dns.cgi#estadistiques" target="body"><span class="ico">&#128202;</span>Estadísticas</a>
 EOM
 
 fnc_web_peu
