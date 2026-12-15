@@ -23,7 +23,7 @@ fnc_lan_iniciar() {
 	mkdir -p "$(dirname "$BRIDGE_LLISTA")"
 	: > "$BRIDGE_LLISTA"
 	for br in $(fnc_bridge_noms_bd); do
-		ip l a name "$br" type bridge vlan_filtering 1 stp_state "$BRIDGE_STP" ageing_time $((BRIDGE_AGEING * 100))
+		ip l a name "$br" address "$(fnc_bridge_mac "$br")" type bridge vlan_filtering 1 stp_state "$BRIDGE_STP" ageing_time $((BRIDGE_AGEING * 100))
 		ip l s dev "$br" up
 		echo "$br" >> "$BRIDGE_LLISTA"
 	done

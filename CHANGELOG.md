@@ -23,6 +23,7 @@ Cada versión tiene su etiqueta git `v<versión>`. Las versiones publicadas ante
   - CLI: `gestio alertes mostrar | guardar | token | destinatari | buscar | comprovar | provar | activar | desactivar | estat | historial | diari`.
 - **Seguridad**: el servicio de órdenes (`dvelazquez_srv`, puerto 1234) solo escucha en `127.0.0.1`. Antes escuchaba en todas las interfaces y, como ejecuta órdenes como root sin contraseña, cualquiera de la LAN podía usarlo.
 - **Corrección**: encender el router sin haber pulsado nunca Guardar Config cargaba la configuración de fábrica y, con ella, borraba el token del bot, el de DuckDNS, los clientes de la VPN y los historiales. Ahora eso solo pasa con «Configuración de fábrica».
+- **Corrección**: el router ya no cambia de MAC cada vez que se reinicia la LAN. Los bridges se creaban sin MAC fija (aleatoria cada vez) y las interfaces de las VLANs la copiaban, así que los equipos se quedaban unos segundos sin red hasta enterarse de la nueva. Ahora cada bridge tiene una MAC local fija, sacada del machine-id y de su nombre.
 - **Interfaces reservadas** (`INTERFICIES_RESERVADES` en `variables.conf`): nunca se ofrecen como puertos del router. En WSL el instalador reserva sola su conexión con Windows (driver `hv_netvsc`), porque usarla como WAN o LAN dejaría WSL sin red.
 - Pruebas: sección 8p (Telegram simulado), seguridad del puerto 1234, interfaces reservadas y tokens que sobreviven al arranque.
 

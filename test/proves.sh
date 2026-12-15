@@ -2662,7 +2662,9 @@ comprova_no "seguridad: desde la LAN (pc1) no se llega al servicio de órdenes" 
 seccio "9. Reiniciar y detener"
 ######################################################################
 cli lan bridge configurar 0 120 >/dev/null
+mac_br=$(cat /sys/class/net/br0.1/address 2>/dev/null)
 comprova "LAN reiniciar" test -z "$(cli lan reiniciar | grep -i error)"
+comprova "LAN reiniciar: el router conserva su MAC (br0 y br0.1 iguales, fija y local 02:...)" bash -c "m=\$(cat /sys/class/net/br0.1/address); [ \"\$m\" = '$mac_br' ] && [ \"\$m\" = \"\$(cat /sys/class/net/br0/address)\" ] && [[ \$m == 02:* ]]"
 comprova "lan iniciar aplica bridge.conf (memoria 120 s)" grep -qx 'ageing|120' <<< "$(cli lan bridge estat)"
 cli lan bridge configurar 0 300 >/dev/null
 # El bridge recién creado tarda unos segundos en reenviar (estado forwarding)

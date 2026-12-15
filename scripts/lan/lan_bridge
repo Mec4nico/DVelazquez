@@ -13,6 +13,16 @@ BRIDGE_SYS="/sys/class/net/$BRIDGE_NOM"
 BRIDGE_LLISTA="/run/dvelazquez/bridges"
 
 # Bridges que usa la configuración: br0 y los de las interfaces y los puertos
+# MAC fija de un bridge: local (02:...) y sacada del machine-id y del nombre, así
+# es la misma en cada arranque. Sin ella el kernel le da una aleatoria cada vez y
+# las interfaces <bridge>.<vid> la copian: después de reiniciar la LAN los equipos
+# tienen guardada la MAC vieja del router y se quedan unos segundos sin red
+fnc_bridge_mac() {
+	local h
+	h=$({ cat /etc/machine-id 2>/dev/null || hostname; echo "dvelazquez-$1"; } | sha256sum | cut -c1-10)
+	echo "02:${h:0:2}:${h:2:2}:${h:4:2}:${h:6:2}:${h:8:2}"
+}
+
 fnc_bridge_noms_bd() {
 	{
 		echo br0
