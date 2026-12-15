@@ -1,0 +1,28 @@
+#!/bin/bash
+
+######################################################################
+###  Monitor: lo que pasa en la red
+###
+###    monitor equips ...   inventario de equipos de la red y aviso de equipos nuevos
+######################################################################
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/../utils/variables.conf"
+source "$SCRIPT_DIR/../utils/utils"
+
+DIR_MONITOR="$DIR_SCRIPTS/monitor"
+
+MSG="Error: opción desconocida, falta [ equips ]"
+
+case "$1" in
+# --- Inventario de equipos y alertas de equipo nuevo ---
+equips)
+	shift
+	source "$DIR_MONITOR/monitor_equips"
+	fnc_monitor_equips "$@"
+	;;
+# --- fin inventario de equipos ---
+*)
+	echo "$MSG"
+	;;
+esac

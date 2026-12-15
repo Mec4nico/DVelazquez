@@ -47,6 +47,12 @@ echo "function gestio(){"
 echo "window.top.frames['menu'].location.href='/dvelazquez/gestio/gestio-menu.cgi';"
 echo "window.top.frames['body'].location.href='/dvelazquez/gestio/gestio_tftp.cgi';"
 echo "}"
+# --- MONITOR (inventario de equipos) ---
+echo "function monitor(){"
+echo "window.top.frames['menu'].location.href='/dvelazquez/monitor/monitor-menu.cgi';"
+echo "window.top.frames['body'].location.href='/dvelazquez/monitor/monitor_equips.cgi';"
+echo "}"
+# --- fin MONITOR ---
 echo "function debuglog(){"
 echo "window.top.frames['menu'].location.href='/dvelazquez/debug/debug-menu.cgi';"
 echo "window.top.frames['body'].location.href='/dvelazquez/debug/debug.cgi';"
@@ -67,6 +73,7 @@ echo "  <button onclick='enrutar()'>ENRUTAR</button>"
 echo "  <button onclick='lan()'>LAN</button>"
 echo "  <button onclick='firewall()' title='Cortafuegos del router (nftables): quién se conecta, bloqueos y reglas cargadas'>FIREWALL</button>"
 echo "  <button onclick='gestio()' title='Gestión interna del router: TFTP para bajar y subir la configuración (VLAN Admin) y VPN WireGuard para entrar desde Internet'>GESTIÓN</button>"
+echo "  <button onclick='monitor()' title='Monitor de la red: inventario de equipos y aviso de equipos nuevos'>MONITOR</button>"  # MONITOR (inventario de equipos)
 echo "  <button onclick='debuglog()'>DEBUG-LOG</button>"
 #nou boto
 

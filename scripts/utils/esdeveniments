@@ -1,0 +1,16 @@
+#!/bin/bash
+# Registro común de eventos (lo leerán las alertas: Telegram, etc.)
+# Línea: epoch|origen|nivell(info|avis|error)|text
+ESDEV_FITXER=/var/lib/dvelazquez/esdeveniments
+fnc_esdeveniment() {
+	local text=${3//|//}
+	text=${text//$'\n'/ }
+	mkdir -p "${ESDEV_FITXER%/*}"
+	{
+		flock 9
+		echo "$(date +%s)|$1|$2|$text" >> "$ESDEV_FITXER"
+		if [ "$(wc -l < "$ESDEV_FITXER")" -gt 2000 ]; then
+			tail -n 1000 "$ESDEV_FITXER" > "$ESDEV_FITXER.tmp" && mv "$ESDEV_FITXER.tmp" "$ESDEV_FITXER"
+		fi
+	} 9>"$ESDEV_FITXER.lock"
+}

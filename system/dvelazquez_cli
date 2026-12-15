@@ -4,7 +4,7 @@ source /usr/local/DVelazquez/scripts/utils/variables.conf
 source "$DIR_SCRIPTS/utils/debug_log"
 	
 
-MSG="[ wan  enrutar  lan  firewall  gestio  config  log  desinstalar ]"#nou_comand
+MSG="[ wan  enrutar  lan  firewall  gestio  monitor  config  log  desinstalar ]"#nou_comand
 MSG_ERROR="Error: opción desconocida, falta $MSG"
 
 # Ejecuta la orden recibida (se registra en el DEBUG-LOG)
@@ -29,6 +29,10 @@ fnc_cli_ordre() {
 	"gestio")
 		# Gestión interna: gestio tftp ... | gestio vpn ... | gestio estat
 		"$DIR_GESTIO/gestio" $Arguments
+		;;
+	"monitor")
+		# Monitor de la red: monitor equips ... (inventario de equipos y equipos nuevos)
+		"$DIR_SCRIPTS/monitor/monitor" $Arguments
 		;;
 	"config")
 		# config guardar | estat | arrencar

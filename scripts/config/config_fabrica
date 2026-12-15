@@ -126,6 +126,9 @@ fnc_config_fabrica() {
 		fnc_fabrica_text_pla "$pla" > /dev/null || { fnc_fabrica_text_pla "$pla"; return 1; }
 		[ "$1" = aplicar ] && fnc_config_atura_tot
 		fnc_fabrica_escriu || return 1
+		# Monitor → Equipos: inventario vacío (sin equipos aprobados ni etiquetas). Solo
+		# aquí: fnc_fabrica_escriu también se usa al encender sin configuración guardada
+		[ "$1" = aplicar ] && rm -rf /var/lib/dvelazquez/equips
 		fnc_diagnosi auto | awk -F'|' '$1 == "reparat" { print "Reparado: " $3 }'
 		fnc_fabrica_desa "$FABRICA_MODULS" || return 1
 		"$DIR_SCRIPTS/gestio/gestio" tftp exportar auto >/dev/null 2>&1
@@ -292,6 +295,10 @@ fnc_diag_comprova() {
 				break
 			}
 		done
+		# Monitor → Equipos: el inventario va con la LAN (p. ej. después de actualizar con la LAN en marcha)
+		if [ -f "$DIR_SCRIPTS/monitor/monitor_equips" ] && ! command systemctl is-active --quiet dvelazquez-equips.timer; then
+			fnc_diag avis equips_aturat 1 "La LAN está en marcha pero no se recogen los equipos de la red (Monitor → Equipos)."
+		fi
 	fi
 }
 
@@ -369,6 +376,11 @@ fnc_diag_repara() {
 	lan_incompleta)
 		"$DIR_LAN/lan" reiniciar >/dev/null 2>&1
 		echo "reparat|$codi|LAN reiniciada"
+		;;
+	equips_aturat)
+		# Monitor → Equipos: arranca el temporizador del inventario de equipos
+		"$DIR_SCRIPTS/monitor/monitor" equips aplicar >/dev/null 2>&1
+		echo "reparat|$codi|Arrancada la recogida de equipos (Monitor → Equipos)"
 		;;
 	esac
 }

@@ -142,6 +142,7 @@ DVelázquez convierte un PC con Ubuntu 24.04 y varias tarjetas de red en un rout
 - **Web** de administración por **HTTPS** con página de login y usuarios.
 - **Firewall**: cortafuegos con **nftables**: consulta del motor, las tablas y las reglas cargadas, y **Conexiones**, un mapa de las IPs que hacen peticiones al router con listas para bloquearlas o marcarlas de confianza y bloqueo automático de escaneos.
 - **Gestión**: servicios del propio router: el **TFTP** para bajar y subir la configuración (solo desde la VLAN Admin) y copiar la de un switch TP-Link Omada, una **VPN WireGuard** para entrar a la red desde Internet y **DNS dinámico** (DuckDNS) para tener un nombre fijo.
+- **Monitor**: lo que pasa en la red: **inventario de equipos** (todos los equipos vistos en la LAN, con su VLAN, puerto, IP, nombre y fabricante) y aviso de los **equipos nuevos**.
 - **DEBUG-LOG**: terminal en la web con todos los comandos que ejecuta el router.
 - **Modo oscuro**: interruptor sol / luna en la barra superior.
 
@@ -450,6 +451,23 @@ Las permanentes van en `firewall.conf` (Guardar Config y paquete del TFTP, valid
 
 Por consola: `firewall aplicar | vistes | oblidar | llistes`, `firewall llista afegir adreca=... [llista=bloqueig|confianca] [abast=entrada|tot] [durada=s] [comentari=...]`, `firewall llista modificar|esborrar|actiu|permanent <dirección> ...` y `firewall auto mostrar | guardar actiu= limit= temps=`.
 
+### Paso 8e — Monitor → Equipos de la red: inventario y equipos nuevos
+
+La pestaña **MONITOR → Equipos** lista todos los equipos que se han visto en la LAN: estado (**en línea** / desconectado), MAC y **fabricante**, IP, **VLAN**, **puerto** del bridge, nombre (el que da al pedir IP por DHCP, o el de su reserva), cuándo se vio por **primera** y por **última** vez, una **etiqueta** que escribes tú (p. ej. «PLC línea 1») y si está **aprobado** (es un equipo conocido).
+
+Cuando aparece una MAC que no estaba en el inventario, el equipo sale como **nuevo**: contador rojo arriba, tarjeta **Equipos nuevos** con los botones **Aprobar**, **Aprobar todos** y **Olvidar**, y un **aviso** en el registro común de eventos (`/var/lib/dvelazquez/esdeveniments`, una línea `fecha|equips|avis|texto`) del que leerán las alertas (Telegram...). En una red industrial (VLAN SCADA) un equipo desconocido es un incidente de seguridad. También avisa si un equipo **aprobado** aparece en **otra VLAN**.
+
+Cómo funciona:
+- Va con la **LAN**: al iniciarla arranca un temporizador (`dvelazquez-equips.timer`) que recoge cada minuto; al pararla se para. **Recoger ahora** lo hace al momento.
+- Solo **lee** lo que el router ya sabe, sin enviar nada a la red: la tabla MAC del bridge (MAC → puerto y VLAN), la tabla ARP de las interfaces bridge (MAC → IP) y las concesiones y reservas del DHCP (nombre). **En línea** = visto en los últimos 2-3 minutos (el bridge olvida una MAC a los 300 s sin tráfico; se cambia en LAN → Bridge).
+- El fabricante sale de la lista del IEEE si está instalada (`sudo apt install ieee-data`); si no, de una tabla reducida (Siemens, Schneider, Rockwell, Phoenix Contact, WAGO, Moxa, Hikvision, Dahua, TP-Link, Ubiquiti, Raspberry Pi...). Las MAC **locales o aleatorias** (móviles con «MAC privada», máquinas virtuales) se marcan como tales.
+- En la primera recogida (inventario vacío) todos los equipos salen como nuevos con **un solo** evento informativo: revísalos y pulsa **Aprobar todos**.
+- **Olvidar** borra el equipo del inventario: si sigue conectado vuelve a salir como nuevo (y vuelve a avisar).
+- El inventario (aprobados y etiquetas incluidos) está en su propia base de datos `/var/lib/dvelazquez/equips/equips.db`: se conserva al reiniciar sin tener que pulsar Guardar Config, **no** va en el paquete del TFTP y se borra con la **configuración de fábrica** y al desinstalar.
+- Sale en **INICIO → Servicios** (grupo Monitor).
+
+Por consola: `monitor equips mostrar [nous] | recollir | aprovar <mac|tots> | oblidar <mac> | etiqueta <mac> [<texto %XX>] | estat | aplicar | aturar`.
+
 ### Paso 9 — Conectar equipos
 
 Si has activado el **DHCP** en la VLAN (paso 7c), conecta el equipo y ya recibe IP, puerta de enlace y DNS. Si no, configúralo con IP fija de su VLAN. Ejemplo en la VLAN Admin:
@@ -483,6 +501,7 @@ En **INICIO**, debajo de **Panel General**, está **Servicios**. El menú de la 
 | Panel General (mismo orden) | Internet (WAN), Enrutamiento, LAN, Firewall, VPN |
 | Red | Cliente DHCP de la WAN (`dhcpcd`), Bloqueo automático del firewall, Servidor DHCP de la LAN (`dvelazquez-dhcp`) |
 | Gestión interna | Servidor TFTP (`dvelazquez-tftp`), aplicación automática (`dvelazquez-tftp-auto.path`), TFTP de la copia de un switch (`dvelazquez-tftp-switch`), DNS dinámico (`dvelazquez-ddns.timer`) |
+| Monitor | Inventario de equipos (`dvelazquez-equips.timer`) |
 | Sistema | `dvelazquez_srv`, arranque al encender (`dvelazquez-arranque`), Apache, NetworkManager y el `tftpd-hpa` del sistema (estos dos deben estar parados mientras el router funciona) |
 
 **Error** quiere decir que ha fallado o que debería estar en marcha y no lo está (por ejemplo, el TFTP activado con la LAN en marcha pero sin servidor, la WAN iniciada sin conexión, o NetworkManager en marcha con la WAN iniciada); el motivo sale debajo, con las últimas líneas del registro si es una unidad de systemd. **Inactivo** es que está parado porque no hace falta. Por consola: `config serveis` (`id|nombre|estado|detalle|unidad|desde|enlace|grupo`).

@@ -12,7 +12,7 @@
 ###            error   ha fallado, o debería estar en marcha y no lo está
 ###    unidad  unidad de systemd (vacía si no es una)
 ###    desde   epoch desde que está en el estado actual (vacío si no se sabe)
-###    grupo   panel (las tarjetas del Panel General) | red | gestio | sistema
+###    grupo   panel (las tarjetas del Panel General) | red | gestio | monitor | sistema
 ###
 ###  Primero, en el mismo orden, lo que sale en el Panel General (WAN,
 ###  Enrutamiento, LAN, Firewall y VPN); después el resto.
@@ -218,6 +218,26 @@ fnc_serveis() {
 		fnc_srv_linia ddns "DNS dinámico" inactiu "Activado: arrancará al iniciar la WAN" dvelazquez-ddns.timer "" /dvelazquez/gestio/gestio_ddns.cgi#estat gestio
 	else
 		fnc_srv_linia ddns "DNS dinámico" inactiu "Desactivado" dvelazquez-ddns.timer "" /dvelazquez/gestio/gestio_ddns.cgi#estat gestio
+	fi
+
+	# ---- Monitor
+	# Inventario de equipos (va con la LAN)
+	declare -A EQ=()
+	while IFS='|' read -r k v; do [ -n "$k" ] && EQ[$k]=$v; done < <("$DIR_SCRIPTS/monitor/monitor" equips estat 2>/dev/null)
+	local eq_res eq_txt
+	IFS='|' read -r st res desde hab <<< "$(fnc_srv_unitat dvelazquez-equips.timer)"
+	eq_res=$(command systemctl show -p Result --value dvelazquez-equips.service 2>/dev/null)
+	eq_txt="${EQ[total]:-0} equipo(s), ${EQ[online]:-0} en línea$([ "${EQ[nous]:-0}" -gt 0 ] 2>/dev/null && echo " · ${EQ[nous]} nuevo(s) sin aprobar")"
+	if [ "$st" = active ] && [ -n "$eq_res" ] && [ "$eq_res" != success ]; then
+		fnc_srv_linia equips "Inventario de equipos" error "La última recogida ha fallado: $(fnc_srv_journal dvelazquez-equips.service)" dvelazquez-equips.timer "$desde" /dvelazquez/monitor/monitor_equips.cgi monitor
+	elif [ "$st" = active ]; then
+		fnc_srv_linia equips "Inventario de equipos" actiu "$eq_txt" dvelazquez-equips.timer "$desde" /dvelazquez/monitor/monitor_equips.cgi monitor
+	elif [ "$st" = failed ]; then
+		fnc_srv_linia equips "Inventario de equipos" error "Ha fallado: $(fnc_srv_journal dvelazquez-equips.service)" dvelazquez-equips.timer "$desde" /dvelazquez/monitor/monitor_equips.cgi monitor
+	elif [ "$lan_on" = 1 ]; then
+		fnc_srv_linia equips "Inventario de equipos" error "La LAN está en marcha pero no se recogen los equipos: pulsa «Arrancar la recogida» en Monitor → Equipos" dvelazquez-equips.timer "" /dvelazquez/monitor/monitor_equips.cgi monitor
+	else
+		fnc_srv_linia equips "Inventario de equipos" inactiu "Arranca con la LAN · $eq_txt" dvelazquez-equips.timer "" /dvelazquez/monitor/monitor_equips.cgi monitor
 	fi
 
 	# ---- Sistema

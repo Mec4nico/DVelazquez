@@ -741,6 +741,32 @@
     programa();
   }
 
+  /* ---------- Monitor → Equipos: filtros al momento y actualizar cada minuto ---------- */
+  function initEquips() {
+    var filtres = document.getElementById("eq-filtres");
+    if (!filtres) return;
+    $all("select, input[type=checkbox]", filtres).forEach(function (c) {
+      c.addEventListener("change", function () { filtres.submit(); });
+    });
+    var auto = document.getElementById("eq-auto");
+    if (!auto) return;
+    auto.checked = sessionStorage.getItem("eq-auto") === "1";
+    function programa() {
+      setTimeout(function () {
+        if (!auto.checked) return;
+        // No se recarga mientras se escribe una etiqueta o una búsqueda
+        var a = document.activeElement;
+        if (a && a.tagName === "INPUT" && (a.type === "text" || a.type === "search")) { programa(); return; }
+        location.reload();
+      }, 60000);
+    }
+    auto.addEventListener("change", function () {
+      sessionStorage.setItem("eq-auto", auto.checked ? "1" : "0");
+      if (auto.checked) programa();
+    });
+    if (auto.checked) programa();
+  }
+
   document.addEventListener("DOMContentLoaded", function () {
     initNavegacio();
     initCopia();
@@ -755,5 +781,6 @@
     initFw();
     initEspera();
     initServeis();
+    initEquips();
   });
 })();

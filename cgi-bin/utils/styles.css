@@ -723,6 +723,22 @@ tr.fw-off td { opacity: .55; }
 .fw-estat-cos p { margin: 0 0 6px; }
 .fw-massiu button:disabled { opacity: .45; cursor: not-allowed; }
 .fw-taula td.num { white-space: nowrap; }
+/* ---------- Monitor → Equipos de la red (inventario de equipos) ---------- */
+.nav-grup-monitor { border-left-color: var(--fisic); background: var(--surface-2); }
+.nav-grup-monitor .nav-title { color: var(--fisic); }
+.eq-punt { display: inline-block; width: 9px; height: 9px; border-radius: 50%; vertical-align: middle; background: var(--led-off); box-shadow: 0 0 0 3px var(--chip); }
+.eq-punt.eq-on { background: var(--ok); box-shadow: 0 0 0 3px var(--ok-soft); }
+.eq-fab { font-size: 12px; }
+.eq-etq-text { overflow-wrap: anywhere; }
+.eq-taula td { vertical-align: top; }
+.eq-taula td.accions { white-space: normal; text-align: right; }
+.eq-etq input[type="text"] { width: 150px; height: 28px; font-size: 12.5px; padding: 0 8px; }
+.eq-etq { display: inline-flex; gap: 4px; align-items: center; margin-bottom: 4px; }
+tr.eq-fila-nou td:first-child { box-shadow: inset 3px 0 0 var(--danger); }
+.card.eq-nous { border-color: var(--danger-border); border-left: 4px solid var(--danger); }
+.eq-filtres input[type="search"] { width: 220px; height: 30px; }
+.eq-filtres select { width: auto; height: 30px; }
+/* ---------- fin Monitor → Equipos ---------- */
 </style>
 <script>
 /* Modo oscuro: se aplica antes de pintar la página (sin parpadeo). Se elige con

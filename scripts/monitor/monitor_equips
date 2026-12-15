@@ -1,0 +1,586 @@
+#!/bin/bash
+
+######################################################################
+###  Monitor: inventario de equipos de la red y aviso de equipos nuevos
+######################################################################
+#
+# Lista todos los equipos vistos en la LAN: MAC, fabricante (OUI), IP, VLAN,
+# puerto del bridge, nombre (DHCP), primera y última vez, en línea o no, una
+# etiqueta que pone el usuario y si está aprobado (conocido).
+#
+# Un equipo con una MAC que no estaba en el inventario sale como NUEVO (sin
+# aprobar) y se apunta un evento (origen equips, nivel avis) en el registro
+# común /var/lib/dvelazquez/esdeveniments, del que leerán las alertas
+# (Telegram...). En una red industrial (SCADA) un equipo desconocido es un
+# incidente de seguridad.
+#
+# Fuentes (solo se lee, no se envía nada a la red):
+#   bridge fdb show      MAC -> puerto y VLAN (lo que ha aprendido el bridge)
+#   ip -4 neigh show     MAC -> IP en las interfaces bridge (br0.N...)
+#   dhcp.leases          nombre (hostname) e IP que dio el DHCP de la LAN
+#   dhcp_reserva         reservas DHCP de la base de datos de configuración
+# Un equipo está «en línea» si se ha visto en los últimos EQUIPS_ONLINE
+# segundos: en la tabla MAC del bridge (que olvida las MAC al cabo de su
+# tiempo de memoria, 300 s de fábrica) o con la IP confirmada (REACHABLE).
+#
+# Los datos van en su propia base de datos /var/lib/dvelazquez/equips/equips.db
+# (no en la de configuración: no forman parte de Guardar Config ni del paquete
+# del TFTP; se conservan al reiniciar y se borran con la configuración de
+# fábrica y al desinstalar).
+#
+# Va con la LAN: al iniciarla arranca un temporizador (dvelazquez-equips.timer)
+# que recoge cada EQUIPS_INTERVAL segundos; al pararla se para.
+#
+# Órdenes (monitor equips ...):
+#   mostrar [nous]                 mac|ip|vlan|port|nom|fabricant|primer|darrer|online|aprovat|etiqueta
+#                                  (ip, vlan y port pueden ser listas separadas por comas)
+#   recollir [auto]                recoge ahora (auto: lo que lanza el temporizador)
+#   aprovar <mac|tots>             marca como conocido
+#   oblidar <mac>                  lo borra del inventario (si vuelve, sale como nuevo)
+#   etiqueta <mac> [<texto %XX>]   pone (o quita, sin texto) la etiqueta
+#   estat                          clave|valor del estado
+#   aplicar                        arranca el temporizador si la LAN está en marcha
+#   aturar                         para el temporizador
+
+EQUIPS_DIR="${EQUIPS_DIR:-/var/lib/dvelazquez/equips}"
+EQUIPS_BD="$EQUIPS_DIR/equips.db"
+EQUIPS_UNITAT="dvelazquez-equips"
+EQUIPS_INTERVAL=60                    # segundos entre recogidas
+EQUIPS_ONLINE=150                     # visto hace menos de esto = en línea
+EQUIPS_BLOQUEIG="${EQUIPS_BLOQUEIG:-/run/dvelazquez/equips.lock}"
+EQUIPS_LEASES="${EQUIPS_LEASES:-/var/lib/dvelazquez/dhcp.leases}"
+EQUIPS_ETIQUETA_MAX=64                # caracteres
+
+source "$DIR_SCRIPTS/utils/esdeveniments"
+
+# Fabricantes: la lista completa del IEEE si está instalada (paquete ieee-data,
+# o la de nmap / wireshark); si no, esta tabla reducida
+EQUIPS_OUI_IEEE="${EQUIPS_OUI_IEEE:-/usr/share/ieee-data/oui.txt}"
+EQUIPS_OUI_NMAP="${EQUIPS_OUI_NMAP:-/usr/share/nmap/nmap-mac-prefixes}"
+EQUIPS_OUI_WS="${EQUIPS_OUI_WS:-/usr/share/wireshark/manuf}"
+EQUIPS_OUI_TAULA="
+00000C|Cisco
+00000A|Omron
+000054|Schneider Electric (Modicon)
+0000BC|Rockwell Automation
+0000F0|Samsung
+000105|Beckhoff
+000393|Apple
+000569|VMware
+000A95|Apple
+000B86|Aruba (HPE)
+000C29|VMware
+000E8C|Siemens
+00155D|Microsoft (Hyper-V)
+001B1B|Siemens
+001B21|Intel
+001D9C|Rockwell Automation
+001422|Dell
+0030DE|WAGO
+005056|VMware
+008063|Hirschmann (Belden)
+0080F4|Schneider Electric (Telemecanique)
+0090E8|Moxa
+00A045|Phoenix Contact
+00E04C|Realtek
+0418D6|Ubiquiti
+080006|Siemens
+080027|VirtualBox (Oracle)
+14CC20|TP-Link
+24A43C|Ubiquiti
+240AC4|Espressif
+28CDC1|Raspberry Pi
+2CCF67|Raspberry Pi
+30AEA4|Espressif
+3CD92B|HP
+3CEF8C|Dahua
+4419B6|Hikvision
+4C5E0C|MikroTik
+50C7BF|TP-Link
+802AA8|Ubiquiti
+98DAC4|TP-Link
+B827EB|Raspberry Pi
+BCAD28|Hikvision
+C04A00|TP-Link
+C056E3|Hikvision
+D83ADD|Raspberry Pi
+DCA632|Raspberry Pi
+E0508B|Dahua
+E45F01|Raspberry Pi
+E48D8C|MikroTik
+F4F26D|TP-Link
+FCECDA|Ubiquiti
+"
+
+######################################################################
+###  Utilidades
+######################################################################
+
+fnc_equips_valida_mac() {
+	[[ "$1" =~ ^[0-9a-f]{2}(:[0-9a-f]{2}){5}$ ]]
+}
+
+# MAC de un equipo (no multicast ni todo ceros)
+fnc_equips_mac_equip() {
+	fnc_equips_valida_mac "$1" || return 1
+	[ "$1" != "00:00:00:00:00:00" ] || return 1
+	(( (16#${1:0:2} & 1) == 0 ))
+}
+
+fnc_equips_valida_iface() {
+	[[ "$1" =~ ^br[0-9]{1,2}\.[1-9][0-9]{0,3}$ ]]
+}
+
+fnc_equips_valida_port() {
+	[[ "$1" =~ ^[A-Za-z0-9._-]{1,15}$ ]]
+}
+
+fnc_equips_valida_nom() {
+	[[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$ ]]
+}
+
+# Texto para SQL sin comillas: CAST(X'hex' AS TEXT) ('' si está vacío)
+fnc_equips_sql_text() {
+	if [ -z "$1" ]; then
+		printf "''"
+	else
+		printf "CAST(X'%s' AS TEXT)" "$(printf '%s' "$1" | od -An -v -tx1 | tr -d ' \n')"
+	fi
+}
+
+fnc_equips_sql() {
+	command sqlite3 -cmd ".timeout 5000" "$EQUIPS_BD" "$@"
+}
+
+# Crea la base de datos si no existe
+fnc_equips_bd() {
+	if [ ! -d "$EQUIPS_DIR" ]; then
+		mkdir -p "$EQUIPS_DIR"
+		chmod 700 "$EQUIPS_DIR"
+	fi
+	[ -f "$EQUIPS_BD" ] && return 0
+	fnc_equips_sql "
+	CREATE TABLE IF NOT EXISTS equip (
+		mac TEXT PRIMARY KEY,
+		ip TEXT NOT NULL DEFAULT '',
+		vlan TEXT NOT NULL DEFAULT '',
+		port TEXT NOT NULL DEFAULT '',
+		nom TEXT NOT NULL DEFAULT '',
+		fabricant TEXT NOT NULL DEFAULT '',
+		primer INTEGER NOT NULL,
+		darrer INTEGER NOT NULL,
+		etiqueta TEXT NOT NULL DEFAULT '',
+		aprovat INTEGER NOT NULL DEFAULT 0,
+		vlans_vistes TEXT NOT NULL DEFAULT '');
+	CREATE TABLE IF NOT EXISTS meta (
+		clau TEXT PRIMARY KEY,
+		valor TEXT NOT NULL DEFAULT '');"
+	chmod 600 "$EQUIPS_BD"
+}
+
+fnc_equips_meta() {
+	fnc_equips_sql "SELECT valor FROM meta WHERE clau = '$1';"
+}
+
+fnc_equips_lan_activa() {
+	command ip link show br0 &>/dev/null
+}
+
+# Añade un elemento a una lista separada por comas (sin repetir)
+fnc_equips_afegeix() {
+	local llista="$1" e="$2"
+	[ -n "$e" ] || { echo "$llista"; return; }
+	if [[ ",$llista," == *",$e,"* ]]; then echo "$llista"; else echo "${llista:+$llista,}$e"; fi
+}
+
+######################################################################
+###  Fabricante (OUI)
+######################################################################
+
+# De dónde salen los nombres: ieee-data | nmap | wireshark | taula
+fnc_equips_font_oui() {
+	if [ -s "$EQUIPS_OUI_IEEE" ]; then echo ieee-data
+	elif [ -s "$EQUIPS_OUI_NMAP" ]; then echo nmap
+	elif [ -s "$EQUIPS_OUI_WS" ]; then echo wireshark
+	else echo taula; fi
+}
+
+fnc_equips_fabricant() {
+	local mac="${1,,}" pre nom=""
+	fnc_equips_valida_mac "$mac" || return 0
+	# Bit «administrada localmente»: MAC aleatoria (privacidad de móviles y
+	# portátiles), de una máquina virtual o de un contenedor
+	if (( (16#${mac:0:2} & 2) != 0 )); then
+		echo "MAC local o aleatoria"
+		return 0
+	fi
+	pre=${mac//:/}
+	pre=${pre:0:6}
+	pre=${pre^^}
+	case "$(fnc_equips_font_oui)" in
+	ieee-data) nom=$(grep -m1 -i "^${pre:0:2}-${pre:2:2}-${pre:4:2}[[:space:]]" "$EQUIPS_OUI_IEEE" | sed 's/^.*(hex)[[:space:]]*//') ;;
+	nmap) nom=$(grep -m1 -i "^$pre " "$EQUIPS_OUI_NMAP" | cut -d' ' -f2-) ;;
+	wireshark) nom=$(grep -m1 -i "^${pre:0:2}:${pre:2:2}:${pre:4:2}[[:space:]]" "$EQUIPS_OUI_WS" | awk -F'\t' '{print ($3 != "" ? $3 : $2)}') ;;
+	esac
+	[ -n "$nom" ] || nom=$(grep -m1 "^$pre|" <<< "$EQUIPS_OUI_TAULA" | cut -d'|' -f2)
+	# Sin | ni caracteres raros (se guarda y se enseña tal cual)
+	nom=$(printf '%s' "$nom" | LC_ALL=C tr -cd '[:print:]' | tr -d '|' | cut -c1-48)
+	echo "${nom% }"
+}
+
+######################################################################
+###  Fuentes (funciones aparte: las pruebas las pueden sustituir)
+######################################################################
+
+fnc_equips_font_fdb() {
+	bridge fdb show 2>/dev/null
+}
+
+fnc_equips_font_neigh() {
+	ip -4 neigh show 2>/dev/null
+}
+
+fnc_equips_font_leases() {
+	[ -r "$EQUIPS_LEASES" ] && cat "$EQUIPS_LEASES"
+}
+
+fnc_equips_font_reserves() {
+	command sqlite3 "$DIR_BD/$BD" "SELECT mac, ip, nom FROM dhcp_reserva;" 2>/dev/null
+}
+
+# iface|nombre de cada interfaz bridge (br0.2|SCADA)
+fnc_equips_font_vlans() {
+	command sqlite3 "$DIR_BD/$BD" "SELECT bridge || '.' || vid, nom FROM vlan;" 2>/dev/null
+}
+
+######################################################################
+###  Recoger
+######################################################################
+
+# Lee las fuentes y deja en arrays globales los equipos presentes ahora:
+#   E_PRESENT[mac]=1, E_PORT[mac] (port2,port4), E_VLANS[mac] (br0.2,br0.10), E_IPS[mac], E_NOM[mac]
+fnc_equips_llegir_fonts() {
+	local linia mac port vlan master ip dev estat camps i caduca nom resta ara
+	declare -gA E_PRESENT=() E_PORT=() E_VLANS=() E_IPS=() E_NOM=()
+	local -A ip_neigh=() vlan_neigh=() l_ip=() l_nom=()
+	ara=$(date +%s)
+
+	# Tabla MAC de los bridges: "02:..:ee dev port2 vlan 2 master br0"
+	while read -r -a camps; do
+		mac=${camps[0],,}
+		fnc_equips_mac_equip "$mac" || continue
+		[[ " ${camps[*]} " =~ \ (permanent|self|static)\  ]] && continue
+		port=""; vlan=""; master=""
+		for ((i = 1; i < ${#camps[@]} - 1; i++)); do
+			case "${camps[i]}" in
+			dev) port=${camps[i + 1]} ;;
+			vlan) vlan=${camps[i + 1]} ;;
+			master) master=${camps[i + 1]} ;;
+			esac
+		done
+		[[ "$master" =~ ^br[0-9]{1,2}$ ]] || continue
+		fnc_equips_valida_port "$port" && [ "$port" != "$master" ] || continue
+		E_PRESENT[$mac]=1
+		E_PORT[$mac]=$(fnc_equips_afegeix "${E_PORT[$mac]}" "$port")
+		if [[ "$vlan" =~ ^[1-9][0-9]{0,3}$ ]]; then
+			E_VLANS[$mac]=$(fnc_equips_afegeix "${E_VLANS[$mac]}" "$master.$vlan")
+		fi
+	done < <(fnc_equips_font_fdb)
+
+	# Vecinos IPv4 de las interfaces bridge: "10.0.2.20 dev br0.2 lladdr 02:.. REACHABLE"
+	while read -r -a camps; do
+		ip=${camps[0]}
+		fnc_valida_ip "$ip" || continue
+		dev=""; mac=""
+		for ((i = 1; i < ${#camps[@]} - 1; i++)); do
+			case "${camps[i]}" in
+			dev) dev=${camps[i + 1]} ;;
+			lladdr) mac=${camps[i + 1],,} ;;
+			esac
+		done
+		estat=${camps[${#camps[@]} - 1]}
+		fnc_equips_valida_iface "$dev" || continue
+		fnc_equips_mac_equip "$mac" || continue
+		case "$estat" in
+		REACHABLE | DELAY | PROBE | PERMANENT) E_PRESENT[$mac]=1 ;;
+		STALE | NOARP) ;;
+		*) continue ;;
+		esac
+		ip_neigh[$mac]=$(fnc_equips_afegeix "${ip_neigh[$mac]}" "$ip")
+		vlan_neigh[$mac]=$(fnc_equips_afegeix "${vlan_neigh[$mac]}" "$dev")
+	done < <(fnc_equips_font_neigh)
+
+	# Concesiones del DHCP: "caduca mac ip nombre id"
+	while read -r caduca mac ip nom resta; do
+		mac=${mac,,}
+		fnc_equips_valida_mac "$mac" && fnc_valida_ip "$ip" || continue
+		[[ "$caduca" =~ ^[0-9]+$ ]] || continue
+		[ "$caduca" = 0 ] || [ "$caduca" -gt "$ara" ] || continue
+		l_ip[$mac]=$ip
+		fnc_equips_valida_nom "$nom" && l_nom[$mac]=$nom
+	done < <(fnc_equips_font_leases)
+	# Reservas: nombre si el DHCP no lo da
+	while IFS='|' read -r mac ip nom; do
+		mac=${mac,,}
+		fnc_equips_valida_mac "$mac" || continue
+		[ -z "${l_nom[$mac]}" ] && fnc_equips_valida_nom "$nom" && l_nom[$mac]=$nom
+	done < <(fnc_equips_font_reserves)
+
+	for mac in "${!E_PRESENT[@]}"; do
+		E_IPS[$mac]=${ip_neigh[$mac]:-${l_ip[$mac]}}
+		# La VLAN del bridge (dónde está de verdad); si no, la del vecino
+		[ -n "${E_VLANS[$mac]}" ] || E_VLANS[$mac]=${vlan_neigh[$mac]}
+		E_NOM[$mac]=${l_nom[$mac]}
+	done
+}
+
+# Texto de una VLAN para los eventos: "la VLAN SCADA (br0.2)"
+fnc_equips_text_vlans() {
+	local v t=""
+	for v in ${1//,/ }; do
+		if [ -n "${VLAN_NOM[$v]}" ]; then t+="${t:+, }${VLAN_NOM[$v]} ($v)"; else t+="${t:+, }$v"; fi
+	done
+	echo "${t:-VLAN desconocida}"
+}
+
+# recollir [auto]
+fnc_equips_recollir() {
+	local mode="$1" ara mac sql="" nous=0 vistos=0 inicial=0 v vistes nou_v nom_v etq
+	local ip vlan port nom fab
+	local -A ant_aprovat=() ant_vistes=() ant_etiqueta=()
+	local -a esdev=()
+	declare -gA VLAN_NOM=()
+
+	if ! fnc_equips_lan_activa; then
+		[ "$mode" = auto ] && return 0
+		echo "Error: la LAN está detenida: no hay equipos que recoger"
+		return 1
+	fi
+	fnc_equips_bd
+	mkdir -p "${EQUIPS_BLOQUEIG%/*}"
+	exec 7> "$EQUIPS_BLOQUEIG"
+	flock -w 20 7 || { echo "Error: ya hay una recogida en curso"; return 1; }
+
+	ara=$(date +%s)
+	fnc_equips_llegir_fonts
+	while IFS='|' read -r v nom_v; do
+		fnc_equips_valida_iface "$v" && VLAN_NOM[$v]=$nom_v
+	done < <(fnc_equips_font_vlans)
+	while IFS='|' read -r mac v vistes etq; do
+		ant_aprovat[$mac]=$v
+		ant_vistes[$mac]=$vistes
+		ant_etiqueta[$mac]=$etq
+	done < <(fnc_equips_sql "SELECT mac, aprovat, vlans_vistes, etiqueta FROM equip;")
+	[ -z "$(fnc_equips_meta inicialitzat)" ] && inicial=1
+
+	for mac in "${!E_PRESENT[@]}"; do
+		vistos=$((vistos + 1))
+		ip=${E_IPS[$mac]}; vlan=${E_VLANS[$mac]}; port=${E_PORT[$mac]}; nom=${E_NOM[$mac]}
+		if [ -z "${ant_aprovat[$mac]}" ]; then
+			# Equipo nuevo
+			nous=$((nous + 1))
+			fab=$(fnc_equips_fabricant "$mac")
+			sql+="INSERT OR IGNORE INTO equip (mac, ip, vlan, port, nom, fabricant, primer, darrer, vlans_vistes)
+				VALUES ('$mac', '$ip', '$vlan', '$port', '$nom', $(fnc_equips_sql_text "$fab"), $ara, $ara, '$vlan');
+"
+			esdev+=("Equipo nuevo en $(fnc_equips_text_vlans "$vlan"): $mac${fab:+ ($fab)}${ip:+, IP $ip}${port:+, puerto $port}${nom:+, nombre $nom}")
+		else
+			vistes=${ant_vistes[$mac]}
+			nou_v=""
+			for v in ${vlan//,/ }; do
+				[[ ",$vistes," == *",$v,"* ]] && continue
+				nou_v=$(fnc_equips_afegeix "$nou_v" "$v")
+				vistes=$(fnc_equips_afegeix "$vistes" "$v")
+			done
+			# Un equipo aprobado que aparece en otra VLAN también es para avisar
+			if [ "${ant_aprovat[$mac]}" = 1 ] && [ -n "$nou_v" ] && [ -n "${ant_vistes[$mac]}" ]; then
+				fnc_esdeveniment equips avis "Equipo aprobado $mac${ant_etiqueta[$mac]:+ («${ant_etiqueta[$mac]}»)} visto en otra VLAN: $(fnc_equips_text_vlans "$nou_v")${port:+, puerto $port}"
+			fi
+			sql+="UPDATE equip SET darrer = $ara, vlans_vistes = '$vistes'"
+			[ -n "$ip" ] && sql+=", ip = '$ip'"
+			[ -n "$vlan" ] && sql+=", vlan = '$vlan'"
+			[ -n "$port" ] && sql+=", port = '$port'"
+			[ -n "$nom" ] && sql+=", nom = '$nom'"
+			sql+=" WHERE mac = '$mac';
+"
+		fi
+	done
+	fnc_equips_sql "BEGIN;
+$sql
+INSERT OR REPLACE INTO meta (clau, valor) VALUES ('darrera', '$ara');
+INSERT OR REPLACE INTO meta (clau, valor) VALUES ('inicialitzat', '1');
+COMMIT;" || { echo "Error: no se ha podido guardar el inventario"; return 1; }
+
+	# Eventos: en la primera recogida (inventario vacío) todos los equipos son
+	# nuevos: un solo evento en lugar de uno por equipo
+	if [ "$inicial" = 1 ] && [ "$nous" -gt 0 ]; then
+		fnc_esdeveniment equips info "Inventario de equipos iniciado: $nous equipo(s) encontrado(s), pendientes de aprobar"
+	else
+		for v in "${esdev[@]}"; do
+			fnc_esdeveniment equips avis "$v"
+		done
+	fi
+
+	if [ "$mode" = auto ]; then
+		[ "$nous" -gt 0 ] && echo "Equipos nuevos: $nous"
+		return 0
+	fi
+	echo "OK Recogida: $vistos equipo(s) en la red, $nous nuevo(s)"
+}
+
+######################################################################
+###  Mostrar y estado
+######################################################################
+
+# mostrar [nous]
+fnc_equips_mostrar() {
+	local ara filtre=""
+	fnc_equips_bd
+	ara=$(date +%s)
+	[ "$1" = nous ] && filtre="WHERE aprovat = 0"
+	fnc_equips_sql "SELECT mac, ip, vlan, port, nom, fabricant, primer, darrer,
+		CASE WHEN darrer >= $((ara - EQUIPS_ONLINE)) THEN 1 ELSE 0 END, aprovat, etiqueta
+		FROM equip $filtre
+		ORDER BY aprovat, CAST(substr(vlan, 3) AS INTEGER), CAST(substr(vlan, instr(vlan, '.') + 1) AS INTEGER), length(ip), ip;"
+}
+
+fnc_equips_timer_actiu() {
+	command systemctl is-active --quiet "$EQUIPS_UNITAT.timer"
+}
+
+fnc_equips_estat() {
+	local ara t on n
+	fnc_equips_bd
+	ara=$(date +%s)
+	fnc_equips_timer_actiu && echo "actiu|1" || echo "actiu|0"
+	fnc_equips_lan_activa && echo "lan|1" || echo "lan|0"
+	IFS='|' read -r t on n <<< "$(fnc_equips_sql "SELECT COUNT(*), COALESCE(SUM(darrer >= $((ara - EQUIPS_ONLINE))), 0), COALESCE(SUM(aprovat = 0), 0) FROM equip;")"
+	echo "total|${t:-0}"
+	echo "online|${on:-0}"
+	echo "nous|${n:-0}"
+	echo "darrera|$(fnc_equips_meta darrera)"
+	echo "interval|$EQUIPS_INTERVAL"
+	echo "fabricants|$(fnc_equips_font_oui)"
+}
+
+######################################################################
+###  Aprobar, olvidar, etiqueta
+######################################################################
+
+fnc_equips_existeix() {
+	[ -n "$(fnc_equips_sql "SELECT mac FROM equip WHERE mac = '$1';")" ]
+}
+
+# aprovar <mac|tots>
+fnc_equips_aprovar() {
+	local mac="${1,,}" n
+	fnc_equips_bd
+	if [ "$mac" = tots ]; then
+		n=$(fnc_equips_sql "UPDATE equip SET aprovat = 1 WHERE aprovat = 0; SELECT changes();")
+		[ "${n:-0}" -gt 0 ] && fnc_esdeveniment equips info "Aprobados todos los equipos nuevos ($n)"
+		echo "OK $n equipo(s) aprobado(s)"
+		return 0
+	fi
+	fnc_equips_valida_mac "$mac" || { echo "Error: MAC no válida. Formato: 00:11:22:33:44:55"; return 1; }
+	fnc_equips_existeix "$mac" || { echo "Error: $mac no está en el inventario"; return 1; }
+	fnc_equips_sql "UPDATE equip SET aprovat = 1 WHERE mac = '$mac';"
+	fnc_esdeveniment equips info "Equipo aprobado: $mac"
+	echo "OK Equipo $mac aprobado"
+}
+
+# oblidar <mac>
+fnc_equips_oblidar() {
+	local mac="${1,,}"
+	fnc_equips_bd
+	fnc_equips_valida_mac "$mac" || { echo "Error: MAC no válida. Formato: 00:11:22:33:44:55"; return 1; }
+	fnc_equips_existeix "$mac" || { echo "Error: $mac no está en el inventario"; return 1; }
+	fnc_equips_sql "DELETE FROM equip WHERE mac = '$mac';"
+	fnc_esdeveniment equips info "Equipo olvidado (borrado del inventario): $mac"
+	echo "OK Equipo $mac olvidado: si vuelve a conectarse saldrá como nuevo"
+}
+
+# Texto de una etiqueta (%XX): lo escribe decodificado o devuelve 1 si no es válido
+fnc_equips_decodifica_etiqueta() {
+	local v="$1" t
+	[[ "$v" =~ ^(%[0-9A-Fa-f]{2}|[A-Za-z0-9._~-])*$ ]] || return 1
+	[[ "${v,,}" == *%00* ]] && return 1
+	t=$(printf '%b' "${v//%/\\x}"; echo x)
+	t=${t%x}
+	# Como máximo EQUIPS_ETIQUETA_MAX caracteres (UTF-8: no cuentan los bytes de continuación)
+	[ "$(printf '%s' "$t" | LC_ALL=C wc -c)" -le $((EQUIPS_ETIQUETA_MAX * 4)) ] || return 1
+	[ "$(printf '%s' "$t" | LC_ALL=C tr -d '\200-\277' | LC_ALL=C wc -c)" -le "$EQUIPS_ETIQUETA_MAX" ] || return 1
+	# Sin saltos de línea, caracteres de control ni | (separador de las respuestas)
+	[[ "$t" == *$'\n'* || "$t" == *"|"* ]] && return 1
+	printf '%s' "$t" | LC_ALL=C grep -q '[[:cntrl:]]' && return 1
+	# UTF-8 válido (si hay iconv)
+	if command -v iconv >/dev/null; then
+		printf '%s' "$t" | iconv -f UTF-8 -t UTF-8 >/dev/null 2>&1 || return 1
+	fi
+	printf '%s' "$t"
+}
+
+# etiqueta <mac> [<texto %XX>]
+fnc_equips_etiqueta() {
+	local mac="${1,,}" t=""
+	fnc_equips_bd
+	fnc_equips_valida_mac "$mac" || { echo "Error: MAC no válida. Formato: 00:11:22:33:44:55"; return 1; }
+	if [ -n "$2" ]; then
+		t=$(fnc_equips_decodifica_etiqueta "$2") || { echo "Error: etiqueta no válida (como máximo $EQUIPS_ETIQUETA_MAX caracteres, sin saltos de línea ni |)"; return 1; }
+		# Sin espacios al principio ni al final
+		t="${t#"${t%%[![:space:]]*}"}"
+		t="${t%"${t##*[![:space:]]}"}"
+	fi
+	fnc_equips_existeix "$mac" || { echo "Error: $mac no está en el inventario"; return 1; }
+	fnc_equips_sql "UPDATE equip SET etiqueta = $(fnc_equips_sql_text "$t") WHERE mac = '$mac';"
+	[ -n "$t" ] && echo "OK Etiqueta de $mac guardada" || echo "OK Etiqueta de $mac borrada"
+}
+
+######################################################################
+###  Temporizador
+######################################################################
+
+fnc_equips_aturar() {
+	systemctl stop "$EQUIPS_UNITAT.timer" "$EQUIPS_UNITAT.service" 2>/dev/null
+	systemctl reset-failed "$EQUIPS_UNITAT.timer" "$EQUIPS_UNITAT.service" 2>/dev/null
+	return 0
+}
+
+fnc_equips_aplicar() {
+	fnc_equips_aturar
+	if ! fnc_equips_lan_activa; then
+		echo "Inventario de equipos: arrancará al iniciar la LAN"
+		return 0
+	fi
+	fnc_equips_bd
+	# La primera recogida a los 5 s; después, cada EQUIPS_INTERVAL segundos
+	systemd-run --quiet --unit="$EQUIPS_UNITAT" \
+		--description="DVelázquez: inventario de equipos de la red" \
+		--on-active=5s --on-unit-active="${EQUIPS_INTERVAL}s" --timer-property=AccuracySec=5s \
+		/bin/bash "$DIR_SCRIPTS/monitor/monitor" equips recollir auto
+	if fnc_equips_timer_actiu; then
+		echo "Inventario de equipos activo (cada $EQUIPS_INTERVAL s)"
+	else
+		echo "Error: no ha arrancado el temporizador del inventario de equipos"
+		return 1
+	fi
+}
+
+######################################################################
+###  Órdenes
+######################################################################
+
+fnc_monitor_equips() {
+	local ordre="$1"
+	shift
+	case "$ordre" in
+	mostrar) fnc_equips_mostrar "$@" ;;
+	recollir) fnc_equips_recollir "$@" ;;
+	aprovar) fnc_equips_aprovar "$@" ;;
+	oblidar) fnc_equips_oblidar "$@" ;;
+	etiqueta) fnc_equips_etiqueta "$@" ;;
+	estat) fnc_equips_estat ;;
+	aplicar) fnc_equips_aplicar ;;
+	aturar) fnc_equips_aturar ;;
+	*) echo "Error: opción desconocida, falta [ mostrar | recollir | aprovar | oblidar | etiqueta | estat | aplicar | aturar ]" ;;
+	esac
+}

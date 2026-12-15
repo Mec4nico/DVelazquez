@@ -13,6 +13,16 @@ Cada versión tiene su etiqueta git `v<versión>`. Las versiones publicadas ante
 
 ---
 
+## 0.20.0 — 2026-12-15
+
+- **MONITOR → Equipos** (nueva pestaña de la barra superior): inventario de todos los equipos vistos en la LAN: en línea o desconectado, MAC y fabricante, IP, VLAN, puerto del bridge, nombre (DHCP o reserva), primera y última vez, una etiqueta propia y si está aprobado. Resumen Equipos / En línea / Nuevos sin aprobar, filtros (VLAN, estado, solo nuevos, búsqueda) y **Actualizar cada minuto**.
+- **Equipos nuevos**: una MAC desconocida sale como nueva (contador rojo y tarjeta con **Aprobar**, **Aprobar todos** y **Olvidar**) y se apunta un aviso en el nuevo registro común de eventos `/var/lib/dvelazquez/esdeveniments` (`fecha|equips|avis|texto`), del que leerán las alertas. También avisa si un equipo aprobado aparece en otra VLAN. En la primera recogida, un solo evento informativo.
+- Va con la LAN: temporizador `dvelazquez-equips.timer` cada 60 s (y **Recoger ahora**). Solo lee la tabla MAC del bridge, la tabla ARP y el DHCP: no envía nada a la red. Fabricantes de la lista del IEEE si está instalado `ieee-data` (si no, una tabla reducida); las MAC locales o aleatorias se marcan.
+- Datos en su propia base de datos `/var/lib/dvelazquez/equips/equips.db` (no van en Guardar Config ni en el paquete del TFTP); se borran con la configuración de fábrica y al desinstalar.
+- INICIO → Servicios: grupo **Monitor** con el inventario de equipos. Diagnóstico: con la LAN en marcha y sin recogida, se arranca solo.
+- CLI: `monitor equips mostrar [nous] | recollir | aprovar <mac|tots> | oblidar <mac> | etiqueta <mac> [<%XX>] | estat | aplicar | aturar`.
+- Pruebas: sección 8l (equipo desconocido simulado con una macvlan en la VLAN 2).
+
 ## 0.19.0 — 2026-12-15
 
 - **GESTIÓN → DNS dinámico**: un nombre (p. ej. `mirouter.duckdns.org`) que apunta siempre a la IP pública del router. Proveedor recomendado **DuckDNS** (gratis, sin caducidad ni confirmaciones, hasta 5 subdominios, solo token); también cualquier proveedor **dyndns2** (Dynu, deSEC, No-IP...).

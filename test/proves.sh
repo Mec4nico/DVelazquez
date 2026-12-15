@@ -1385,9 +1385,9 @@ rm -f /var/lib/dvelazquez/tftp/switch_ultim
 seccio "8j. Inicio → Panel General y Servicios"
 ######################################################################
 SRV=$(cli config serveis)
-comprova "servicios: una línea por servicio (17), cada una activa, inactiva o con error" bash -c "[ \"\$(grep -c . <<< \"\$1\")\" -eq 17 ] && ! awk -F'|' 'NF != 8 || \$3 !~ /^(actiu|inactiu|error)\$/' <<< \"\$1\" | grep -q ." _ "$SRV"
+comprova "servicios: una línea por servicio (18), cada una activa, inactiva o con error" bash -c "[ \"\$(grep -c . <<< \"\$1\")\" -eq 18 ] && ! awk -F'|' 'NF != 8 || \$3 !~ /^(actiu|inactiu|error)\$/' <<< \"\$1\" | grep -q ." _ "$SRV"
 comprova "servicios: primero los del Panel General, en el mismo orden" test "$(cut -d'|' -f1 <<< "$SRV" | head -5 | paste -sd' ')" = "wan enrutar lan firewall vpn"
-comprova "servicios: después el resto (DHCP, TFTP, dvelazquez_srv, Apache, arranque, NetworkManager...)" bash -c "for i in dhcpcd auto dhcp tftp tftp_auto tftp_switch ddns srv arranque apache nm tftpd; do grep -q \"^\$i|\" <<< \"\$1\" || exit 1; done" _ "$SRV"
+comprova "servicios: después el resto (DHCP, TFTP, dvelazquez_srv, Apache, arranque, NetworkManager...)" bash -c "for i in dhcpcd auto dhcp tftp tftp_auto tftp_switch ddns equips srv arranque apache nm tftpd; do grep -q \"^\$i|\" <<< \"\$1\" || exit 1; done" _ "$SRV"
 comprova "servicios: WAN, Enrutamiento, LAN y dvelazquez_srv activos" bash -c "for i in wan enrutar lan srv apache; do grep -q \"^\$i|[^|]*|actiu|\" <<< \"\$1\" || exit 1; done" _ "$SRV"
 comprova "servicios: es una consulta (C) en el DEBUG-LOG" grep -qE '\|REQ\|[0-9]+\|C\|\|config serveis' /var/log/dvelazquez/debug.log
 cli firewall desactivar >/dev/null
@@ -1406,11 +1406,11 @@ comprova "web: menú de Inicio con el punto rojo del TFTP" grep -q 'id="nav-srv-
 install -m 600 "$SRV_TFTP" "$DVELAZQUEZ/scripts/gestio/tftp.conf"; rm -f "$SRV_TFTP"; cli gestio tftp aplicar >/dev/null
 comprova "servicios: TFTP desactivado otra vez → Inactivo" grep -q '^tftp|Servidor TFTP|inactiu|' <<< "$(cli config serveis)"
 pag=$(web main/serveis.cgi)
-comprova "web: Servicios con una tarjeta por servicio (17) y sus grupos" bash -c "[ \"\$(grep -o 'class=\"srv-item ' <<< \"\$1\" | wc -l)\" -eq 17 ] && grep -q '<h3>Panel General</h3>' <<< \"\$1\" && grep -q '<h3>Sistema</h3>' <<< \"\$1\"" _ "$pag"
+comprova "web: Servicios con una tarjeta por servicio (18) y sus grupos" bash -c "[ \"\$(grep -o 'class=\"srv-item ' <<< \"\$1\" | wc -l)\" -eq 18 ] && grep -q '<h3>Panel General</h3>' <<< \"\$1\" && grep -q '<h3>Sistema</h3>' <<< \"\$1\"" _ "$pag"
 comprova "web: Servicios en el mismo orden que el Panel General" bash -c "tr -d '\n' <<< \"\$1\" | grep -qE 'id=\"srv-wan\".*id=\"srv-enrutar\".*id=\"srv-lan\".*id=\"srv-firewall\".*id=\"srv-vpn\".*id=\"srv-dhcpcd\"'" _ "$pag"
 comprova "web: resumen Activos / Inactivos / Con error y Actualizar cada 15 s" bash -c "grep -q 'data-filtre=\"error\"' <<< \"\$1\" && grep -q 'id=\"srv-auto\"' <<< \"\$1\"" _ "$pag"
 menu=$(web main/blanc.cgi)
-comprova "web: menú de Inicio: Panel General, Servicios y un acceso por servicio" bash -c "grep -q '>Panel General</a>' <<< \"\$1\" && grep -q 'main/serveis.cgi\" target=\"body\"><span class=\"ico\">&#9776;</span>Servicios</a>' <<< \"\$1\" && [ \"\$(grep -c 'class=\"nav-item nav-srv\"' <<< \"\$1\")\" -eq 17 ] && grep -q 'serveis.cgi#srv-dhcp' <<< \"\$1\"" _ "$menu"
+comprova "web: menú de Inicio: Panel General, Servicios y un acceso por servicio" bash -c "grep -q '>Panel General</a>' <<< \"\$1\" && grep -q 'main/serveis.cgi\" target=\"body\"><span class=\"ico\">&#9776;</span>Servicios</a>' <<< \"\$1\" && [ \"\$(grep -c 'class=\"nav-item nav-srv\"' <<< \"\$1\")\" -eq 18 ] && grep -q 'serveis.cgi#srv-dhcp' <<< \"\$1\"" _ "$menu"
 comprova "web: el Panel se llama Panel General" grep -q '<h2>Panel General' <<< "$(web main/estat.cgi)"
 
 ######################################################################
@@ -1535,6 +1535,111 @@ cli gestio ddns aturar >/dev/null
 install -m 644 "$DD_CONF" "$DVELAZQUEZ/scripts/gestio/ddns.conf"; rm -f "$DD_CONF"
 rm -rf /etc/dvelazquez/ddns /var/lib/dvelazquez/ddns
 rm -f /run/dvelazquez/ddns_proves /tmp/proves-ddns.py /tmp/fddns.log /tmp/fddns_ip
+
+######################################################################
+seccio "8l. Monitor → Equipos de la red (inventario y equipos nuevos)"
+######################################################################
+# Equipo «desconocido»: una macvlan de pc2 (port2, VLAN 2) con MAC propia en un
+# namespace aparte (eqnou), para que pc2 no conteste por ella al ARP del router
+EQ_DIR=/var/lib/dvelazquez/equips
+EQ_BD="$EQ_DIR/equips.db"
+EQ_ESDEV=/var/lib/dvelazquez/esdeveniments
+EQ_MAC=02:dd:ee:00:00:42
+EQ_IP=10.0.2.242
+EQ_ETQ='PLC «Línea 1» <b>&"x"'
+eq_enc() { printf '%s' "$1" | od -An -v -tx1 | tr -d ' \n' | sed 's/../%&/g'; }
+comprova "equipos: la LAN arranca el temporizador del inventario (dvelazquez-equips)" systemctl is-active --quiet dvelazquez-equips.timer
+eq_timer=$(systemctl is-active dvelazquez-equips.timer)
+# Se guarda el inventario y el registro de eventos que hubiera y se empieza de cero
+cli monitor equips aturar >/dev/null
+comprova "equipos: aturar para el temporizador" bash -c "! systemctl is-active --quiet dvelazquez-equips.timer"
+comprova "diagnóstico: LAN en marcha sin recoger equipos → aviso reparable" grep -q '^avis|equips_aturat|1|' <<< "$(cli config diagnosi)"
+EQ_BAK=$(mktemp -d)
+[ -d "$EQ_DIR" ] && cp -a "$EQ_DIR" "$EQ_BAK/equips"
+[ -f "$EQ_ESDEV" ] && cp -a "$EQ_ESDEV" "$EQ_BAK/esdeveniments"
+rm -rf "$EQ_DIR"
+ping_pc pc1 10.0.1.1 >/dev/null 2>&1
+r=$(cli monitor equips recollir)
+comprova "equipos: recogida forzada desde el CLI" grep -qE '^OK Recogida: [1-9][0-9]* equipo\(s\) en la red, [1-9][0-9]* nuevo\(s\)$' <<< "$r"
+comprova "equipos: base de datos propia (no la de configuración), solo root" bash -c "[ \"\$(stat -c '%U %a' $EQ_BD)\" = 'root 600' ] && [ -z \"\$(sqlite3 $DVELAZQUEZ/scripts/bd/dvelazquez.db \"SELECT name FROM sqlite_master WHERE name='equip'\")\" ]"
+M1=$(pc pc1 cat /sys/class/net/eth0/address)
+IP1=$(pc pc1 ip -4 -o addr show dev eth0 | awk '{print $4}' | cut -d/ -f1 | head -n 1)
+comprova "equipos: pc1 inventariado con su IP ($IP1), VLAN 1 y puerto port1" grep -qE "^$M1\|([0-9.,]*,)?${IP1//./\\.}(,[0-9.,]*)?\|br0\.1\|port1\|" <<< "$(cli monitor equips mostrar)"
+comprova "equipos: primera recogida (inventario vacío) → un solo evento informativo" bash -c "[ \"\$(grep -c '|equips|' $EQ_ESDEV)\" -ge 1 ] && grep '|equips|' $EQ_ESDEV | tail -n 1 | grep -qE '^[0-9]+\|equips\|info\|Inventario de equipos iniciado: [0-9]+ equipo'"
+r=$(cli monitor equips aprovar tots)
+comprova "equipos: Aprobar todos → ningún equipo nuevo" bash -c "grep -q '^OK [0-9]* equipo(s) aprobado(s)' <<< \"\$1\" && grep -qx 'nous|0' <<< \"\$(echo 'monitor equips estat' | nc 127.0.0.1 1234)\"" _ "$r"
+# Aparece un equipo desconocido en la VLAN 2 (macvlan: módulo del kernel)
+modprobe macvlan 2>/dev/null
+ip netns add eqnou
+pc pc2 ip link add link eth0 name eqnou0 address $EQ_MAC type macvlan mode bridge
+pc pc2 ip link set eqnou0 netns eqnou
+ip -n eqnou link set lo up; ip -n eqnou addr add $EQ_IP/24 dev eqnou0; ip -n eqnou link set eqnou0 up
+comprova "equipos: el equipo de pruebas ($EQ_MAC) llega al router por la VLAN 2" ping_pc eqnou 10.0.2.1
+n_esdev=$(grep -c '|equips|avis|Equipo nuevo' "$EQ_ESDEV")
+r=$(cli monitor equips recollir)
+comprova "equipos: la recogida encuentra 1 equipo nuevo" grep -qE '^OK Recogida: [0-9]+ equipo\(s\) en la red, 1 nuevo\(s\)$' <<< "$r"
+comprova "equipos: sale como nuevo con IP, VLAN 2, puerto port2, en línea y sin aprobar" grep -qE "^$EQ_MAC\|$EQ_IP\|br0\.2\|port2\|[^|]*\|MAC local o aleatoria\|[0-9]+\|[0-9]+\|1\|0\|$" <<< "$(cli monitor equips mostrar nous)"
+comprova "equipos: estado con 1 equipo nuevo" grep -qx 'nous|1' <<< "$(cli monitor equips estat)"
+comprova "equipos: evento de aviso en el registro común (origen equips, nivel avis)" bash -c "[ \"\$(grep -c '|equips|avis|Equipo nuevo' $EQ_ESDEV)\" = \"\$((\$1 + 1))\" ] && grep '|equips|avis|Equipo nuevo' $EQ_ESDEV | tail -n 1 | grep -qE '^[0-9]{10}\|equips\|avis\|Equipo nuevo en .*\(br0\.2\): $EQ_MAC .*IP $EQ_IP, puerto port2'" _ "$n_esdev"
+cli monitor equips recollir >/dev/null
+comprova "equipos: otra recogida no repite el aviso" test "$(grep -c '|equips|avis|Equipo nuevo' "$EQ_ESDEV")" = "$((n_esdev + 1))"
+# Validación
+comprova "equipos: MAC no válida rechazada" grep -q '^Error: MAC no válida' <<< "$(cli "monitor equips aprovar 02:dd:ee:00:00:4z;reboot")"
+comprova "equipos: aprobar una MAC que no está en el inventario rechazado" grep -q 'no está en el inventario' <<< "$(cli monitor equips aprovar 02:dd:ee:00:00:99)"
+comprova "equipos: etiqueta con | rechazada" grep -q '^Error: etiqueta no válida' <<< "$(cli monitor equips etiqueta $EQ_MAC "$(eq_enc 'a|b')")"
+comprova "equipos: etiqueta con salto de línea rechazada" grep -q '^Error: etiqueta no válida' <<< "$(cli monitor equips etiqueta $EQ_MAC "$(eq_enc $'a\nb')")"
+comprova "equipos: etiqueta de más de 64 caracteres rechazada" grep -q '^Error: etiqueta no válida' <<< "$(cli monitor equips etiqueta $EQ_MAC "$(eq_enc "$(printf 'x%.0s' {1..65})")")"
+comprova "equipos: etiqueta sin codificar (%XX) rechazada" grep -q '^Error: etiqueta no válida' <<< "$(cli "monitor equips etiqueta $EQ_MAC a';DROP")"
+# Web
+pag=$(web monitor/monitor_equips.cgi)
+comprova "web: página Equipos con resumen, equipos nuevos, filtros e inventario" bash -c "grep -q 'id=\"nous\"' <<< \"\$1\" && grep -q 'id=\"eq-filtres\"' <<< \"\$1\" && grep -q 'id=\"equips\"' <<< \"\$1\" && grep -q 'Nuevos sin aprobar' <<< \"\$1\" && grep -q 'Aprobar todos' <<< \"\$1\" && grep -q 'data-mac=\"$EQ_MAC\"' <<< \"\$1\"" _ "$pag"
+comprova "web: filtro por VLAN (VLAN 1 no lista el equipo de la VLAN 2)" bash -c "! grep -q 'data-mac=\"$EQ_MAC\"' <<< \"\$1\" && grep -q 'data-mac=\"$M1\"' <<< \"\$1\"" _ "$(web 'monitor/monitor_equips.cgi?vlan=br0.1')"
+comprova "web: menú MONITOR con Equipos y botón en la barra superior" bash -c "grep -q 'monitor_equips.cgi?nous=1' <<< \"\$1\" && grep -q \"onclick='monitor()'\" <<< \"\$2\"" _ "$(web monitor/monitor-menu.cgi)" "$(web main/index-admin.cgi)"
+comprova "web: sin el mismo origen se rechaza (y no aprueba nada)" bash -c "curl -s -b '$(sessio "$AUTH")' --data 'accio=aprovar&mac=$EQ_MAC' '$WEB/monitor/monitor_equips.cgi' | grep -q 'origen no válido' && grep -qx 'nous|1' <<< \"\$(echo 'monitor equips estat' | nc 127.0.0.1 1234)\""
+r=$(web_post monitor/monitor_equips.cgi "accio=etiqueta&mac=$EQ_MAC&etiqueta=$(eq_enc "$EQ_ETQ")&f_vlan=br0.2")
+comprova "web: etiqueta con caracteres especiales (303, vuelve con el filtro)" grep -q '^303 .*monitor_equips.cgi?m=.*&vlan=br0\.2#equips' <<< "$r"
+comprova "equipos: la etiqueta se guarda tal cual" grep -qF "$EQ_MAC|$EQ_IP|" <<< "$(cli monitor equips mostrar | grep -F "|$EQ_ETQ")"
+comprova "web: la etiqueta sale escapada (HTML)" grep -qF 'PLC «Línea 1» &lt;b&gt;&amp;&quot;x&quot;' <<< "$(web monitor/monitor_equips.cgi)"
+cfg0=$(cli config estat | grep '^canvis|')
+r=$(web_post monitor/monitor_equips.cgi "accio=aprovar&mac=$EQ_MAC")
+comprova "web: Aprobar (303) → aprobado y sin equipos nuevos" bash -c "grep -q '^303' <<< \"\$1\" && grep -qE '^$EQ_MAC\|.*\|1\|1\|' <<< \"\$(echo 'monitor equips mostrar' | nc 127.0.0.1 1234)\" && grep -qx 'nous|0' <<< \"\$(echo 'monitor equips estat' | nc 127.0.0.1 1234)\"" _ "$r"
+comprova "equipos: aprobar no cuenta como cambio de configuración (no va en Guardar Config)" test "$(cli config estat | grep '^canvis|')" = "$cfg0"
+comprova "equipos: el evento de aprobación queda en el registro (info)" grep -qE "\|equips\|info\|Equipo aprobado: $EQ_MAC$" "$EQ_ESDEV"
+# Un equipo aprobado que aparece en otra VLAN: aviso
+sqlite3 "$EQ_BD" "UPDATE equip SET vlans_vistes = 'br0.10' WHERE mac = '$EQ_MAC';"
+n_vlan=$(grep -c "|equips|avis|Equipo aprobado $EQ_MAC .* visto en otra VLAN" "$EQ_ESDEV")
+ping_pc eqnou 10.0.2.1 >/dev/null 2>&1; cli monitor equips recollir >/dev/null
+comprova "equipos: equipo aprobado visto en otra VLAN → aviso" bash -c "[ \"\$(grep -c '|equips|avis|Equipo aprobado $EQ_MAC .* visto en otra VLAN: .*(br0\.2)' $EQ_ESDEV)\" = $((n_vlan + 1)) ]"
+# En línea / desconectado
+sqlite3 "$EQ_BD" "UPDATE equip SET darrer = darrer - 600 WHERE mac = '$EQ_MAC';"
+comprova "equipos: sin verlo en unos minutos → desconectado" grep -qE "^$EQ_MAC\|.*\|0\|1\|" <<< "$(cli monitor equips mostrar)"
+comprova "web: filtro Desconectados lo lista" grep -q "data-mac=\"$EQ_MAC\"" <<< "$(web 'monitor/monitor_equips.cgi?estat=offline')"
+# Olvidar: si sigue conectado vuelve a salir como nuevo (y vuelve a avisar)
+r=$(web_post monitor/monitor_equips.cgi "accio=oblidar&mac=$EQ_MAC")
+comprova "web: Olvidar (303) lo borra del inventario" bash -c "grep -q '^303' <<< \"\$1\" && ! grep -q '^$EQ_MAC|' <<< \"\$(echo 'monitor equips mostrar' | nc 127.0.0.1 1234)\"" _ "$r"
+n_mac=$(grep -c "|equips|avis|Equipo nuevo en .*$EQ_MAC" "$EQ_ESDEV")
+ping_pc eqnou 10.0.2.1 >/dev/null 2>&1; cli monitor equips recollir >/dev/null
+comprova "equipos: olvidado y todavía conectado → vuelve a salir como nuevo con aviso" bash -c "grep -q '^$EQ_MAC|' <<< \"\$(echo 'monitor equips mostrar nous' | nc 127.0.0.1 1234)\" && [ \"\$(grep -c '|equips|avis|Equipo nuevo en .*$EQ_MAC' $EQ_ESDEV)\" = $((n_mac + 1)) ]"
+# DEBUG-LOG, temporizador y Servicios
+comprova "DEBUG-LOG: mostrar es una consulta (C) y recollir una acción (A)" bash -c "grep -qE '\|REQ\|[0-9]+\|C\|\|monitor equips mostrar' /var/log/dvelazquez/debug.log && grep -qE '\|REQ\|[0-9]+\|A\|\|monitor equips recollir' /var/log/dvelazquez/debug.log"
+t0=$(($(date +%s) + 1))
+cli monitor equips aplicar >/dev/null
+sleep 8
+comprova "equipos: aplicar arranca el temporizador y la primera recogida llega sola" bash -c "systemctl is-active --quiet dvelazquez-equips.timer && [ \"\$(echo 'monitor equips estat' | nc 127.0.0.1 1234 | sed -n 's/^darrera|//p')\" -ge $t0 ]"
+comprova "servicios: Inventario de equipos Activo (grupo monitor)" grep -qE '^equips\|Inventario de equipos\|actiu\|.*\|dvelazquez-equips\.timer\|[0-9]*\|/dvelazquez/monitor/monitor_equips\.cgi\|monitor$' <<< "$(cli config serveis)"
+comprova "web: Servicios con el grupo Monitor" grep -q '<h3>Monitor</h3>' <<< "$(web main/serveis.cgi)"
+comprova "LAN: iniciarla arranca el inventario y pararla lo para" bash -c "[ \"\$(grep -c 'monitor\" equips aplicar' '$DVELAZQUEZ/scripts/lan/lan')\" = 2 ] && grep -q 'monitor\" equips aturar' '$DVELAZQUEZ/scripts/lan/lan'"
+comprova "desinstalación: para el temporizador del inventario" grep -q 'dvelazquez-equips.timer' "$DVELAZQUEZ/install/uninstall_dvz"
+# Limpieza: equipo de pruebas fuera (también de las tablas del router) e inventario y eventos como estaban
+ip netns del eqnou 2>/dev/null
+ip neigh del $EQ_IP dev br0.2 2>/dev/null
+bridge fdb del $EQ_MAC dev port2 vlan 2 master 2>/dev/null
+cli monitor equips aturar >/dev/null
+rm -rf "$EQ_DIR"
+[ -d "$EQ_BAK/equips" ] && cp -a "$EQ_BAK/equips" "$EQ_DIR"
+if [ -f "$EQ_BAK/esdeveniments" ]; then cp -a "$EQ_BAK/esdeveniments" "$EQ_ESDEV"; else rm -f "$EQ_ESDEV"; fi
+rm -rf "$EQ_BAK"
+[ "$eq_timer" = active ] && cli monitor equips aplicar >/dev/null
 
 ######################################################################
 seccio "9. Reiniciar y detener"

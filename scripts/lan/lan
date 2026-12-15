@@ -167,15 +167,25 @@ case "$OPCIO_1" in
 iniciar)
 	source "$DIR_LAN/lan_iniciar_aturar"
 	fnc_lan_iniciar $@
+	rc=$?
+	# Monitor → Equipos: el inventario de equipos va con la LAN
+	"$DIR_SCRIPTS/monitor/monitor" equips aplicar >/dev/null 2>&1
+	exit $rc
 	;;
 aturar)
 	source "$DIR_LAN/lan_iniciar_aturar"
+	# Monitor → Equipos: se para el inventario antes de borrar los bridges
+	"$DIR_SCRIPTS/monitor/monitor" equips aturar >/dev/null 2>&1
 	fnc_lan_aturar $@
 	;;
 reiniciar)
 	source "$DIR_LAN/lan_iniciar_aturar"
 	( fnc_lan_aturar ) >/dev/null 2>&1
 	fnc_lan_iniciar $@
+	rc=$?
+	# Monitor → Equipos: el inventario de equipos va con la LAN
+	"$DIR_SCRIPTS/monitor/monitor" equips aplicar >/dev/null 2>&1
+	exit $rc
 	;;
 configurar)
 	fnc_lan_configurar $@
