@@ -682,6 +682,10 @@ input.fw-cerca { width: 260px; max-width: 100%; }
 tr.fw-off td { opacity: .55; }
 .fw-num { width: 110px !important; }
 .form-inline { display: inline; margin: 0; }
+/* TFTP → copia de un switch */
+.sw-opcions { margin: 4px 0 8px; }
+.sw-opcions summary { cursor: pointer; color: var(--text-2); font-size: 13px; padding: 6px 0; }
+.sw-copies td.accions { white-space: nowrap; text-align: right; }
 /* Panel: las 5 tarjetas de estado (WAN, Enrutamiento, LAN, Firewall, VPN) en una fila */
 .grid-estat { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; }
 .grid-estat .card { padding: 16px; }

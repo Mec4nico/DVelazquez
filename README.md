@@ -141,7 +141,7 @@ DVelázquez convierte un PC con Ubuntu 24.04 y varias tarjetas de red en un rout
 - **Enrutar**: reenvío IPv4 y NAT de las VLANs hacia la WAN.
 - **Web** de administración por **HTTPS** con página de login y usuarios.
 - **Firewall**: cortafuegos con **nftables**: consulta del motor, las tablas y las reglas cargadas, y **Conexiones**, un mapa de las IPs que hacen peticiones al router con listas para bloquearlas o marcarlas de confianza y bloqueo automático de escaneos.
-- **Gestión**: servicios del propio router: el **TFTP** para bajar y subir la configuración (solo desde la VLAN Admin) y una **VPN WireGuard** para entrar a la red desde Internet.
+- **Gestión**: servicios del propio router: el **TFTP** para bajar y subir la configuración (solo desde la VLAN Admin) y copiar la de un switch TP-Link Omada, y una **VPN WireGuard** para entrar a la red desde Internet.
 - **DEBUG-LOG**: terminal en la web con todos los comandos que ejecuta el router.
 - **Modo oscuro**: interruptor sol / luna en la barra superior.
 
@@ -359,6 +359,25 @@ El archivo es un `.tgz` con la base de datos y los `.conf`. TFTP no tiene contra
 El resultado de la última importación sale en la página y en el DEBUG-LOG.
 
 Por consola: `gestio tftp mostrar | guardar clave=valor... | activar | desactivar | estat | exportar | importar comprovar|ara|guardada`, y `config exportar <archivo.tgz>` / `config importar <comprovar|ara|guardada> <archivo.tgz>`.
+
+#### Copia de un switch TP-Link Omada (SG2210MP)
+
+En **Gestión → TFTP → Copia de un switch** el router baja la configuración de un switch TP-Link Omada (probado contra el CLI del SG2210MP) y la guarda para descargarla a tu equipo:
+
+1. Escribe la **IP del switch**, su **usuario** y su **contraseña**, y elige **SSH** (o Telnet). En **Opciones avanzadas**: otro puerto y la contraseña de `enable`, si el switch la pide.
+2. Pulsa **Copiar y guardar la configuración**. El router entra en el switch y ejecuta `enable` y `copy startup-config tftp ip-address <router> filename <archivo>`; con la casilla **Guardar en el switch los cambios sin guardar** hace antes `copy running-config startup-config`.
+3. La copia sale en **Copias guardadas en el router**, con **Descargar** (a tu equipo) y **Borrar**. Se guardan las 30 últimas en `/var/lib/dvelazquez/tftp/switch` (solo root).
+
+Lo que hace falta:
+- El switch debe estar en una **VLAN de la LAN** del router (lo normal: la VLAN Admin), con SSH o Telnet activado y un usuario administrador.
+- **No hace falta activar el servidor TFTP**: para cada copia se abre un TFTP aparte en la IP del router en esa VLAN, que **solo acepta ese switch y ese archivo** (con un nombre al azar), y se cierra al acabar. Si el servidor TFTP está encendido en la misma IP, se para mientras dura la copia y vuelve a arrancar.
+
+Seguridad:
+- La **contraseña no se guarda**: se usa solo para esa copia y en el DEBUG-LOG sale como `***`. El router recuerda la IP, el usuario y el método para la próxima vez.
+- La configuración del switch tampoco sale en el DEBUG-LOG.
+- El router no comprueba la huella SSH del switch (como en un primer `ssh`): hazlo desde una red de gestión de confianza. Telnet va sin cifrar: mejor SSH.
+
+Para volver a cargar una copia en el switch: en su web, **System Tools → Backup & Restore**. Por consola: `gestio tftp switch mostrar | copies | baixar ip=<ip> usuari=<u> clau=<contraseña %XX> [enable=<%XX>] [metode=ssh|telnet] [port=<n>] [desa=0|1] | veure <copia> | esborrar <copia>`.
 
 ### Paso 8c-bis — Gestión → VPN (opcional): entrar a la red desde Internet
 

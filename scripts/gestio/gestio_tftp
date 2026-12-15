@@ -37,6 +37,8 @@
 #   rebut                          lo lanza el servidor al acabar una subida (aplicación automática)
 #   esborrar                       borra el archivo subido
 #   registre                       últimas líneas del registro del servidor
+#   switch ...                     copia de la configuración de un switch TP-Link
+#                                  Omada (SG2210MP): ver "Copia de un switch" abajo
 
 TFTP_CONF="$DIR_SCRIPTS/gestio/tftp.conf"
 TFTP_UNITAT="dvelazquez-tftp"
@@ -59,6 +61,18 @@ TFTP_OPCIONS="blksize blksize2 tsize timeout utimeout rollover"
 # que sirve el equipo) o en /tftpboot. Nunca /, /etc, /home...: si se permite la
 # subida, la carpeta pasa a ser del usuario tftp
 TFTP_CARPETES_OK="/srv/ /tftpboot /var/lib/tftpboot"
+
+# Copia de la configuración de un switch TP-Link Omada
+TFTP_SW_DIR="$TFTP_DIR_DADES/switch"            # copias guardadas (solo root)
+TFTP_SW_ULTIM="$TFTP_DIR_DADES/switch_ultim"     # último switch: ip|usuario|método|puerto|desa
+TFTP_SW_RUN="$TFTP_DIR_RUN/tftp-switch"          # carpeta del TFTP temporal
+TFTP_SW_MAPA="$TFTP_DIR_RUN/tftp-switch.map"
+TFTP_SW_BLOQUEIG="$TFTP_DIR_RUN/tftp-switch.lock"
+TFTP_SW_UNITAT="dvelazquez-tftp-switch"
+TFTP_SW_AJUDANT="$DIR_SCRIPTS/gestio/switch_omada.py"
+TFTP_SW_MAX=30                                   # copias que se guardan
+TFTP_SW_MIDA_MAX=8388608                         # 8 MB
+TFTP_SW_NOM='^sw-[0-9.]{7,15}-[0-9]{8}-[0-9]{6}\.cfg$'
 
 # Claves (en el CLI, en minúsculas y sin TFTP_) y valores por defecto
 TFTP_CLAUS="ACTIU IP PORT CLIENTS CARPETA PUJADA PUBLICA FITXER_BAIXADA FITXER_PUJADA AUTOAPLICA UMASK BLOC REINTENT PORTS_DADES DETALL REBUTJA PERMISSIU"
@@ -577,6 +591,240 @@ fnc_tftp_esborrar() {
 }
 
 ######################################################################
+###  Copia de un switch TP-Link Omada (SG2210MP)
+######################################################################
+#
+# El router entra en el CLI del switch (SSH o Telnet, con switch_omada.py) y
+# le ordena "copy startup-config tftp ip-address <router> filename <archivo>".
+# Para recibirlo arranca un TFTP temporal (unidad dvelazquez-tftp-switch) en la
+# IP del router en la VLAN del switch, que solo acepta ese archivo y solo de ese
+# switch, y lo para al acabar. No depende de que el servidor TFTP esté activado.
+#
+#   switch mostrar                 último switch usado (sin la contraseña) y requisitos
+#   switch baixar ip=<ip> usuari=<u> clau=<%XX> [enable=<%XX>] [metode=ssh|telnet]
+#                 [port=<n>] [desa=0|1]
+#                                  baja la configuración y la guarda en el router
+#                                  (clau y enable van codificadas %XX; en el DEBUG-LOG
+#                                  salen como ***)
+#   switch copies                  nom|bytes|fecha|ip de las copias guardadas
+#   switch veure <nom>             "OK <nom>" y el archivo en base64 (para descargarlo)
+#   switch esborrar <nom>          borra una copia
+
+fnc_tftp_sw_mostrar() {
+	local ip="" usuari="" metode=ssh port="" desa=0
+	[ -f "$TFTP_SW_ULTIM" ] && IFS='|' read -r ip usuari metode port desa < "$TFTP_SW_ULTIM"
+	echo "ip|$ip"
+	echo "usuari|$usuari"
+	echo "metode|${metode:-ssh}"
+	echo "port|$port"
+	echo "desa|${desa:-0}"
+	command -v python3 >/dev/null && echo "python|1" || echo "python|0"
+	[ -x "$TFTP_DIMONI" ] && id "$TFTP_USUARI" &>/dev/null && echo "tftpd|1" || echo "tftpd|0"
+	command -v ssh >/dev/null && echo "ssh|1" || echo "ssh|0"
+}
+
+fnc_tftp_sw_copies() {
+	[ -d "$TFTP_SW_DIR" ] || return 0
+	find "$TFTP_SW_DIR" -maxdepth 1 -type f -name 'sw-*.cfg' -printf '%f|%s|%T@\n' 2>/dev/null |
+		sed 's/\.[0-9]*$//' | sort -t'|' -k3,3nr |
+		awk -F'|' '{ ip = $1; sub(/^sw-/, "", ip); sub(/-[0-9]{8}-[0-9]{6}\.cfg$/, "", ip); print $0 "|" ip }'
+}
+
+fnc_tftp_sw_nom() {
+	if ! [[ "$1" =~ $TFTP_SW_NOM ]] || [ ! -f "$TFTP_SW_DIR/$1" ]; then
+		echo "Error: no existe la copia '$1'"
+		return 1
+	fi
+}
+
+fnc_tftp_sw_veure() {
+	fnc_tftp_sw_nom "$1" || return 1
+	echo "OK $1"
+	base64 -w 76 "$TFTP_SW_DIR/$1"
+}
+
+fnc_tftp_sw_esborrar() {
+	fnc_tftp_sw_nom "$1" || return 1
+	rm -f "$TFTP_SW_DIR/$1" && echo "OK Copia $1 borrada"
+}
+
+# Quita el TFTP temporal y su regla del cortafuegos
+fnc_tftp_sw_neteja() {
+	local regla
+	systemctl stop "$TFTP_SW_UNITAT" 2>/dev/null
+	systemctl reset-failed "$TFTP_SW_UNITAT" 2>/dev/null
+	command iptables -S INPUT 2>/dev/null | grep -- "--comment $TFTP_SW_UNITAT" | while read -r -a regla; do
+		regla[0]="-D"
+		iptables "${regla[@]}" 2>/dev/null
+	done
+	rm -rf "$TFTP_SW_RUN" "$TFTP_SW_MAPA"
+}
+
+# Texto sin codificar de un valor %XX
+fnc_tftp_sw_decodifica() {
+	printf '%b' "${1//%/\\x}"
+}
+
+fnc_tftp_sw_baixar() {
+	local parell clau v ip="" usuari="" pass="" enable="" metode=ssh port="" desa=0
+	local ruta dev src fitxer rebut principal=0 vius sortida rc i mida ant nom
+	for parell in "$@"; do
+		[[ "$parell" == *=* ]] || { echo "Error: '$parell' no es clave=valor"; return 1; }
+		clau=${parell%%=*}; v=${parell#*=}
+		case "$clau" in
+		ip) ip=$v ;;
+		usuari) usuari=$v ;;
+		clau) pass=$(fnc_tftp_sw_decodifica "$v") ;;
+		enable) enable=$(fnc_tftp_sw_decodifica "$v") ;;
+		metode) metode=$v ;;
+		port) port=$v ;;
+		desa) desa=$v ;;
+		*) echo "Error: clave desconocida: $clau"; return 1 ;;
+		esac
+	done
+
+	# Validaciones
+	fnc_valida_ip "$ip" || { echo "Error: la IP del switch no es válida"; return 1; }
+	[[ "$usuari" =~ ^[A-Za-z0-9._@-]{1,32}$ ]] || { echo "Error: el usuario debe tener de 1 a 32 caracteres (letras, números, . _ @ -)"; return 1; }
+	[ -n "$pass" ] || { echo "Error: falta la contraseña del switch"; return 1; }
+	if [ "${#pass}" -gt 64 ] || [ "${#enable}" -gt 64 ] || [[ "$pass$enable" =~ [[:cntrl:]] ]]; then
+		echo "Error: la contraseña no es válida (como máximo 64 caracteres, sin caracteres de control)"
+		return 1
+	fi
+	[[ "$metode" =~ ^(ssh|telnet)$ ]] || { echo "Error: el método debe ser ssh o telnet"; return 1; }
+	[ -z "$port" ] && { [ "$metode" = ssh ] && port=22 || port=23; }
+	[[ "$port" =~ ^[1-9][0-9]{0,4}$ ]] && [ "$port" -le 65535 ] || { echo "Error: el puerto debe ser 1-65535"; return 1; }
+	[[ "$desa" =~ ^[01]$ ]] || { echo "Error: desa debe ser 0 o 1"; return 1; }
+
+	command -v python3 >/dev/null || { echo "Error: falta python3 (sudo apt install python3)"; return 1; }
+	[ "$metode" = ssh ] && ! command -v ssh >/dev/null && { echo "Error: falta el cliente SSH (sudo apt install openssh-client)"; return 1; }
+	if [ ! -x "$TFTP_DIMONI" ] || ! id "$TFTP_USUARI" &>/dev/null; then
+		echo "Error: falta el servidor TFTP (paquete tftpd-hpa): sudo apt install tftpd-hpa"
+		return 1
+	fi
+
+	# Una copia a la vez
+	mkdir -p "$TFTP_DIR_RUN" "$TFTP_DIR_DADES"
+	exec 9> "$TFTP_SW_BLOQUEIG"
+	flock -n 9 || { echo "Error: ya hay una copia de un switch en curso: espera a que acabe"; return 1; }
+
+	# El switch debe estar en una VLAN de la LAN (conectado directamente al router)
+	ruta=$(ip -4 -o route get "$ip" 2>/dev/null)
+	dev=$(grep -o ' dev [^ ]*' <<< "$ruta" | awk '{print $2}')
+	src=$(grep -o ' src [^ ]*' <<< "$ruta" | awk '{print $2}')
+	if [ -z "$dev" ] || [ -z "$src" ]; then
+		echo "Error: no hay ruta hacia $ip: ¿está la LAN en marcha?"
+		return 1
+	fi
+	if [ "$dev" = lo ] || [ "$ip" = "$src" ]; then
+		echo "Error: $ip es una IP del propio router"
+		return 1
+	fi
+	if [[ "$ruta" == *" via "* ]] || [ "$(sqlite3 "$DIR_BD/$BD" "SELECT count(*) FROM lan WHERE if_lan = '$dev';" 2>/dev/null)" != 1 ]; then
+		echo "Error: $ip no está en ninguna VLAN de la LAN del router (sale por $dev): el switch debe estar conectado a la LAN, con una IP de una de sus VLANs"
+		return 1
+	fi
+
+	# El puerto 69 de esa IP: si lo usa el servidor TFTP de DVelázquez se para
+	# mientras dura la copia; si es otro programa, no se puede
+	vius=$(command ss -Hulpn "sport = :69" 2>/dev/null | awk -v ip="$src" '$4 == ip":69" || $4 == "0.0.0.0:69" || $4 == "*:69"')
+	if [ -n "$vius" ]; then
+		fnc_tftp_llegir_conf
+		if fnc_tftp_actiu && [ "${TFTP[PORT]}" = 69 ] && fnc_tftp_resol &>/dev/null && [ "$TFTP_IP_EF" = "$src" ]; then
+			principal=1
+			fnc_tftp_aturar >/dev/null
+			echo "Servidor TFTP parado mientras dura la copia"
+		else
+			echo "Error: el puerto UDP 69 de $src ya lo usa otro programa: $(grep -o 'users:(("[^"]*"' <<< "$vius" | head -n 1 | cut -d'"' -f2)"
+			return 1
+		fi
+	fi
+
+	# TFTP temporal: solo se puede subir un archivo con un nombre al azar
+	fnc_tftp_sw_neteja
+	fitxer="dvz-sw-$(date +%s)-$(od -An -N4 -tx4 /dev/urandom | tr -d ' ').cfg"
+	rebut="$TFTP_SW_RUN/$fitxer"
+	mkdir -p "$TFTP_SW_RUN" && chown "$TFTP_USUARI:" "$TFTP_SW_RUN" && chmod 700 "$TFTP_SW_RUN"
+	{
+		echo "# Generado por DVelázquez (copia de un switch): no lo edites a mano"
+		echo "rPe ^/?(${fitxer//./\\.})\$ \\1"
+		echo "Pa .*"
+		echo "Ga .*"
+	} > "$TFTP_SW_MAPA"
+	iptables -I INPUT 1 -i "$dev" -p udp -s "$ip" -d "$src" --dport 69 -m comment --comment "$TFTP_SW_UNITAT" -j ACCEPT
+	systemd-run --quiet --collect --unit="$TFTP_SW_UNITAT" \
+		--description="DVelázquez: TFTP temporal para la copia de un switch" \
+		"$TFTP_DIMONI" -L -l -4 -a "$src:69" -s -u "$TFTP_USUARI" -U 077 -c -p -m "$TFTP_SW_MAPA" -v "$TFTP_SW_RUN"
+	sleep 0.5
+	if ! systemctl is-active --quiet "$TFTP_SW_UNITAT"; then
+		echo "Error: no ha arrancado el TFTP temporal: $(journalctl -u "$TFTP_SW_UNITAT" -n 3 -o cat --no-pager 2>/dev/null | tr '\n' ' ')"
+		fnc_tftp_sw_neteja
+		[ "$principal" = 1 ] && fnc_tftp_aplicar >/dev/null
+		return 1
+	fi
+
+	echo "Conectando con el switch $ip por ${metode^^} (puerto $port); recibe en $src ($dev)"
+	sortida=$(DVZ_METODE="$metode" DVZ_IP="$ip" DVZ_PORT="$port" DVZ_USUARI="$usuari" DVZ_CLAU="$pass" \
+		DVZ_ENABLE="$enable" DVZ_SERVIDOR="$src" DVZ_FITXER="$fitxer" DVZ_DESA="$desa" \
+		timeout 180 python3 "$TFTP_SW_AJUDANT" 2>&1)
+	rc=$?
+	pass=""; enable=""
+
+	# El archivo puede acabar de llegar justo después del OK del switch
+	mida=0
+	if [ "$rc" = 0 ]; then
+		ant=-1
+		for i in $(seq 1 20); do
+			mida=$(stat -c %s "$rebut" 2>/dev/null || echo 0)
+			[ "$mida" -gt 0 ] && [ "$mida" = "$ant" ] && break
+			ant=$mida
+			sleep 0.5
+		done
+	fi
+	nom="sw-$ip-$(date +%Y%m%d-%H%M%S).cfg"
+	if [ "$rc" = 0 ] && [ "$mida" -gt 0 ] && [ "$mida" -le "$TFTP_SW_MIDA_MAX" ]; then
+		mkdir -p "$TFTP_SW_DIR" && chmod 700 "$TFTP_SW_DIR"
+		mv -f "$rebut" "$TFTP_SW_DIR/$nom"
+		chown root:root "$TFTP_SW_DIR/$nom"; chmod 600 "$TFTP_SW_DIR/$nom"
+		ls -1t "$TFTP_SW_DIR"/sw-*.cfg 2>/dev/null | tail -n +$((TFTP_SW_MAX + 1)) | xargs -r rm -f
+	fi
+	fnc_tftp_sw_neteja
+	grep -v '^OK\|^Error' <<< "$sortida" | grep -v '^\s*$'
+	if [ "$principal" = 1 ]; then
+		fnc_tftp_aplicar >/dev/null && echo "Servidor TFTP en marcha otra vez"
+	fi
+	if [ "$rc" != 0 ]; then
+		grep '^Error' <<< "$sortida" | tail -n 1 | grep . || echo "Error: no se ha podido copiar la configuración del switch (código $rc)"
+		[ "$rc" = 124 ] && echo "Error: el switch ha tardado demasiado"
+		return 1
+	fi
+	if [ ! -f "$TFTP_SW_DIR/$nom" ]; then
+		if [ "$mida" -gt "$TFTP_SW_MIDA_MAX" ]; then
+			echo "Error: el archivo recibido es demasiado grande ($mida bytes)"
+		else
+			echo "Error: el switch dice que ha enviado la configuración, pero no ha llegado ningún archivo al router por TFTP (¿un cortafuegos entre el switch y el router?)"
+		fi
+		return 1
+	fi
+	echo "$ip|$usuari|$metode|$port|$desa" > "$TFTP_SW_ULTIM"
+	chmod 600 "$TFTP_SW_ULTIM"
+	echo "OK Configuración del switch $ip guardada en el router: $nom ($mida bytes)"
+}
+
+fnc_tftp_switch() {
+	local ordre="$1"
+	shift
+	case "$ordre" in
+	mostrar) fnc_tftp_sw_mostrar ;;
+	baixar) fnc_tftp_sw_baixar "$@" ;;
+	copies) fnc_tftp_sw_copies ;;
+	veure) fnc_tftp_sw_veure "$1" ;;
+	esborrar) fnc_tftp_sw_esborrar "$1" ;;
+	*) echo "Error: opción desconocida, falta [ mostrar | baixar | copies | veure | esborrar ]" ;;
+	esac
+}
+
+######################################################################
 ###  Órdenes
 ######################################################################
 
@@ -597,6 +845,7 @@ fnc_gestio_tftp() {
 	rebut) fnc_tftp_rebut ;;
 	esborrar) fnc_tftp_esborrar ;;
 	registre) fnc_tftp_registre "$@" ;;
-	*) echo "Error: opción desconocida, falta [ mostrar | guardar | activar | desactivar | aplicar | aturar | estat | fitxers | exportar | importar | esborrar | registre ]" ;;
+	switch) fnc_tftp_switch "$@" ;;
+	*) echo "Error: opción desconocida, falta [ mostrar | guardar | activar | desactivar | aplicar | aturar | estat | fitxers | exportar | importar | esborrar | registre | switch ]" ;;
 	esac
 }

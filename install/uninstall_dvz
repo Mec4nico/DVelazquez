@@ -179,8 +179,8 @@ fnc_atura_router() {
 	fnc_cli wan aturar
 	# Servidores DHCP y TFTP de la LAN (por si la LAN no se ha podido detener)
 	fnc_cli gestio tftp aturar
-	systemctl stop dvelazquez-dhcp dvelazquez-tftp dvelazquez-tftp-auto.path 2>/dev/null
-	systemctl reset-failed dvelazquez-dhcp dvelazquez-tftp dvelazquez-tftp-auto.path dvelazquez-tftp-auto.service 2>/dev/null
+	systemctl stop dvelazquez-dhcp dvelazquez-tftp dvelazquez-tftp-auto.path dvelazquez-tftp-switch 2>/dev/null
+	systemctl reset-failed dvelazquez-dhcp dvelazquez-tftp dvelazquez-tftp-auto.path dvelazquez-tftp-auto.service dvelazquez-tftp-switch 2>/dev/null
 	while read -r -a regla; do
 		regla[0]="-D"
 		iptables "${regla[@]}" 2>/dev/null

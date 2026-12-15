@@ -17,6 +17,7 @@ fnc_web_capcalera "Gestión" sidebar
 <div class="nav-title">TFTP <span class="nav-nota">· solo VLAN Admin</span></div>
 <a class="nav-item" href="/dvelazquez/gestio/gestio_tftp.cgi#acces" target="body"><span class="ico">&#9000;</span>Cómo acceder</a>
 <a class="nav-item" href="/dvelazquez/gestio/gestio_tftp.cgi#fitxers" target="body"><span class="ico">&#128462;</span>Archivos</a>
+<a class="nav-item" href="/dvelazquez/gestio/gestio_tftp.cgi#switch" target="body"><span class="ico">&#8862;</span>Copia de un switch</a>
 <a class="nav-item" href="/dvelazquez/gestio/gestio_tftp.cgi#configuracio" target="body"><span class="ico">&#9881;</span>Configuración</a>
 <a class="nav-item" href="/dvelazquez/gestio/gestio_tftp.cgi#registre" target="body"><span class="ico">&#9776;</span>Registro</a>
 <div class="nav-title">VPN <span class="nav-nota">· WireGuard</span></div>

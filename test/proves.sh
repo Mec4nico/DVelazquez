@@ -979,7 +979,7 @@ comprova "página del cliente: archivo de configuración" grep -q 'id="conf-clie
 comprova "página del cliente: código QR" grep -q '<svg' <<< "$pc_cli"
 comprova "página del cliente: botón de descarga" grep -q 'gestio_vpn_descarga.cgi?client=portatil' <<< "$pc_cli"
 comprova "DEBUG-LOG: ninguna clave privada ni precompartida" bash -c "! grep -qF \"\$(cat $VPN_CLAUS/clients/portatil.key)\" /var/log/dvelazquez/debug.log && ! grep -qF \"\$(cat $VPN_CLAUS/clients/portatil.psk)\" /var/log/dvelazquez/debug.log && ! grep -qF \"\$(cat $VPN_CLAUS/servidor.key)\" /var/log/dvelazquez/debug.log"
-comprova "DEBUG-LOG: la orden config/qr se registra, su respuesta no" bash -c "grep -qE '\|REQ\|[0-9]+\|C\|\|gestio vpn client config portatil' /var/log/dvelazquez/debug.log && grep -q 'respuesta no registrada: contiene claves de la VPN' /var/log/dvelazquez/debug.log"
+comprova "DEBUG-LOG: la orden config/qr se registra, su respuesta no" bash -c "grep -qE '\|REQ\|[0-9]+\|C\|\|gestio vpn client config portatil' /var/log/dvelazquez/debug.log && grep -q 'respuesta no registrada: contiene claves' /var/log/dvelazquez/debug.log"
 regles=$(nft list table inet dvelazquez_vpn)
 comprova "cortafuegos: portatil al router, a la VLAN Admin y a Internet" bash -c "grep -q 'ip saddr 10.8.0.2 accept comment \"portatil: router\"' <<< \"\$1\" && grep -q 'ip saddr 10.8.0.2 ip daddr 10.0.1.0/24 accept' <<< \"\$1\" && grep -q 'ip saddr 10.8.0.2 oifname \"wan0\" accept' <<< \"\$1\"" _ "$regles"
 comprova "cortafuegos: tecnic solo a la DMZ; el resto se descarta" bash -c "grep -q 'ip saddr 10.8.0.20 ip daddr 10.0.2.0/24 accept' <<< \"\$1\" && ! grep -q '10.8.0.20 oifname' <<< \"\$1\" && grep -q 'iifname \"wg0\" drop' <<< \"\$1\"" _ "$regles"
@@ -1202,6 +1202,175 @@ for a in 198.51.100.66 198.51.100.67 198.51.100.68; do pc isp ip addr del $a/32 
 install -m 644 /tmp/proves-fw.conf "$FW_CONF"; rm -f /tmp/proves-fw.conf /run/dvelazquez/fw_temporals
 cli firewall aplicar >/dev/null; cli firewall oblidar >/dev/null
 cli config guardar >/dev/null 2>&1
+
+######################################################################
+seccio "8i. Gestión interna → TFTP: copia de un switch TP-Link Omada"
+######################################################################
+# Switch simulado (CLI de TP-Link por Telnet: User/Password, enable, copy ... tftp)
+# en una IP extra de pc1 (VLAN Admin) que sube su configuración con curl
+cat > /tmp/proves-sw.py <<'PYSW'
+#!/usr/bin/env python3
+"""Switch TP-Link simulado para las pruebas: CLI con enable y copy ... tftp.
+  fake_sw.py cli              (por stdin/stdout: ForceCommand de sshd)
+  fake_sw.py telnet IP PORT   (servidor Telnet)
+Variables: FAKE_USER FAKE_PASS FAKE_ENABLE FAKE_CFG FAKE_LOG FAKE_MODE(ok|noupload|error)"""
+import os, socket, subprocess, sys, re
+E = os.environ
+LOG = E.get("FAKE_LOG", "/tmp/fake_sw.log")
+def MODE():
+    try: return open("/tmp/fake_mode").read().strip()
+    except OSError: return "ok"
+
+def log(t):
+    with open(LOG, "a") as f: f.write(t + "\n")
+
+def cli(rd, wr):
+    host = "SG2210MP"
+    wr(f"\r\n{host}>")
+    priv = False
+    while True:
+        l = rd()
+        if l is None: return
+        l = l.strip()
+        log("CMD " + l)
+        if l == "enable":
+            if E.get("FAKE_ENABLE"):
+                wr("\r\nPassword:")
+                p = rd()
+                if p is None or p.strip() != E["FAKE_ENABLE"]:
+                    wr("\r\nError: Bad password.\r\n" + host + ">"); continue
+            priv = True
+        elif l == "copy running-config startup-config" and priv:
+            wr("\r\nSaving user config...\r\nSaving user config OK!\r\n")
+        elif m := re.match(r"copy startup-config tftp ip-address (\S+) filename (\S+)$", l):
+            if not priv:
+                wr("\r\nError: Bad command\r\n")
+            elif MODE() == "error":
+                wr("\r\nStart to backup user config file......\r\nBackup user config file failed: TFTP timeout.\r\n")
+            else:
+                if MODE() != "noupload":
+                    r = subprocess.run(["curl", "-s", "-T", E["FAKE_CFG"], f"tftp://{m[1]}/{m[2]}"], capture_output=True)
+                    log(f"TFTP rc={r.returncode}")
+                wr("\r\nStart to backup user config file......\r\nBackup user config file OK.\r\n")
+        elif l in ("exit", "quit"):
+            if priv: priv = False
+            else: return
+        elif l:
+            wr("\r\nError: Bad command\r\n")
+        wr("\r\n" + host + ("#" if priv else ">"))
+
+if sys.argv[1] == "cli":
+    def rd():
+        l = sys.stdin.readline()
+        return l if l else None
+    def wr(t):
+        sys.stdout.write(t); sys.stdout.flush()
+    cli(rd, wr)
+else:
+    ip, port = sys.argv[2], int(sys.argv[3])
+    srv = socket.socket(); srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind((ip, port)); srv.listen(1)
+    while True:
+        c, _ = srv.accept()
+        f = c.makefile("rb")
+        def rd():
+            b = bytearray()
+            while True:
+                ch = f.read(1)
+                if not ch: return None if not b else b.decode()
+                if ch == b"\xff":          # IAC: se salta la orden
+                    o = f.read(1)
+                    if o and o[0] >= 251: f.read(1)
+                    continue
+                if ch in (b"\r", b"\n"):
+                    if ch == b"\r":
+                        pass
+                    if b or ch == b"\n":
+                        if ch == b"\r": continue
+                        return b.decode()
+                    continue
+                b += ch
+        def wr(t):
+            c.sendall(t.encode())
+        # Pide eco y SGA como un switch real
+        c.sendall(bytes([255, 251, 1, 255, 251, 3]))
+        wr("\r\nUser:")
+        u = rd()
+        wr("\r\nPassword:")
+        p = rd()
+        if u is None or p is None or u.strip() != E.get("FAKE_USER") or p.strip() != E.get("FAKE_PASS"):
+            log("LOGIN FAIL")
+            wr("\r\nLogin invalid.\r\n"); c.close(); continue
+        try:
+            cli(rd, wr)
+        except Exception as e:
+            log("EXC " + repr(e))
+        c.close()
+PYSW
+SW_TFTP=$(mktemp); cp -a "$DVELAZQUEZ/scripts/gestio/tftp.conf" "$SW_TFTP"
+SW_PASS='Cl@ve 1%x$é'; SW_EN='en4ble!'
+enc() { printf '%s' "$1" | od -An -tx1 | tr -d ' \n' | sed 's/../%&/g'; }
+SW_NET=$(pc pc1 ip -4 -o addr show dev eth0 | awk '{print $4}' | head -1); SW_IP="${SW_NET%.*}.61"
+printf '#\n hostname "SG2210MP"\n interface gigabitEthernet 1/0/1\n  description "SwMarca8i ñ"\n' > /tmp/proves-sw.cfg; printf '\x01\xfe end\n' >> /tmp/proves-sw.cfg
+rm -f /tmp/fake_mode /tmp/proves-sw.log
+pc pc1 ip addr add "$SW_IP/${SW_NET#*/}" dev eth0
+pc pc1 env FAKE_USER=tecnic FAKE_PASS="$SW_PASS" FAKE_ENABLE="$SW_EN" FAKE_CFG=/tmp/proves-sw.cfg FAKE_LOG=/tmp/proves-sw.log python3 /tmp/proves-sw.py telnet "$SW_IP" 23 >/dev/null 2>&1 &
+SW_PID=$!
+sleep 1
+sw() { cli gestio tftp switch baixar "ip=$SW_IP" usuari=tecnic "$@" metode=telnet; }
+r=$(sw "clau=$(enc "$SW_PASS")" "enable=$(enc "$SW_EN")" desa=1)
+comprova "switch: copia por Telnet (enable con contraseña, guardar antes) guardada en el router" grep -q "^OK Configuración del switch $SW_IP guardada" <<< "$r"
+comprova "switch: antes de copiar guarda la configuración en uso del switch" grep -q 'CMD copy running-config startup-config' /tmp/proves-sw.log
+comprova "switch: le pide la copia al TFTP del router (IP de la VLAN del switch)" grep -q "CMD copy startup-config tftp ip-address ${SW_NET%.*}.1 filename dvz-sw-" /tmp/proves-sw.log
+SW_NOM=$(cli gestio tftp switch copies | head -1 | cut -d'|' -f1)
+comprova "switch: copies la lista con su IP" grep -q "^sw-$SW_IP-.*|$SW_IP$" <<< "$(cli gestio tftp switch copies)"
+comprova "switch: la copia es idéntica byte a byte y solo la lee root" bash -c "echo 'gestio tftp switch veure $SW_NOM' | nc 127.0.0.1 1234 | tail -n +2 | base64 -d | cmp -s - /tmp/proves-sw.cfg && [ \"\$(stat -c '%U %a' /var/lib/dvelazquez/tftp/switch/$SW_NOM)\" = 'root 600' ]"
+comprova "DEBUG-LOG: las contraseñas del switch salen como ***" grep -q "gestio tftp switch baixar ip=$SW_IP usuari=tecnic clau=\*\*\* enable=\*\*\* desa=1 metode=telnet" /var/log/dvelazquez/debug.log
+comprova_no "DEBUG-LOG: ni la contraseña ni su codificación" grep -qF -e "$(enc "$SW_PASS")" -e 'Cl@ve 1' /var/log/dvelazquez/debug.log
+comprova "DEBUG-LOG: la configuración del switch (veure) no se registra" bash -c "grep -q 'gestio tftp switch veure' /var/log/dvelazquez/debug.log && ! grep -q 'SwMarca8i' /var/log/dvelazquez/debug.log"
+comprova "switch: no guarda la contraseña" bash -c "! grep -rqF 'Cl@ve' /var/lib/dvelazquez/tftp/ && grep -q '^usuari|tecnic' <<< \"\$1\"" _ "$(cli gestio tftp switch mostrar)"
+comprova "switch: contraseña mala → lo dice" grep -q 'rechaza el usuario o la contraseña' <<< "$(sw "clau=$(enc malo)")"
+comprova "switch: contraseña de enable mala → lo dice" grep -q 'modo privilegiado' <<< "$(sw "clau=$(enc "$SW_PASS")" enable=%78)"
+echo noupload > /tmp/fake_mode
+comprova "switch: dice OK pero no llega el archivo → lo dice" grep -q 'no ha llegado ningún archivo' <<< "$(sw "clau=$(enc "$SW_PASS")" "enable=$(enc "$SW_EN")")"
+echo error > /tmp/fake_mode
+comprova "switch: el switch da un error → se enseña" grep -q 'no ha podido enviar la configuración por TFTP: .*failed' <<< "$(sw "clau=$(enc "$SW_PASS")" "enable=$(enc "$SW_EN")")"
+rm -f /tmp/fake_mode
+comprova "switch: puerto cerrado → error de conexión" grep -q '^Error: no se puede conectar' <<< "$(cli gestio tftp switch baixar ip=$SW_IP usuari=a clau=%41 metode=telnet port=2323)"
+comprova "switch: IP fuera de la LAN → rechazada" grep -qE 'no está en ninguna VLAN|no hay ruta' <<< "$(cli gestio tftp switch baixar ip=8.8.8.8 usuari=a clau=%41)"
+comprova "switch: IP del propio router → rechazada" grep -q 'propio router' <<< "$(cli gestio tftp switch baixar ip=${SW_NET%.*}.1 usuari=a clau=%41)"
+for a in "ip=10.0.1 usuari=a clau=%41" "ip=$SW_IP usuari=a*b clau=%41" "ip=$SW_IP usuari=a" "ip=$SW_IP usuari=a clau=%41%0a" "ip=$SW_IP usuari=a clau=%41 metode=ftp"; do
+	comprova "switch: datos no válidos rechazados ($a)" grep -q '^Error' <<< "$(cli gestio tftp switch baixar $a)"
+done
+comprova "switch: veure con un nombre no válido → error" grep -q '^Error' <<< "$(cli gestio tftp switch veure ../../etc/shadow)"
+comprova "switch: sin restos (TFTP temporal parado, sin regla, sin carpeta)" bash -c "! systemctl is-active --quiet dvelazquez-tftp-switch && ! iptables -S INPUT | grep -q dvelazquez-tftp-switch && [ ! -e /run/dvelazquez/tftp-switch ]"
+cli gestio tftp activar >/dev/null
+r=$(sw "clau=$(enc "$SW_PASS")" "enable=$(enc "$SW_EN")")
+comprova "switch: con el TFTP encendido en la misma IP lo para mientras copia" bash -c "grep -q 'parado mientras dura' <<< \"\$1\" && grep -q '^OK Configuración del switch' <<< \"\$1\"" _ "$r"
+comprova "switch: ... y el TFTP vuelve a quedar en marcha" systemctl is-active --quiet dvelazquez-tftp
+install -m 600 "$SW_TFTP" "$DVELAZQUEZ/scripts/gestio/tftp.conf"; rm -f "$SW_TFTP"; cli gestio tftp aplicar >/dev/null
+# Web
+pag=$(web gestio/gestio_tftp.cgi)
+comprova "web: TFTP con la sección Copia de un switch (usuario, contraseña y botón)" bash -c "grep -q 'id=\"switch\"' <<< \"\$1\" && grep -q 'type=\"password\" id=\"sw_clau\"' <<< \"\$1\" && grep -q 'Copiar y guardar la configuración' <<< \"\$1\"" _ "$pag"
+comprova "web: la copia sale con Descargar" grep -q "gestio_switch_descarga.cgi?nom=$SW_NOM" <<< "$pag"
+comprova "web: menú de Gestión con Copia de un switch" grep -q 'gestio_tftp.cgi#switch' <<< "$(web gestio/gestio-menu.cgi)"
+r=$(curl -s -b "$(sessio "$AUTH")" -H "$ORIGIN" -o /dev/null -w '%{redirect_url}' --data accio=switch_baixar --data "sw_ip=$SW_IP" --data sw_usuari=tecnic --data-urlencode "sw_clau=$SW_PASS" --data-urlencode "sw_enable=$SW_EN" --data sw_metode=telnet "$WEB/gestio/gestio_tftp.cgi")
+m=${r#*m=}; m=${m%%&*}
+comprova "web: el formulario copia la configuración y vuelve con OK" bash -c "printf '%b' \"\${1//%/\\\\x}\" | grep -q 'OK Configuración del switch'" _ "$m"
+comprova "web: sin el mismo origen se rechaza" grep -q 'origen no válido' <<< "$(curl -s -b "$(sessio "$AUTH")" --data accio=switch_baixar --data "sw_ip=$SW_IP" "$WEB/gestio/gestio_tftp.cgi")"
+curl -s -b "$(sessio "$AUTH")" -D /tmp/proves-sw.h -o /tmp/proves-sw.baixat "$WEB/gestio/gestio_switch_descarga.cgi?nom=$SW_NOM"
+comprova "web: Descargar baja el archivo idéntico (attachment)" bash -c "cmp -s /tmp/proves-sw.baixat /tmp/proves-sw.cfg && grep -qi 'content-disposition: attachment; filename=\"$SW_NOM\"' /tmp/proves-sw.h"
+comprova "web: descarga con un nombre no válido → error" grep -q 'copia no válida' <<< "$(web 'gestio/gestio_switch_descarga.cgi?nom=../x')"
+web_post gestio/gestio_tftp.cgi "accio=switch_esborrar&nom=$SW_NOM" >/dev/null
+comprova "web: Borrar quita la copia" test ! -e "/var/lib/dvelazquez/tftp/switch/$SW_NOM"
+comprova "desinstalación: para el TFTP temporal de la copia" grep -q 'dvelazquez-tftp-switch' "$DVELAZQUEZ/install/uninstall_dvz"
+comprova "instalador: instala python3 y el cliente SSH" grep -qE '^APPS=.*python3.*openssh-client' "$DVELAZQUEZ/install/install_variables.conf"
+# Limpieza
+kill "$SW_PID" 2>/dev/null; wait "$SW_PID" 2>/dev/null
+pc pc1 ip addr del "$SW_IP/${SW_NET#*/}" dev eth0
+rm -f /tmp/proves-sw.py /tmp/proves-sw.cfg /tmp/proves-sw.log /tmp/proves-sw.h /tmp/proves-sw.baixat /tmp/fake_mode
+find /var/lib/dvelazquez/tftp/switch -name "sw-$SW_IP-*" -delete 2>/dev/null
+rm -f /var/lib/dvelazquez/tftp/switch_ultim
 
 ######################################################################
 seccio "9. Reiniciar y detener"

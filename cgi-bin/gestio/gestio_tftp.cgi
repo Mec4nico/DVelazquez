@@ -37,6 +37,18 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
 		aplicar) fnc_tftp_resposta "$(fnc_dvelazquez gestio tftp aplicar)" ;;
 		exportar) fnc_tftp_resposta "$(fnc_dvelazquez gestio tftp exportar)" fitxers ;;
 		esborrar) fnc_tftp_resposta "$(fnc_dvelazquez gestio tftp esborrar)" fitxers ;;
+		switch_baixar)
+			# Copia de un switch TP-Link Omada: las contraseñas van codificadas %XX
+			# (el CLI separa los parámetros por espacios); el DEBUG-LOG no las guarda
+			ordre=(gestio tftp switch baixar "ip=$(camp sw_ip)" "usuari=$(camp sw_usuari)" "clau=$(fnc_url "$(fnc_web_camp sw_clau)")")
+			sw_enable=$(fnc_web_camp sw_enable)
+			[ -n "$sw_enable" ] && ordre+=("enable=$(fnc_url "$sw_enable")")
+			ordre+=("metode=$(camp sw_metode)" "desa=$([ "$(camp sw_desa)" = 1 ] && echo 1 || echo 0)")
+			[ -n "$(camp sw_port)" ] && ordre+=("port=$(camp sw_port)")
+			fnc_tftp_resposta "$(fnc_dvelazquez "${ordre[@]}")" switch
+			;;
+		switch_esborrar)
+			fnc_tftp_resposta "$(fnc_dvelazquez gestio tftp switch esborrar "$(camp nom)")" switch ;;
 		comprovar | ara | guardada)
 			fnc_tftp_resposta "$(fnc_dvelazquez gestio tftp importar "$(fnc_web_camp accio)")" fitxers ;;
 		desar)
@@ -68,6 +80,9 @@ while IFS='|' read -r clau valor; do [ -n "$clau" ] && C[$clau]="$valor"; done <
 while IFS='|' read -r clau valor; do [ -n "$clau" ] && E[$clau]="$valor"; done < <(fnc_dvelazquez gestio tftp estat)
 mapfile -t FITXERS < <(fnc_dvelazquez gestio tftp fitxers | grep '|')
 REGISTRE=$(fnc_dvelazquez gestio tftp registre 30)
+declare -A SW=()
+while IFS='|' read -r clau valor; do [ -n "$clau" ] && SW[$clau]="$valor"; done < <(fnc_dvelazquez gestio tftp switch mostrar)
+mapfile -t COPIES < <(fnc_dvelazquez gestio tftp switch copies | grep '|')
 
 # Red de la VLAN Admin (br0.1)
 IFS='|' read -r ADMIN_NOM _ ADMIN_XARXA ADMIN_GW _ <<< "$(fnc_dvelazquez lan configurar vlan mostrar | awk -F'|' '$2 == 1 && ($5 == "br0" || $5 == "") {print; exit}')"
@@ -219,6 +234,54 @@ for f in "${FITXERS[@]}"; do
 done
 [ ${#FITXERS[@]} -eq 0 ] && echo "<tr><td colspan=\"3\" class=\"muted\">La carpeta está vacía.</td></tr>"
 echo "</tbody></table></div>"
+
+######################################################################
+###  Copia de un switch TP-Link Omada
+######################################################################
+sw_metode="${SW[metode]:-ssh}"
+cat <<EOM
+<div class="card" id="switch"><div class="card-head"><h3>Copia de un switch TP-Link Omada</h3><span class="chip chip-t">SG2210MP</span></div>
+<p class="muted">El router entra en el switch por SSH (o Telnet) con el usuario y la contraseña que le digas y le ordena enviar su configuración por TFTP al router. La copia se guarda aquí y la puedes descargar a tu equipo. No hace falta tener activado el servidor TFTP: para cada copia se abre un TFTP aparte que solo acepta ese switch y se cierra al acabar.</p>
+<p class="muted">En el switch deben estar activados el SSH (o Telnet) y el usuario debe ser administrador. Lo que hace en el switch: <span class="mono">enable</span> y <span class="mono">copy startup-config tftp ip-address &lt;router&gt; filename &lt;archivo&gt;</span>.</p>
+<form method="post" action="gestio_tftp.cgi" id="form-switch" data-espera="Copiando la configuración del switch...">
+<input type="hidden" name="accio" value="switch_baixar">
+<div class="form-grid">
+  <label for="sw_ip">IP del switch</label>
+  <input type="text" id="sw_ip" name="sw_ip" class="mono" required pattern="$PATRO_IP" value="$(h "${SW[ip]}")" placeholder="p. ej. 10.0.1.2">
+  <div class="hint">La IP de gestión del switch. Debe estar en una VLAN de la LAN del router (lo normal: la VLAN Admin).</div>
+  <label for="sw_usuari">Usuario</label>
+  <input type="text" id="sw_usuari" name="sw_usuari" required maxlength="32" pattern="[A-Za-z0-9._@-]{1,32}" autocomplete="off" value="$(h "${SW[usuari]}")" placeholder="admin">
+  <label for="sw_clau">Contraseña</label>
+  <input type="password" id="sw_clau" name="sw_clau" required maxlength="64" autocomplete="new-password">
+  <div class="hint">No se guarda en el router: se usa solo para esta copia y no aparece en el DEBUG-LOG.</div>
+  <label>Conexión</label>
+  $(fnc_seg sw_metode "$sw_metode" ssh "SSH" telnet "Telnet")
+  <label for="sw_desa">Antes de copiar</label>
+  <div class="checks"><label><input type="checkbox" id="sw_desa" name="sw_desa" value="1"$([ "${SW[desa]}" = 1 ] && echo " checked")>Guardar en el switch los cambios sin guardar</label></div>
+  <div class="hint">La copia es la configuración <b>guardada</b> del switch (startup-config). Marca la casilla si has cambiado algo en el switch sin pulsar «Save» (hace <span class="mono">copy running-config startup-config</span>).</div>
+</div>
+<details class="sw-opcions"><summary>Opciones avanzadas</summary>
+<div class="form-grid">
+  <label for="sw_port">Puerto</label>
+  <input type="number" id="sw_port" name="sw_port" min="1" max="65535" value="$(h "${SW[port]}")" placeholder="22 (SSH) / 23 (Telnet)">
+  <label for="sw_enable">Contraseña de enable</label>
+  <input type="password" id="sw_enable" name="sw_enable" maxlength="64" autocomplete="new-password" placeholder="solo si el switch la pide">
+</div>
+</details>
+<div class="form-actions"><button type="submit" class="btn-primary">Copiar y guardar la configuración</button></div>
+</form>
+EOM
+if [ "${SW[python]}" != 1 ] || [ "${SW[tftpd]}" != 1 ]; then
+	echo "<div class=\"msg-error\">Faltan programas para la copia:$([ "${SW[python]}" != 1 ] && echo " <span class=\"mono\">python3</span>")$([ "${SW[tftpd]}" != 1 ] && echo " <span class=\"mono\">tftpd-hpa</span>"). Vuelve a ejecutar el instalador (<span class=\"mono\">sudo bash install/install_dvz -a</span>).</div>"
+fi
+echo "<h4 class=\"stat-label\" style=\"margin-top:16px\">Copias guardadas en el router</h4>"
+echo "<table class=\"sw-copies\"><thead><tr><th>Switch</th><th>Fecha</th><th>Tamaño</th><th></th></tr></thead><tbody>"
+for c in "${COPIES[@]}"; do
+	IFS='|' read -r nom mida data cip <<< "$c"
+	echo "<tr><td class=\"mono\">$(h "$cip")</td><td>$(fnc_data "$data")</td><td>$(fnc_mida "$mida")</td><td class=\"accions\"><a class=\"btn btn-sm\" href=\"gestio_switch_descarga.cgi?nom=$(h "$nom")\" download>Descargar</a> <form method=\"post\" action=\"gestio_tftp.cgi\" class=\"form-inline\" data-confirm=\"¿Borrar la copia $(h "$nom")?\"><input type=\"hidden\" name=\"accio\" value=\"switch_esborrar\"><input type=\"hidden\" name=\"nom\" value=\"$(h "$nom")\"><button type=\"submit\" class=\"btn-sm btn-danger\">Borrar</button></form></td></tr>"
+done
+[ ${#COPIES[@]} -eq 0 ] && echo "<tr><td colspan=\"4\" class=\"muted\">Todavía no hay ninguna copia.</td></tr>"
+echo "</tbody></table><p class=\"muted\">Se guardan las 30 últimas en <span class=\"mono\">/var/lib/dvelazquez/tftp/switch</span> (solo root). Para volver a cargar una en el switch: en su web, <b>System Tools → Backup &amp; Restore</b>.</p></div>"
 
 ######################################################################
 ###  Configuración

@@ -13,6 +13,16 @@ Cada versión tiene su etiqueta git `v<versión>`. Las versiones publicadas ante
 
 ---
 
+## 0.17.0 — 2026-12-15
+
+- **Gestión → TFTP → Copia de un switch TP-Link Omada (SG2210MP)**: formulario con la IP, el usuario y la contraseña del switch (SSH o Telnet; puerto y contraseña de enable opcionales). El router entra en el CLI del switch, le ordena `copy startup-config tftp` (y antes, si se marca, `copy running-config startup-config`) y guarda la copia; la lista **Copias guardadas en el router** permite **descargarla** al equipo o borrarla (se guardan las 30 últimas).
+- Para cada copia se abre un **TFTP temporal** en la IP del router en la VLAN del switch, que solo acepta ese switch y un archivo con nombre al azar, y se cierra al acabar. No hace falta tener activado el servidor TFTP; si está encendido en la misma IP se para mientras dura la copia.
+- La **contraseña no se guarda** ni sale en el DEBUG-LOG (`clau=***`); la configuración del switch tampoco se registra.
+- Errores claros: usuario o contraseña, contraseña de enable, switch que no responde, puerto cerrado, IP fuera de la LAN, error del switch (se enseña su mensaje) o archivo que no llega.
+- Nuevo asistente `scripts/gestio/switch_omada.py` (Python 3, sin librerías extra). El instalador añade `python3` y `openssh-client` a los paquetes.
+- Botón que dice qué está pasando mientras un formulario tarda (`data-espera`).
+- Pruebas: sección 8i con un switch simulado (Telnet), y por separado contra un switch simulado por SSH.
+
 ## 0.16.0 — 2026-12-15
 
 - **FIREWALL → Conexiones** (nueva pestaña del menú de la izquierda): quién hace peticiones al router y cómo bloquearlo.

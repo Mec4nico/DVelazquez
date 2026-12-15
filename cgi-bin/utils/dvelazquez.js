@@ -41,6 +41,22 @@
     });
   }
 
+  /* ---------- Formularios que tardan (data-espera): el botón dice qué pasa ---------- */
+  function initEspera() {
+    $all("form[data-espera]").forEach(function (f) {
+      f.addEventListener("submit", function (e) {
+        if (e.defaultPrevented) return;
+        var b = f.querySelector("button[type=submit]");
+        if (!b) return;
+        // Después de enviar: si se desactiva antes, el navegador no envía el formulario
+        setTimeout(function () {
+          b.disabled = true;
+          b.textContent = f.getAttribute("data-espera");
+        }, 0);
+      });
+    });
+  }
+
   /* ---------- Bridge elegido en un formulario (select + "Nuevo bridge") ---------- */
   function bridgeDelForm(form) {
     var sel = form && form.querySelector("select[name='bridge']");
@@ -699,5 +715,6 @@
     initWan();
     initTerminal();
     initFw();
+    initEspera();
   });
 })();
