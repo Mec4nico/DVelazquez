@@ -31,7 +31,7 @@ fnc_cli_ordre() {
 		"$DIR_GESTIO/gestio" $Arguments
 		;;
 	"monitor")
-		# Monitor de la red: monitor equips ... | monitor trafic ...
+		# Monitor de la red: monitor equips ... | monitor trafic ... | monitor vigila ...
 		"$DIR_SCRIPTS/monitor/monitor" $Arguments
 		;;
 	"config")

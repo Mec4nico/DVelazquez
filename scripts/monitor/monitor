@@ -5,6 +5,7 @@
 ###
 ###    monitor equips ...   inventario de equipos de la red y aviso de equipos nuevos
 ###    monitor trafic ...   tráfico por equipo y por VLAN (gráficas)
+###    monitor vigila ...   vigilancia de la WAN y de equipos (latencia y caídas)
 ######################################################################
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -13,7 +14,7 @@ source "$SCRIPT_DIR/../utils/utils"
 
 DIR_MONITOR="$DIR_SCRIPTS/monitor"
 
-MSG="Error: opción desconocida, falta [ equips trafic ]"
+MSG="Error: opción desconocida, falta [ equips trafic vigila ]"
 
 case "$1" in
 # --- Inventario de equipos y alertas de equipo nuevo ---
@@ -27,6 +28,12 @@ trafic)
 	shift
 	source "$DIR_MONITOR/monitor_trafic"
 	fnc_monitor_trafic "$@"
+	;;
+# --- Vigilancia (latencia y caídas) ---
+vigila)
+	shift
+	source "$DIR_MONITOR/monitor_vigila"
+	fnc_monitor_vigila "$@"
 	;;
 *)
 	echo "$MSG"

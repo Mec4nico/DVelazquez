@@ -436,7 +436,9 @@ comprova "br1.10 guardada (red calculada 10.0.110.0/24)" grep -qx "Lab|10|10.0.1
 comprova "la VLAN 10 de br0 sigue igual" grep -qx "Convidats|10|10.0.10.0/24|10.0.10.1/24|br0" <<< "$(cli lan configurar vlan mostrar)"
 comprova "port4 se mueve a br1 (untagged 10)" grep -q "^port4|lan|.*|10|0|br1$" <<< "$(cli lan configurar bridge mostrar ports)"
 r=$(web_post_html lan/lan_bridge.cgi "accio=iface_desar&iface=&nom=Dup&bridge=br1&vid=10&ip=10.0.111.1&cidr=24")
-comprova "web: repetir br1.10 da error y deja el editor abierto" bash -c "grep -q 'ya está en br1' <<< \"\$1\" && grep -q '<details class=\"if-ed\" id=\"ed-nova\" open>' <<< \"\$1\"" _ "$r"
+# Las páginas grandes (más de 128 KB) no caben en un argumento de bash -c: se miran con funciones
+conte() { local t="$1" p; shift; for p in "$@"; do grep -qF -- "$p" <<< "$t" || return 1; done; }
+comprova "web: repetir br1.10 da error y deja el editor abierto" conte "$r" 'ya está en br1' '<details class="if-ed" id="ed-nova" open>'
 cli lan dhcp guardar br1.10 1 10.0.110.100 10.0.110.110 1 1.1.1.1 >/dev/null
 cli lan reiniciar >/dev/null 2>&1
 comprova "lan iniciar: crea br1 con vlan_filtering" test "$(cat /sys/class/net/br1/bridge/vlan_filtering 2>/dev/null)" = 1
@@ -454,10 +456,13 @@ ip4b=$(dhcp_pc pc4 eth0)
 comprova "pc4 (br1, VLAN 10) recibe IP de 10.0.110.100-110 ($ip4b)" grep -qE '^10\.0\.110\.1(0[0-9]|10)/24$' <<< "$ip4b"
 comprova "pc4 llega a su puerta de enlace en br1 (10.0.110.1)" ping_pc pc4 10.0.110.1
 html=$(web lan/lan_bridge.cgi)
-comprova "página Bridge: un esquema por bridge (br0 y br1)" bash -c "grep -q 'id=\"topo-br0\"' <<< \"\$1\" && grep -q 'id=\"topo-br1\"' <<< \"\$1\" && test \$(grep -c 'class=\"topo-bus\"' <<< \"\$1\") -eq 2" _ "$html"
+br_topo() { conte "$1" 'id="topo-br0"' 'id="topo-br1"' && [ "$(grep -c 'class="topo-bus"' <<< "$1")" -eq 2 ]; }
+br_editors() { [ "$(grep -c '<details class="if-ed"' <<< "$1")" -eq $(($2 + 1)) ] && conte "$1" 'Añadir interfaz bridge'; }
+br_admin() { ! grep -q 'id="br-br0_1"' <<< "$1" && conte "$1" 'id="br-br1_10"'; }
+comprova "página Bridge: un esquema por bridge (br0 y br1)" br_topo "$html"
 n_if=$(cli lan configurar vlan mostrar | grep -c '|')
-comprova "página Bridge: un editor por interfaz ($n_if) y el de añadir" bash -c "test \$(grep -c '<details class=\"if-ed\"' <<< \"\$1\") -eq \$((\$2 + 1)) && grep -q 'Añadir interfaz bridge' <<< \"\$1\"" _ "$html" "$n_if"
-comprova "página Bridge: Admin protegida (sin selector de bridge)" bash -c "! grep -q 'id=\"br-br0_1\"' <<< \"\$1\" && grep -q 'id=\"br-br1_10\"' <<< \"\$1\"" _ "$html"
+comprova "página Bridge: un editor por interfaz ($n_if) y el de añadir" br_editors "$html" "$n_if"
+comprova "página Bridge: Admin protegida (sin selector de bridge)" br_admin "$html"
 comprova "Switch → Puertos: columna Bridge con br1" grep -q '<td class="mono">br1</td>' <<< "$(web lan/lan_configurar_bridge.cgi)"
 comprova "editor de puerto: selector de bridge" grep -q 'data-filtra-bridge' <<< "$(web lan/lan_modificar_bridge.cgi?interface=port4)"
 comprova "DHCP: tarjeta de br1.10" grep -q 'id="if-br1_10"' <<< "$(web lan/lan_dhcp.cgi)"
@@ -717,7 +722,7 @@ comprova "web: activar sin origen rechazado (CSRF)" bash -c "test '$r' = 200 && 
 # Exportar e importar: un paquete subido por TFTP no es de fiar
 P=$(mktemp -d)
 comprova "config exportar: paquete .tgz" grep -q "^OK" <<< "$(cli config exportar $P/ok.tgz)"
-comprova "el paquete tiene la base de datos y los .conf (sin la huella)" test "$(tar -tzf $P/ok.tgz | sort | tr '\n' ' ')" = "bridge.conf data ddns.conf dvelazquez.db firewall.conf moduls tftp.conf versio vpn.conf wan.conf "
+comprova "el paquete tiene la base de datos y los .conf (sin la huella)" test "$(tar -tzf $P/ok.tgz | sort | tr '\n' ' ')" = "bridge.conf data ddns.conf dvelazquez.db firewall.conf moduls tftp.conf versio vigila.conf vpn.conf wan.conf "
 comprova "config importar comprovar: paquete válido" grep -q "^OK Paquete válido" <<< "$(cli config importar comprovar $P/ok.tgz)"
 # Paquete para modificar: $1 (por defecto el exportado al principio)
 mal() { rm -rf $P/x; mkdir $P/x; tar -xzf "${1:-$P/ok.tgz}" -C $P/x; }
@@ -905,7 +910,8 @@ comprova "reparación automática: sí arregla la VLAN que no existe y el rango 
 r=$(web_post_html main/estat.cgi "accio=reparar")
 comprova "panel: Reparar borra el puerto que no existe y lo dice" bash -c "grep -q 'Reparado:' <<< \"\$1\" && grep -q 'fantasma0' <<< \"\$1\" && sqlite3 '$BD_PROVES' \"SELECT COUNT(*) FROM bridge_ports WHERE interface='fantasma0';\" | grep -qx 0" _ "$r"
 comprova "panel: después de reparar, todo correcto" grep -q "Diagnóstico:</b> todo correcto" <<< "$(web main/estat.cgi)"
-comprova "DEBUG-LOG: reparar es una acción (A)" grep -qE '\|REQ\|[0-9]+\|A\|\|config diagnosi reparar' /var/log/dvelazquez/debug.log
+# (el registro puede haberse rotado a debug.log.1 justo en esa petición)
+comprova "DEBUG-LOG: reparar es una acción (A)" bash -c "cat /var/log/dvelazquez/debug.log.1 /var/log/dvelazquez/debug.log 2>/dev/null | grep -qE '\|REQ\|[0-9]+\|A\|\|config diagnosi reparar'"
 IFS='|' read -r u t b <<< "$fila4"; sqlite3 "$BD_PROVES" "UPDATE bridge_ports SET vlan_untag=$u, vlans_tag='$t', bridge='$b' WHERE interface='port4';"
 if [ -n "$dhcp2" ]; then sqlite3 "$BD_PROVES" "UPDATE dhcp SET inici='${dhcp2%|*}', fi='${dhcp2#*|}' WHERE iface='br0.2';"; else sqlite3 "$BD_PROVES" "DELETE FROM dhcp WHERE iface='br0.2';"; fi
 # Redes que se solapan: se avisa (no se puede arreglar solo)
@@ -1385,9 +1391,9 @@ rm -f /var/lib/dvelazquez/tftp/switch_ultim
 seccio "8j. Inicio → Panel General y Servicios"
 ######################################################################
 SRV=$(cli config serveis)
-comprova "servicios: una línea por servicio (19), cada una activa, inactiva o con error" bash -c "[ \"\$(grep -c . <<< \"\$1\")\" -eq 19 ] && ! awk -F'|' 'NF != 8 || \$3 !~ /^(actiu|inactiu|error)\$/' <<< \"\$1\" | grep -q ." _ "$SRV"
+comprova "servicios: una línea por servicio (20), cada una activa, inactiva o con error" bash -c "[ \"\$(grep -c . <<< \"\$1\")\" -eq 20 ] && ! awk -F'|' 'NF != 8 || \$3 !~ /^(actiu|inactiu|error)\$/' <<< \"\$1\" | grep -q ." _ "$SRV"
 comprova "servicios: primero los del Panel General, en el mismo orden" test "$(cut -d'|' -f1 <<< "$SRV" | head -5 | paste -sd' ')" = "wan enrutar lan firewall vpn"
-comprova "servicios: después el resto (DHCP, TFTP, dvelazquez_srv, Apache, arranque, NetworkManager...)" bash -c "for i in dhcpcd auto dhcp tftp tftp_auto tftp_switch ddns equips trafic srv arranque apache nm tftpd; do grep -q \"^\$i|\" <<< \"\$1\" || exit 1; done" _ "$SRV"
+comprova "servicios: después el resto (DHCP, TFTP, dvelazquez_srv, Apache, arranque, NetworkManager...)" bash -c "for i in dhcpcd auto dhcp tftp tftp_auto tftp_switch ddns equips trafic vigila srv arranque apache nm tftpd; do grep -q \"^\$i|\" <<< \"\$1\" || exit 1; done" _ "$SRV"
 comprova "servicios: WAN, Enrutamiento, LAN y dvelazquez_srv activos" bash -c "for i in wan enrutar lan srv apache; do grep -q \"^\$i|[^|]*|actiu|\" <<< \"\$1\" || exit 1; done" _ "$SRV"
 comprova "servicios: es una consulta (C) en el DEBUG-LOG" grep -qE '\|REQ\|[0-9]+\|C\|\|config serveis' /var/log/dvelazquez/debug.log
 cli firewall desactivar >/dev/null
@@ -1406,11 +1412,11 @@ comprova "web: menú de Inicio con el punto rojo del TFTP" grep -q 'id="nav-srv-
 install -m 600 "$SRV_TFTP" "$DVELAZQUEZ/scripts/gestio/tftp.conf"; rm -f "$SRV_TFTP"; cli gestio tftp aplicar >/dev/null
 comprova "servicios: TFTP desactivado otra vez → Inactivo" grep -q '^tftp|Servidor TFTP|inactiu|' <<< "$(cli config serveis)"
 pag=$(web main/serveis.cgi)
-comprova "web: Servicios con una tarjeta por servicio (19) y sus grupos" bash -c "[ \"\$(grep -o 'class=\"srv-item ' <<< \"\$1\" | wc -l)\" -eq 19 ] && grep -q '<h3>Panel General</h3>' <<< \"\$1\" && grep -q '<h3>Sistema</h3>' <<< \"\$1\"" _ "$pag"
+comprova "web: Servicios con una tarjeta por servicio (20) y sus grupos" bash -c "[ \"\$(grep -o 'class=\"srv-item ' <<< \"\$1\" | wc -l)\" -eq 20 ] && grep -q '<h3>Panel General</h3>' <<< \"\$1\" && grep -q '<h3>Sistema</h3>' <<< \"\$1\"" _ "$pag"
 comprova "web: Servicios en el mismo orden que el Panel General" bash -c "tr -d '\n' <<< \"\$1\" | grep -qE 'id=\"srv-wan\".*id=\"srv-enrutar\".*id=\"srv-lan\".*id=\"srv-firewall\".*id=\"srv-vpn\".*id=\"srv-dhcpcd\"'" _ "$pag"
 comprova "web: resumen Activos / Inactivos / Con error y Actualizar cada 15 s" bash -c "grep -q 'data-filtre=\"error\"' <<< \"\$1\" && grep -q 'id=\"srv-auto\"' <<< \"\$1\"" _ "$pag"
 menu=$(web main/blanc.cgi)
-comprova "web: menú de Inicio: Panel General, Servicios y un acceso por servicio" bash -c "grep -q '>Panel General</a>' <<< \"\$1\" && grep -q 'main/serveis.cgi\" target=\"body\"><span class=\"ico\">&#9776;</span>Servicios</a>' <<< \"\$1\" && [ \"\$(grep -c 'class=\"nav-item nav-srv\"' <<< \"\$1\")\" -eq 19 ] && grep -q 'serveis.cgi#srv-dhcp' <<< \"\$1\"" _ "$menu"
+comprova "web: menú de Inicio: Panel General, Servicios y un acceso por servicio" bash -c "grep -q '>Panel General</a>' <<< \"\$1\" && grep -q 'main/serveis.cgi\" target=\"body\"><span class=\"ico\">&#9776;</span>Servicios</a>' <<< \"\$1\" && [ \"\$(grep -c 'class=\"nav-item nav-srv\"' <<< \"\$1\")\" -eq 20 ] && grep -q 'serveis.cgi#srv-dhcp' <<< \"\$1\"" _ "$menu"
 comprova "web: el Panel se llama Panel General" grep -q '<h2>Panel General' <<< "$(web main/estat.cgi)"
 
 ######################################################################
@@ -1770,6 +1776,164 @@ cli monitor trafic aturar >/dev/null
 rm -rf "$TR_DIR"; mkdir -p "$TR_DIR"; cp -a "$TR_BAK/." "$TR_DIR/"; chmod 750 "$TR_DIR"
 rm -rf "$TR_BAK" "$TR_WEB"
 if [ "$TR_ENR" = ACTIVAT ]; then cli monitor trafic aplicar >/dev/null; else cli enrutar aturar >/dev/null 2>&1; fi
+seccio "8n. Monitor → Vigilancia (latencia y caídas)"
+######################################################################
+# Objetivos del laboratorio: una IP extra del «ISP» (203.0.113.77, por wan0) que
+# se quita y se vuelve a poner para provocar caídas, una IP libre de la VLAN 1
+# (10.0.1.253, nunca responde) y la puerta de enlace de la WAN (203.0.113.1).
+# Las rondas se fuerzan con «monitor vigila comprovar» en lugar de esperar.
+VG_DIR=/var/lib/dvelazquez/vigila
+VG_EV=/var/lib/dvelazquez/esdeveniments
+VG_COPIA=$(mktemp -d)
+cp -a "$DVELAZQUEZ/scripts/monitor/vigila.conf" "$VG_COPIA/vigila.conf"
+[ -d "$VG_DIR" ] && cp -a "$VG_DIR" "$VG_COPIA/dades"
+[ -f "$VG_EV" ] && cp -a "$VG_EV" "$VG_COPIA/esdeveniments"
+cli monitor vigila aturar >/dev/null
+rm -rf "$VG_DIR"
+[ "$(cli wan estat | head -n 1)" = ACTIVAT ] || { cli wan iniciar >/dev/null 2>&1; espera_wan; }
+enc() { printf '%s' "$1" | od -An -tx1 | tr -d ' \n' | sed 's/../%&/g'; }
+# Campo de un objetivo en «estat»: objectiu|id|tipus|nom|ip|ip_ef|estat|des_de|rtt|perdua|t|motiu
+vg_camp() { cli monitor vigila estat | awk -F'|' -v id="$1" -v c="$2" '$1 == "objectiu" && $2 == id {print $c}'; }
+vg_estat() { vg_camp "$1" 7; }
+vg_ronda() { cli monitor vigila comprovar >/dev/null; }
+vg_ev_nous() { tail -n +"$((VG_N_EV + 1))" "$VG_EV" 2>/dev/null; }
+
+M=$(cli monitor vigila mostrar)
+comprova "vigilancia: de fábrica desactivada, cada 30 s, puerta de enlace + 1.1.1.1 + 8.8.8.8" bash -c "grep -qx 'actiu|0' <<< \"\$1\" && grep -qx 'interval|30' <<< \"\$1\" && grep -qx 'objectiu|1|pe|Puerta de enlace de la WAN|auto' <<< \"\$1\" && grep -qx 'objectiu|2|internet|Cloudflare DNS|1.1.1.1' <<< \"\$1\" && grep -qx 'objectiu|3|internet|Google DNS|8.8.8.8' <<< \"\$1\"" _ "$M"
+cli monitor vigila estat >/dev/null
+comprova "vigilancia: mostrar y estat son consultas (C) en el DEBUG-LOG" bash -c "grep -qE '\|REQ\|[0-9]+\|C\|\|monitor vigila mostrar' /var/log/dvelazquez/debug.log && grep -qE '\|REQ\|[0-9]+\|C\|\|monitor vigila estat' /var/log/dvelazquez/debug.log"
+# Validación
+for a in interval=5 interval=601 paquets=0 baixa=11 perdua=0 perdua=101 rtt=abc actiu=1 foo=1 'rtt=1;reboot'; do
+	comprova "vigilancia: configuración no válida rechazada ($a)" grep -q '^Error' <<< "$(cli monitor vigila guardar "$a")"
+done
+for a in "$(enc PLC) 10.0.2.300" "$(enc PLC) 127.0.0.1" "$(enc PLC) 224.0.0.1" "$(enc PLC) 1.1.1.1" "$(enc 'a|b') 10.0.2.9" "$(enc '   ') 10.0.2.9" "PLC<b> 10.0.2.9" "$(enc PLC) 10.0.2.9 raro" "$(enc PLC) pe" "$(enc 'un nombre larguísimo que pasa de los cuarenta caracteres') 10.0.2.9"; do
+	comprova "vigilancia: objetivo no válido rechazado ($a)" grep -q '^Error' <<< "$(cli monitor vigila afegir $a)"
+done
+comprova "vigilancia: no se puede borrar un objetivo que no existe" grep -q '^Error' <<< "$(cli monitor vigila esborrar 99)"
+comprova "vigilancia: la configuración no cambia con los valores rechazados" cmp -s "$VG_COPIA/vigila.conf" "$DVELAZQUEZ/scripts/monitor/vigila.conf"
+
+# Objetivos de la prueba (fuera los de Internet: el laboratorio no tiene Internet real)
+cli monitor vigila esborrar 2 >/dev/null; cli monitor vigila esborrar 3 >/dev/null
+comprova "vigilancia: guardar baixa=2 puja=2 paquets=3" grep -q '^OK' <<< "$(cli monitor vigila guardar baixa=2 puja=2 paquets=3)"
+pc isp ip addr add 203.0.113.77/24 dev isp0 2>/dev/null
+r=$(cli monitor vigila afegir "$(enc 'ISP prueba')" 203.0.113.77)
+VG_OK=$(sed -n 's/^OK Objetivo añadido (\([0-9]*\)).*/\1/p' <<< "$r")
+comprova "vigilancia: añadir un equipo (ISP prueba, 203.0.113.77)" test -n "$VG_OK"
+r=$(cli monitor vigila afegir "$(enc 'Cámara ñ (prueba)')" 10.0.1.253)
+VG_KO=$(sed -n 's/^OK Objetivo añadido (\([0-9]*\)).*/\1/p' <<< "$r")
+comprova "vigilancia: añadir un equipo con acentos y espacios en el nombre" bash -c "[ -n '$VG_KO' ] && grep -q '^objectiu|$VG_KO|equip|Cámara ñ (prueba)|10.0.1.253$' <<< \"\$1\" && grep -q '^VIGILA_OBJECTIU=$VG_KO,equip,C%C3%A1mara%20%C3%B1%20%28prueba%29,10.0.1.253$' '$DVELAZQUEZ/scripts/monitor/vigila.conf'" _ "$(cli monitor vigila mostrar)"
+comprova "vigilancia: la misma IP dos veces se rechaza" grep -q '^Error: la IP 203.0.113.77 ya está' <<< "$(cli monitor vigila afegir Otro 203.0.113.77)"
+
+VG_N_EV=$(cat "$VG_EV" 2>/dev/null | wc -l)
+r=$(cli monitor vigila comprovar)
+comprova "ronda 1: OK con el resumen" grep -q '^OK Comprobación hecha: 3 objetivo(s): 2 activo(s), 0 caído(s)' <<< "$r"
+comprova "ronda 1: la puerta de enlace de la WAN (203.0.113.1) responde" test "$(vg_camp 1 6)|$(vg_estat 1)" = "203.0.113.1|amunt"
+comprova "ronda 1: ISP prueba activo con latencia (ms) y pérdida 0 %" bash -c "[ \"\$1\" = amunt ] && [[ \"\$2\" =~ ^[0-9]+\.[0-9]{2}$ ]] && [ \"\$3\" = 0 ]" _ "$(vg_estat "$VG_OK")" "$(vg_camp "$VG_OK" 9)" "$(vg_camp "$VG_OK" 10)"
+comprova "histéresis: el equipo que no responde no cae con 1 ronda (comprobando)" test "$(vg_estat "$VG_KO")|$(vg_camp "$VG_KO" 10)" = "desconegut|100"
+vg_ronda
+comprova "histéresis: cae a la 2.ª ronda sin respuesta (baixa=2)" test "$(vg_estat "$VG_KO")" = baixa
+comprova "eventos: la caída se apunta como error (origen vigila)" grep -qE '^[0-9]+\|vigila\|error\|Caído: Cámara ñ \(prueba\) \(10\.0\.1\.253\): ' <<< "$(vg_ev_nous)"
+# Caída y vuelta de un equipo que respondía
+pc isp ip addr del 203.0.113.77/24 dev isp0
+vg_ronda
+comprova "histéresis: 1 ronda sin respuesta no basta para darlo por caído" test "$(vg_estat "$VG_OK")" = amunt
+vg_ronda
+comprova "histéresis: con 2 rondas sin respuesta, caído" test "$(vg_estat "$VG_OK")" = baixa
+comprova "Servicios… resumen: 2 caídos con su nombre" grep -q '^caiguts|.*ISP prueba (203.0.113.77)' <<< "$(cli monitor vigila resum)"
+pc isp ip addr add 203.0.113.77/24 dev isp0
+vg_ronda
+comprova "histéresis: 1 ronda buena no basta para darlo por recuperado (puja=2)" test "$(vg_estat "$VG_OK")" = baixa
+vg_ronda
+comprova "histéresis: con 2 rondas buenas, activo otra vez" test "$(vg_estat "$VG_OK")" = amunt
+comprova "eventos: caída (error) y recuperación (info) con lo que ha durado" grep -qE '\|vigila\|info\|Recuperado: ISP prueba \(203\.0\.113\.77\) tras [0-9]+ (s|min)' <<< "$(vg_ev_nous)"
+comprova "eventos: formato epoch|origen|nivel|texto" bash -c "! grep -vqE '^[0-9]{10}\|[a-z]+\|(info|avis|error)\|.+' <<< \"\$1\"" _ "$(vg_ev_nous)"
+# Degradado: el «ISP» descarta uno de cada dos pings a 203.0.113.77
+pc isp nft add table ip vgprova
+pc isp nft add chain ip vgprova entrada '{ type filter hook input priority 0; }'
+pc isp nft add rule ip vgprova entrada ip daddr 203.0.113.77 icmp type echo-request numgen inc mod 2 == 0 drop
+vg_ronda; vg_ronda
+comprova "degradado: perdiendo paquetes (≥ 20 %) 2 rondas → degradado, con la pérdida" bash -c "[ \"\$1\" = degradat ] && [ \"\$2\" -ge 20 ] && [ \"\$2\" -lt 100 ]" _ "$(vg_estat "$VG_OK")" "$(vg_camp "$VG_OK" 10)"
+comprova "eventos: el degradado se apunta como avis" grep -qE '\|vigila\|avis\|Degradado: ISP prueba \(203\.0\.113\.77\): pérdida [0-9]+ %' <<< "$(vg_ev_nous)"
+pc isp nft delete table ip vgprova
+vg_ronda; vg_ronda
+comprova "degradado: sin pérdida 2 rondas → activo (info «Normal otra vez»)" bash -c "[ \"\$1\" = amunt ] && grep -q '|vigila|info|Normal otra vez: ISP prueba' <<< \"\$2\"" _ "$(vg_estat "$VG_OK")" "$(vg_ev_nous)"
+# Series e historial
+S=$(cli monitor vigila serie "$VG_OK" 24h)
+comprova "serie 24 h: id|t|rtt|rtt_max|pérdida cada 5 min, con la caída (100 %)" bash -c "grep -qE '^$VG_OK\|[0-9]+\|[0-9.]*\|[0-9.]*\|[0-9]+$' <<< \"\$1\" && ! grep -vqE '^$VG_OK\|' <<< \"\$1\" && awk -F'|' '\$5 > 0 {f = 1} END {exit !f}' <<< \"\$1\"" _ "$S"
+comprova "serie del que no responde: sin latencia y 100 % de pérdida" grep -qE "^$VG_KO\|[0-9]+\|\|\|100$" <<< "$(cli monitor vigila serie "$VG_KO" 24h)"
+comprova "serie 7 días (resumen por horas)" grep -qE "^$VG_OK\|[0-9]+\|[0-9.]+\|" <<< "$(cli monitor vigila serie tots 7d)"
+comprova "serie: objetivo o rango no válido" bash -c "grep -q '^Error' <<< \"\$1\" && grep -q '^Error' <<< \"\$2\"" _ "$(cli monitor vigila serie '1;x' 24h)" "$(cli monitor vigila serie 1 30d)"
+H=$(cli monitor vigila historial)
+comprova "historial: la caída de ISP prueba con inicio, fin y duración; la del otro, abierta" bash -c "grep -qE '^[0-9]+\|[0-9]+\|$VG_OK\|ISP prueba\|203\.0\.113\.77\|baixa\|[0-9]+$' <<< \"\$1\" && grep -qE '^[0-9]+\|\|$VG_KO\|Cámara ñ \(prueba\)\|10\.0\.1\.253\|baixa\|[0-9]+$' <<< \"\$1\" && grep -qE '\|$VG_OK\|ISP prueba\|203\.0\.113\.77\|degradat\|' <<< \"\$1\"" _ "$H"
+comprova "base de datos solo de root en /var/lib/dvelazquez/vigila" test "$(stat -c '%U %a' $VG_DIR/vigila.db)" = "root 600"
+# Internet: con un objetivo de Internet que responde
+r=$(cli monitor vigila afegir "$(enc 'ISP como Internet')" 203.0.113.1 internet)
+VG_IN=$(sed -n 's/^OK Objetivo añadido (\([0-9]*\)).*/\1/p' <<< "$r")
+vg_ronda
+comprova "¿hay Internet?: sí si responde algún objetivo de Internet" grep -qx 'internet|1' <<< "$(cli monitor vigila estat)"
+# Activar: temporizador
+comprova "activar arranca el temporizador dvelazquez-vigila" bash -c "grep -q '^OK Vigilancia activada' <<< \"\$1\" && systemctl is-active --quiet dvelazquez-vigila.timer" _ "$(cli monitor vigila activar)"
+d0=$(cli monitor vigila estat | sed -n 's/^darrera|//p')
+sleep 6
+comprova "el temporizador hace las rondas solo" test "$(cli monitor vigila estat | sed -n 's/^darrera|//p')" -gt "$d0"
+comprova "servicios: Vigilancia con error diciendo qué objetivo está caído" grep -q '^vigila|Vigilancia|error|Caído: Cámara ñ (prueba) (10.0.1.253)' <<< "$(cli config serveis)"
+comprova "panel general: ¿Hay Internet? Sí" grep -q '¿Hay Internet?</span><a href="/dvelazquez/monitor/monitor_vigila.cgi"><span class="badge badge-ok">' <<< "$(web main/estat.cgi)"
+# WAN detenida: lo que sale por la WAN en pausa, la LAN se sigue vigilando
+cli wan aturar >/dev/null 2>&1
+vg_ronda
+comprova "WAN detenida: la puerta de enlace, Internet y el equipo de detrás de la WAN en pausa" test "$(vg_estat 1)|$(vg_estat "$VG_IN")|$(vg_estat "$VG_OK")" = "pausa|pausa|pausa"
+comprova "WAN detenida: el equipo de la LAN se sigue vigilando" test "$(vg_estat "$VG_KO")" = baixa
+comprova "WAN detenida: ¿hay Internet? en pausa" grep -qx 'internet|pausa' <<< "$(cli monitor vigila estat)"
+cli wan iniciar >/dev/null 2>&1; espera_wan
+vg_ronda
+comprova "WAN iniciada otra vez: vuelve a vigilar lo de la WAN" test "$(vg_estat 1)|$(vg_estat "$VG_OK")" = "amunt|amunt"
+# Web
+pag=$(web monitor/monitor_vigila.cgi)
+comprova "web: página Vigilancia con estado, una tarjeta por objetivo, añadir, historial y configuración" bash -c "grep -q 'id=\"estat\"' <<< \"\$1\" && [ \"\$(grep -c 'class=\"card vg-tile ' <<< \"\$1\")\" -eq 4 ] && grep -q 'id=\"afegir\"' <<< \"\$1\" && grep -q 'id=\"historial\"' <<< \"\$1\" && grep -q 'id=\"configuracio\"' <<< \"\$1\" && grep -q 'Cámara ñ (prueba)' <<< \"\$1\"" _ "$pag"
+comprova "web: estado con icono y texto (Caído) y gráfica por objetivo" bash -c "grep -q 'badge-err\"><span aria-hidden=\"true\">&#10005;</span> Caído' <<< \"\$1\" && grep -q 'class=\"vg-graf\" data-id=\"$VG_OK\"' <<< \"\$1\" && grep -q 'Ver como tabla' <<< \"\$1\"" _ "$pag"
+comprova "web: series para las gráficas (texto, id|t|rtt|max|pérdida)" bash -c "grep -q '^ara|[0-9]*' <<< \"\$1\" && grep -qE '^$VG_OK\|[0-9]+\|' <<< \"\$1\"" _ "$(web 'monitor/monitor_vigila.cgi?serie=tots&rang=7d')"
+comprova "web: menú MONITOR en la barra superior" grep -q "onclick='monitor()'" <<< "$(web main/index-admin.cgi)"
+comprova "web: menú de Monitor con Vigilancia" grep -q 'monitor_vigila.cgi#historial' <<< "$(web monitor/monitor-menu.cgi)"
+r=$(web_post monitor/monitor_vigila.cgi "accio=afegir&tipus=equip&nom=Web+%C3%B1+%3Cb%3E&ip=10.0.1.252")
+comprova "web: añadir un objetivo (nombre con < > codificado) y redirigir" bash -c "grep -q '^303' <<< \"\$1\" && grep -q '|equip|Web ñ <b>|10.0.1.252$' <<< \"\$2\"" _ "$r" "$(cli monitor vigila mostrar)"
+comprova "web: el nombre sale escapado" grep -q 'Web ñ &lt;b&gt;' <<< "$(web monitor/monitor_vigila.cgi)"
+VG_WEB=$(cli monitor vigila mostrar | awk -F'|' '$4 == "Web ñ <b>" {print $2}')
+r=$(web_post monitor/monitor_vigila.cgi "accio=afegir&tipus=equip&nom=X&ip=10.0.1.999")
+comprova "web: IP no válida rechazada (vuelve con el error)" bash -c "grep -q '^303 .*&e=%45%72%72%6f%72' <<< \"\$1\" && ! grep -q '10.0.1.999' '$DVELAZQUEZ/scripts/monitor/vigila.conf'" _ "$r"
+comprova "web: sin el mismo origen se rechaza" bash -c "grep -q 'origen no válido' <<< \"\$1\" && grep -q '|Web ñ <b>|' <<< \"\$2\"" _ "$(curl -s -b "$(sessio "$AUTH")" --data "accio=esborrar&id=$VG_WEB" "$WEB/monitor/monitor_vigila.cgi")" "$(cli monitor vigila mostrar)"
+r=$(web_post monitor/monitor_vigila.cgi "accio=esborrar&id=$VG_WEB")
+comprova "web: quitar un objetivo" bash -c "grep -q '^303' <<< \"\$1\" && ! grep -q '|Web ñ <b>|' <<< \"\$2\"" _ "$r" "$(cli monitor vigila mostrar)"
+r=$(web_post monitor/monitor_vigila.cgi "accio=desar&interval=20&paquets=3&baixa=2&puja=2&perdua=25&rtt=200")
+comprova "web: guardar la configuración (y aplicarla: el temporizador sigue)" bash -c "grep -q '^303' <<< \"\$1\" && grep -qx 'VIGILA_INTERVAL=20' '$DVELAZQUEZ/scripts/monitor/vigila.conf' && grep -qx 'VIGILA_RTT=200' '$DVELAZQUEZ/scripts/monitor/vigila.conf' && systemctl is-active --quiet dvelazquez-vigila.timer" _ "$r"
+cli monitor vigila esborrar "$VG_KO" >/dev/null
+comprova "servicios: sin caídos → Vigilancia activa" grep -q '^vigila|Vigilancia|actiu|' <<< "$(cli config serveis)"
+# Paquete de configuración: lleva vigila.conf y se valida al importar
+P8=/tmp/proves-vigila.tgz; cli config exportar $P8 >/dev/null
+comprova "paquete: lleva vigila.conf" bash -c "tar -xzOf $P8 vigila.conf | grep -q '^VIGILA_OBJECTIU=$VG_OK,equip,ISP%20prueba,203.0.113.77$'"
+comprova "paquete con vigila.conf correcto: válido" grep -q '^OK Paquete válido' <<< "$(cli config importar comprovar $P8)"
+for l in 'VIGILA_OBJECTIU=90,equip,a;reboot,10.0.2.3' 'VIGILA_OBJECTIU=90,equip,PLC,10.0.2.300' 'VIGILA_OBJECTIU=90,equip,PLC%7C,10.0.2.3' 'VIGILA_INTERVAL=$(id)' 'VIGILA_OTRA=1'; do
+	TD=$(mktemp -d); tar -xzf $P8 -C "$TD"; echo "$l" >> "$TD/vigila.conf"; (cd "$TD" && tar -czf /tmp/proves-vigila-mal.tgz -- *)
+	comprova "paquete con vigila.conf manipulado ($l): rechazado" grep -q 'vigila.conf no válido' <<< "$(cli config importar comprovar /tmp/proves-vigila-mal.tgz)"
+	rm -rf "$TD"
+done
+rm -f $P8 /tmp/proves-vigila-mal.tgz
+# Desactivar
+comprova "desactivar para el temporizador" bash -c "grep -q '^OK Vigilancia desactivada' <<< \"\$1\" && ! systemctl is-active --quiet dvelazquez-vigila.timer && grep -qx 'VIGILA_ACTIU=0' '$DVELAZQUEZ/scripts/monitor/vigila.conf'" _ "$(cli monitor vigila desactivar)"
+comprova "servicios: Vigilancia desactivada → Inactivo" grep -q '^vigila|Vigilancia|inactiu|' <<< "$(cli config serveis)"
+comprova "Guardar Config: vigila.conf entra en la configuración guardada" grep -q 'monitor/vigila.conf' "$DVELAZQUEZ/scripts/config/config"
+comprova "arranque: config arrencar aplica la vigilancia" grep -q 'monitor" vigila aplicar' "$DVELAZQUEZ/scripts/config/config"
+comprova "desinstalación: para el temporizador de la vigilancia" grep -q 'dvelazquez-vigila.timer' "$DVELAZQUEZ/install/uninstall_dvz"
+comprova "instalador: conserva vigila.conf al reinstalar" grep -q 'scripts/monitor/vigila.conf' "$DVELAZQUEZ/install/install_variables.conf"
+# Limpieza: configuración, datos, eventos y la IP del «ISP» como estaban
+cli monitor vigila aturar >/dev/null
+pc isp ip addr del 203.0.113.77/24 dev isp0 2>/dev/null
+pc isp nft delete table ip vgprova 2>/dev/null
+install -m 644 "$VG_COPIA/vigila.conf" "$DVELAZQUEZ/scripts/monitor/vigila.conf"
+rm -rf "$VG_DIR"
+[ -d "$VG_COPIA/dades" ] && cp -a "$VG_COPIA/dades" "$VG_DIR"
+if [ -f "$VG_COPIA/esdeveniments" ]; then cp -a "$VG_COPIA/esdeveniments" "$VG_EV"; else rm -f "$VG_EV"; fi
+cli monitor vigila aplicar >/dev/null
+rm -rf "$VG_COPIA"
 
 ######################################################################
 seccio "9. Reiniciar y detener"

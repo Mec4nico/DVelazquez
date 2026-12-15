@@ -184,6 +184,9 @@ fnc_atura_router() {
 	# Monitor → Equipos: temporizador del inventario de equipos (sus datos están en /var/lib/dvelazquez)
 	systemctl stop dvelazquez-equips.timer dvelazquez-equips.service 2>/dev/null
 	systemctl reset-failed dvelazquez-equips.timer dvelazquez-equips.service 2>/dev/null
+	# Monitor → Vigilancia
+	systemctl stop dvelazquez-vigila.timer dvelazquez-vigila.service 2>/dev/null
+	systemctl reset-failed dvelazquez-vigila.timer dvelazquez-vigila.service 2>/dev/null
 	while read -r -a regla; do
 		regla[0]="-D"
 		iptables "${regla[@]}" 2>/dev/null

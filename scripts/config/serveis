@@ -260,6 +260,28 @@ fnc_serveis() {
 	else
 		fnc_srv_linia trafic "Tráfico por equipo y VLAN (monitor)" inactiu "Desactivado" dvelazquez-trafic.timer "" /dvelazquez/monitor/monitor_trafic.cgi#estat monitor
 	fi
+	# --- Vigilancia (latencia y caídas)
+	declare -A VG=()
+	while IFS='|' read -r k v; do [ -n "$k" ] && VG[$k]=$v; done < <("$DIR_SCRIPTS/monitor/monitor" vigila resum 2>/dev/null)
+	IFS='|' read -r st res desde hab <<< "$(fnc_srv_unitat dvelazquez-vigila.timer)"
+	local vg_txt
+	vg_txt="${VG[total]:-0} objetivo(s) cada ${VG[interval]:-30} s"
+	case "${VG[internet]}" in
+	1) vg_txt+=" · Internet: sí" ;; 0) vg_txt+=" · Internet: no" ;; pausa) vg_txt+=" · Internet: en pausa (WAN detenida)" ;;
+	esac
+	[ "${VG[degradat]:-0}" -gt 0 ] && vg_txt+=" · ${VG[degradat]} degradado(s)"
+	if [ "${VG[configurat]}" != 1 ]; then
+		fnc_srv_linia vigila "Vigilancia" inactiu "Desactivada" dvelazquez-vigila.timer "" /dvelazquez/monitor/monitor_vigila.cgi#estat monitor
+	elif [ "$st" = active ] && [ "${VG[baixa]:-0}" -gt 0 ]; then
+		fnc_srv_linia vigila "Vigilancia" error "Caído: ${VG[caiguts]} · $vg_txt" dvelazquez-vigila.timer "$desde" /dvelazquez/monitor/monitor_vigila.cgi#objectius monitor
+	elif [ "$st" = active ]; then
+		fnc_srv_linia vigila "Vigilancia" actiu "$vg_txt" dvelazquez-vigila.timer "$desde" /dvelazquez/monitor/monitor_vigila.cgi#estat monitor
+	elif [ "$st" = failed ] || [ "${VG[fallat]}" = 1 ]; then
+		fnc_srv_linia vigila "Vigilancia" error "Ha fallado: $(fnc_srv_journal dvelazquez-vigila.service)" dvelazquez-vigila.timer "$desde" /dvelazquez/monitor/monitor_vigila.cgi#estat monitor
+	else
+		fnc_srv_linia vigila "Vigilancia" error "Activada, pero el temporizador no está en marcha: desactívala y actívala otra vez" dvelazquez-vigila.timer "" /dvelazquez/monitor/monitor_vigila.cgi#estat monitor
+	fi
+	# --- fin Vigilancia
 
 	# ---- Sistema
 	IFS='|' read -r st res desde hab <<< "$(fnc_srv_unitat dvelazquez_srv)"

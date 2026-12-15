@@ -820,6 +820,61 @@ html[data-tema="fosc"] { --tr-baixa: #338ced; --tr-puja: #e76624; --tr-v1: #00a8
 .tr-detall { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--border); }
 .tr-cargant .tr-graf, .tr-cargant #tr-equips { opacity: .55; transition: opacity .2s; }
 /* ---------- fin Tráfico por equipo y por VLAN ---------- */
+/* ---------- Monitor → Vigilancia (latencia y caídas) ---------- */
+/* Una sola serie por gráfica: el azul del primer color categórico (validado con fondo claro y oscuro) */
+:root { --vg-serie: #257de0; --vg-ref: #50565e; }
+html[data-tema="fosc"] { --vg-serie: #338ced; --vg-ref: #b8c0cb; }
+.vg-badge::before { display: none; }
+.vg-criteri { font-weight: 500; text-align: right; }
+.vg-filtres { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px; margin: 4px 0 14px; }
+.vg-filtre-nom { font-size: 12.5px; font-weight: 600; color: var(--text-2); }
+.vg-viu { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--text-2); cursor: pointer; }
+.vg-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); gap: 16px; margin-bottom: 16px; }
+.vg-tiles > .card { margin: 0; }
+.vg-tile { display: flex; flex-direction: column; gap: 10px; padding: 16px 18px 12px; border-top: 3px solid var(--border-strong); }
+.vg-tile.vg-e-amunt { border-top-color: var(--ok); }
+.vg-tile.vg-e-baixa { border-top-color: var(--danger); }
+.vg-tile.vg-e-degradat { border-top-color: var(--warn); }
+.vg-cap { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.vg-nom { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.vg-nom b { font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vg-nom .muted { font-size: 12px; }
+.vg-xifres { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.vg-xifres > div { display: flex; flex-direction: column; gap: 2px; }
+.vg-xifres b { font-size: 18px; font-weight: 600; }
+.vg-xifres .stat-label { font-size: 11px; }
+.vg-motiu { font-size: 12.5px; margin-top: -4px; }
+.vg-graf { position: relative; min-height: 172px; transition: opacity .2s; }
+.vg-graf.vg-carregant { opacity: .5; }
+.vg-graf svg { display: block; width: 100%; overflow: visible; }
+.vg-graf svg:focus { outline: none; }
+.vg-graf svg:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; border-radius: 4px; }
+.vg-buit { margin: 0; padding: 60px 0; text-align: center; font-size: 12.5px; }
+.vg-grid { stroke: var(--border-soft); stroke-width: 1; shape-rendering: crispEdges; }
+.vg-eix { stroke: var(--border); stroke-width: 1; shape-rendering: crispEdges; }
+.vg-tick { fill: var(--muted); font-size: 10.5px; font-variant-numeric: tabular-nums; }
+.vg-titol { fill: var(--text-2); font-size: 11px; font-weight: 600; }
+.vg-linia { fill: none; stroke: var(--vg-serie); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.vg-area { fill: var(--vg-serie); opacity: .1; stroke: none; }
+.vg-punt { fill: var(--vg-serie); stroke: var(--surface); stroke-width: 2; }
+.vg-barra { fill: var(--vg-serie); }
+.vg-ref { stroke: var(--vg-ref); stroke-width: 1.5; stroke-dasharray: 6 4; }
+.vg-ref-txt { fill: var(--text-2); font-size: 10.5px; stroke: var(--surface); stroke-width: 3px; paint-order: stroke; }
+.vg-creu { stroke: var(--text-2); stroke-width: 1; pointer-events: none; shape-rendering: crispEdges; }
+.vg-hit { fill: transparent; cursor: crosshair; }
+.vg-tip { position: absolute; z-index: 5; pointer-events: none; min-width: 150px; padding: 8px 10px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm); box-shadow: var(--shadow-lg); font-size: 12px; color: var(--text-2); }
+.vg-tip-h { color: var(--muted); margin-bottom: 4px; font-size: 11.5px; }
+.vg-tip-f { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+.vg-tip-f i { width: 12px; height: 2px; background: var(--vg-serie); border-radius: 1px; flex: none; }
+.vg-tip-f b { color: var(--text); font-size: 13px; font-variant-numeric: tabular-nums; }
+.vg-taula > summary { cursor: pointer; font-size: 12.5px; color: var(--primary); width: fit-content; }
+.vg-taula table { margin: 8px 0 0; font-size: 12.5px; }
+.vg-taula th, .vg-taula td { padding: 5px 10px; }
+.vg-taula-cos { max-height: 260px; overflow: auto; }
+.vg-num, .vg-taula td + td { text-align: right; font-variant-numeric: tabular-nums; }
+.vg-esborra { margin: -4px 0 0; align-self: flex-end; }
+@media (max-width: 520px) { .vg-tiles { grid-template-columns: 1fr; } }
+/* --- fin Vigilancia */
 </style>
 <script>
 /* Modo oscuro: se aplica antes de pintar la página (sin parpadeo). Se elige con

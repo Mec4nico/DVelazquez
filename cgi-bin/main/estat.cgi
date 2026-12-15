@@ -97,6 +97,22 @@ else
 	txt_dhcp="No"
 fi
 
+# --- Monitor → Vigilancia: «¿hay Internet?» (solo si está activada)
+fila_internet=""
+declare -A VGR=()
+while IFS='|' read -r k v; do [ -n "$k" ] && VGR[$k]=$v; done < <(fnc_dvelazquez monitor vigila resum)
+if [ "${VGR[configurat]}" = 1 ]; then
+	case "${VGR[internet]}" in
+	1) vg_i="<span class=\"badge badge-ok\">&#10003; Sí</span>" ;;
+	0) vg_i="<span class=\"badge badge-err\">&#10005; No responde</span>" ;;
+	pausa) vg_i="<span class=\"badge badge-off\">En pausa</span>" ;;
+	"") vg_i="<span class=\"muted\">sin objetivos de Internet</span>" ;;
+	*) vg_i="<span class=\"muted\">comprobando...</span>" ;;
+	esac
+	fila_internet="<div class=\"stat-row\"><span class=\"muted\">¿Hay Internet?</span><a href=\"/dvelazquez/monitor/monitor_vigila.cgi\">$vg_i</a></div>"
+fi
+# --- fin Vigilancia
+
 ports_lan=0
 for p in "${PORT_IFACES[@]}"; do
 	[ "${PORT_ROL[$p]}" = "lan" ] && ports_lan=$((ports_lan + 1))
@@ -109,6 +125,7 @@ done
     <div class="stat-row"><span class="muted">Interfaz</span><span class="mono">$(fnc_web_html "${wan_int:-—}")</span></div>
     <div class="stat-row"><span class="muted">Modo</span><b>$(fnc_web_html "${wan_mode^^}")</b></div>
     <div class="stat-row"><span class="muted">Dirección</span><span class="mono">$(fnc_web_html "${wan_ip:-—}")</span></div>
+    $fila_internet
   </div>
   <div class="card">
     <div class="card-head"><span class="stat-label">Enrutamiento</span>$(fnc_web_badge "$estat_enr")</div>

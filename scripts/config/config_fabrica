@@ -91,6 +91,9 @@ fnc_fabrica_escriu() {
 	rm -f /run/dvelazquez/fw_temporals
 	# DNS dinámico de fábrica: sin token ni historial
 	rm -rf /etc/dvelazquez/ddns /var/lib/dvelazquez/ddns
+	# Monitor → Vigilancia de fábrica: sin historial
+	"$DIR_SCRIPTS/monitor/monitor" vigila aturar >/dev/null 2>&1
+	rm -rf /var/lib/dvelazquez/vigila
 	sed -i "s/^WAN_INT=.*/WAN_INT=$(grep '^wan|' <<< "$pla" | cut -d'|' -f2)/" "$DIR_WAN/wan.conf"
 	grep '^port|' <<< "$pla" | while IFS='|' read -r _ port vid _; do
 		sqlite3 "$DIR_BD/$BD" "INSERT INTO bridge_ports (interface, vlan_untag, vlans_tag, bridge) VALUES ('$port', $vid, '0', 'br0');"
@@ -136,6 +139,7 @@ fnc_config_fabrica() {
 		if [ "$1" = aplicar ]; then
 			fnc_config_arrenca_moduls "$FABRICA_MODULS"
 			"$DIR_FIREWALL/firewall" aplicar 2>&1 | grep -i "error"
+			"$DIR_SCRIPTS/monitor/monitor" vigila aplicar 2>&1 | grep -i "error"
 			echo "OK Configuración de fábrica aplicada y guardada ($(fnc_config_text_moduls "$FABRICA_MODULS"))"
 		else
 			echo "OK Configuración de fábrica preparada: al encender el PC $(fnc_config_text_moduls "$FABRICA_MODULS")"

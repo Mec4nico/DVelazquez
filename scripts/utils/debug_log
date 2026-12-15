@@ -92,7 +92,7 @@ fnc_debug_comanda() {
 
 # Consulta (solo lee) o acción (cambia algo)
 fnc_debug_classe() {
-	local consulta=' (estat|mostrar|prompt|help|pla|concessions|reserves|fitxers|registre|comprovar|taules|regles|diagnosi|clients|requisits|ippublica|vistes|llistes|copies|serveis|ara|serie|top|dades) ' bridge='^lan bridge (ports|interficies|fdb)'
+	local consulta=' (estat|mostrar|prompt|help|pla|concessions|reserves|fitxers|registre|comprovar|taules|regles|diagnosi|clients|requisits|ippublica|vistes|llistes|copies|serveis|ara|serie|top|dades|historial|resum) ' bridge='^lan bridge (ports|interficies|fdb)'
 	if [[ "$1" =~ $LOG_SECRET ]]; then
 		echo C
 	elif [[ " $1 " =~ \ (reparar|auto)\  ]]; then

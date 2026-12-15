@@ -1,0 +1,757 @@
+#!/bin/bash
+
+######################################################################
+###  Monitor: vigilancia de la WAN y de equipos (latencia y caídas)
+######################################################################
+#
+# Como Netwatch de MikroTik o dpinger de pfSense: cada INTERVAL segundos hace
+# ping (en paralelo, PAQUETS paquetes) a cada objetivo y apunta la latencia
+# (RTT medio) y la pérdida. Objetivos:
+#   pe        la puerta de enlace de la WAN (la de wan.conf si es manual, la
+#             de la ruta por defecto de la WAN si es DHCP)
+#   internet  hosts de Internet (de fábrica 1.1.1.1 y 8.8.8.8): «¿hay Internet?»
+#   equip     equipos importantes (un PLC, una cámara...) con nombre e IP
+#
+# Estado de cada objetivo (con histéresis, para no avisar por un paquete perdido):
+#   amunt      responde bien
+#   degradat   responde, pero con pérdida >= PERDUA % o RTT >= RTT ms durante BAIXA rondas
+#   baixa      BAIXA rondas seguidas sin ninguna respuesta
+#   desconegut todavía sin datos (o vuelve de una pausa)
+#   pausa      no se vigila: la WAN está detenida y el objetivo sale por la WAN
+# Para volver a amunt hacen falta PUJA rondas buenas seguidas.
+#
+# Cada cambio de estado se apunta en el registro común de eventos
+# (scripts/utils/esdeveniments, origen «vigila»): error = caído,
+# avis = degradado, info = recuperado (con lo que ha durado la caída).
+#
+# Va siempre que esté activada, con o sin WAN: los equipos de la LAN se
+# vigilan aunque no haya Internet; lo que sale por la WAN (puerta de enlace,
+# Internet y equipos detrás de la WAN) queda en pausa mientras la WAN está
+# detenida a propósito, para no llenar el registro de caídas falsas.
+# El temporizador es una unidad transitoria (dvelazquez-vigila.timer) que
+# arranca «config arrencar» al encender el PC y «activar» desde la web.
+#
+# Configuración: vigila.conf (se lee sin ejecutarlo; Guardar Config y paquete
+# del TFTP). Datos: /var/lib/dvelazquez/vigila/vigila.db (SQLite): puntos de
+# cada ronda 24 h, resumen cada 5 min 7 días, estado y episodios (500 últimos).
+#
+# Órdenes (monitor vigila ...):
+#   mostrar                       configuración (clave|valor y objectiu|id|tipus|nom|ip)
+#   guardar <clave=valor>...      interval, paquets, baixa, puja, perdua, rtt
+#   afegir <nom%XX> <ip|pe> [equip|internet]
+#                                 añade un objetivo (nombre codificado %XX; pe = puerta de enlace)
+#   esborrar <id>                 quita un objetivo (y sus datos)
+#   activar | desactivar          enciende / apaga (se guarda en vigila.conf)
+#   aplicar                       arranca o para el temporizador según la configuración
+#   aturar                        para el temporizador sin cambiar la configuración
+#   comprovar                     hace una ronda ahora (aunque esté desactivada)
+#   ronda                         la ronda del temporizador (sin salida)
+#   estat                         estado de cada objetivo
+#   resum                         resumen (Servicios, Panel General)
+#   serie <id|tots> <24h|7d>      id|t|rtt|rtt_max|perdua (cada 5 min / cada hora)
+#   historial [N]                 episodios: inici|fi|id|nom|ip|estat|durada
+
+source "$DIR_SCRIPTS/utils/esdeveniments"
+
+VIGILA_CONF="${VIGILA_CONF:-$DIR_SCRIPTS/monitor/vigila.conf}"
+VIGILA_DIR="${VIGILA_DIR:-/var/lib/dvelazquez/vigila}"
+VIGILA_BD="$VIGILA_DIR/vigila.db"
+VIGILA_UNITAT="dvelazquez-vigila"
+VIGILA_BLOQUEIG="${VIGILA_BLOQUEIG:-/run/dvelazquez/vigila.lock}"
+VIGILA_MAX=20                    # objetivos como máximo
+VIGILA_EPISODIS=500              # episodios que se guardan
+
+VIGILA_CLAUS="ACTIU INTERVAL PAQUETS BAIXA PUJA PERDUA RTT"
+declare -A VIGILA_DEFECTE=(
+	[ACTIU]=0 [INTERVAL]=30 [PAQUETS]=5 [BAIXA]=3 [PUJA]=2 [PERDUA]=20 [RTT]=150
+)
+
+######################################################################
+###  Validaciones
+######################################################################
+
+fnc_vigila_valida() {
+	local v="$2"
+	case "$1" in
+	ACTIU) [[ "$v" =~ ^[01]$ ]] ;;
+	INTERVAL) [[ "$v" =~ ^[1-9][0-9]{1,2}$ ]] && [ "$v" -ge 10 ] && [ "$v" -le 600 ] ;;
+	PAQUETS | BAIXA | PUJA) [[ "$v" =~ ^([1-9]|10)$ ]] ;;
+	PERDUA) [[ "$v" =~ ^([1-9][0-9]?|100)$ ]] ;;
+	RTT) [[ "$v" =~ ^[1-9][0-9]{0,3}$ ]] && [ "$v" -le 5000 ] ;;
+	*) return 1 ;;
+	esac
+}
+
+fnc_vigila_text_error() {
+	case "$1" in
+	ACTIU) echo "debe ser 0 o 1" ;;
+	INTERVAL) echo "el intervalo debe ser de 10 a 600 segundos" ;;
+	PAQUETS) echo "de 1 a 10 paquetes por ronda" ;;
+	BAIXA) echo "de 1 a 10 rondas sin respuesta para darlo por caído" ;;
+	PUJA) echo "de 1 a 10 rondas buenas para darlo por recuperado" ;;
+	PERDUA) echo "la pérdida debe ser de 1 a 100 %" ;;
+	RTT) echo "la latencia debe ser de 1 a 5000 ms" ;;
+	*) echo "clave desconocida" ;;
+	esac
+}
+
+# IPv4 de un objetivo: válida, ni 0.x, ni 127.x, ni multidifusión / reservada
+fnc_vigila_ip_valida() {
+	local a
+	fnc_valida_ip "$1" || return 1
+	a=${1%%.*}
+	[ "$a" != 0 ] && [ "$a" != 127 ] && [ "$a" -lt 224 ]
+}
+
+# Nombre ya descodificado: 1-40 caracteres, sin | ni caracteres de control
+fnc_vigila_nom_valid() {
+	[ -n "$1" ] && [ "${#1}" -le 40 ] && [[ "$1" != *"|"* ]] && [[ "$1" != *\\* ]] &&
+		! [[ "$1" =~ [[:cntrl:]] ]] && [[ "$1" =~ [^[:space:]] ]]
+}
+
+# Texto sin codificar de un valor %XX
+fnc_vigila_decodifica() {
+	printf '%b' "${1//%/\\x}"
+}
+
+# Forma canónica para vigila.conf: letras, cifras y . _ - tal cual; el resto %XX
+fnc_vigila_codifica() {
+	local h c out=""
+	for h in $(printf '%s' "$1" | od -An -tx1 -v); do
+		case "$h" in
+		3[0-9] | 4[1-9a-f] | 5[0-9a] | 6[1-9a-f] | 7[0-9a] | 2d | 2e | 5f)
+			printf -v c "\\x$h"; out+=$c ;;
+		*) out+="%${h^^}" ;;
+		esac
+	done
+	printf '%s' "$out"
+}
+
+######################################################################
+###  Configuración (vigila.conf)
+######################################################################
+
+# Carga la configuración en VG[] y los objetivos en OBJ_ID/OBJ_TIPUS/OBJ_NOM(%XX)/OBJ_IP
+fnc_vigila_llegir_conf() {
+	local fitxer="${1:-$VIGILA_CONF}" clau linia v m
+	declare -gA VG=()
+	OBJ_ID=(); OBJ_TIPUS=(); OBJ_NOM=(); OBJ_IP=()
+	for clau in $VIGILA_CLAUS; do VG[$clau]="${VIGILA_DEFECTE[$clau]}"; done
+	[ -f "$fitxer" ] || return 0
+	while IFS= read -r linia || [ -n "$linia" ]; do
+		linia=${linia%$'\r'}
+		if [[ "$linia" =~ ^VIGILA_OBJECTIU=([1-9][0-9]{0,2}),(pe|internet|equip),([A-Za-z0-9%._-]{1,240}),(auto|[0-9.]{7,15})$ ]]; then
+			m=("${BASH_REMATCH[@]}")
+			fnc_vigila_objectiu_valid "${m[1]}" "${m[2]}" "${m[3]}" "${m[4]}" >/dev/null || continue
+			[ "${#OBJ_ID[@]}" -lt "$VIGILA_MAX" ] || continue
+			OBJ_ID+=("${m[1]}"); OBJ_TIPUS+=("${m[2]}"); OBJ_NOM+=("${m[3]}"); OBJ_IP+=("${m[4]}")
+		elif [[ "$linia" =~ ^VIGILA_([A-Z]+)=([0-9]*)$ ]]; then
+			clau=${BASH_REMATCH[1]}; v=${BASH_REMATCH[2]}
+			[[ " $VIGILA_CLAUS " == *" $clau "* ]] && fnc_vigila_valida "$clau" "$v" && VG[$clau]="$v"
+		fi
+	done < "$fitxer"
+	return 0
+}
+
+# Comprueba un objetivo (id, tipo, nombre %XX, IP) contra los ya cargados
+# (OBJ_*): escribe el error y devuelve 1
+fnc_vigila_objectiu_valid() {
+	local id="$1" tipus="$2" nom="$3" ip="$4" i
+	[[ "$id" =~ ^[1-9][0-9]{0,2}$ ]] || { echo "identificador no válido"; return 1; }
+	[[ "$nom" =~ ^[A-Za-z0-9%._-]{1,240}$ ]] && fnc_vigila_nom_valid "$(fnc_vigila_decodifica "$nom")" ||
+		{ echo "nombre no válido (1-40 caracteres, sin | ni \\)"; return 1; }
+	if [ "$tipus" = pe ]; then
+		[ "$ip" = auto ] || { echo "la puerta de enlace no lleva IP (auto)"; return 1; }
+	else
+		[[ "$tipus" =~ ^(internet|equip)$ ]] || { echo "tipo no válido (equip o internet)"; return 1; }
+		fnc_vigila_ip_valida "$ip" || { echo "IP no válida: $ip"; return 1; }
+	fi
+	for i in "${!OBJ_ID[@]}"; do
+		[ "${OBJ_ID[$i]}" = "$id" ] && { echo "identificador repetido: $id"; return 1; }
+		[ "${OBJ_IP[$i]}" = "$ip" ] && { [ "$ip" = auto ] && echo "la puerta de enlace ya está en la lista" || echo "la IP $ip ya está en la lista"; return 1; }
+	done
+	return 0
+}
+
+# Comprueba un vigila.conf de fuera (paquete importado)
+fnc_vigila_conf_valida() {
+	local linia clau v err n=0 m
+	OBJ_ID=(); OBJ_TIPUS=(); OBJ_NOM=(); OBJ_IP=()
+	while IFS= read -r linia || [ -n "$linia" ]; do
+		[[ "$linia" =~ ^[[:space:]]*(#.*)?$ ]] && continue
+		if [[ "$linia" =~ ^VIGILA_OBJECTIU=([1-9][0-9]{0,2}),(pe|internet|equip),([A-Za-z0-9%._-]{1,240}),(auto|[0-9.]{7,15})$ ]]; then
+			m=("${BASH_REMATCH[@]}")
+			n=$((n + 1))
+			[ "$n" -le "$VIGILA_MAX" ] || { echo "más de $VIGILA_MAX objetivos"; return 1; }
+			err=$(fnc_vigila_objectiu_valid "${m[1]}" "${m[2]}" "${m[3]}" "${m[4]}") || { echo "objetivo ${m[1]}: $err"; return 1; }
+			OBJ_ID+=("${m[1]}"); OBJ_IP+=("${m[4]}")
+			continue
+		fi
+		[[ "$linia" =~ ^VIGILA_([A-Z]+)=([0-9]*)$ ]] || { echo "línea no válida: ${linia:0:60}"; return 1; }
+		clau=${BASH_REMATCH[1]}; v=${BASH_REMATCH[2]}
+		[[ " $VIGILA_CLAUS " == *" $clau "* ]] || { echo "clave desconocida: VIGILA_$clau"; return 1; }
+		fnc_vigila_valida "$clau" "$v" || { echo "VIGILA_$clau: $(fnc_vigila_text_error "$clau")"; return 1; }
+	done < "$1"
+}
+
+fnc_vigila_escriure_conf() {
+	local clau tmp i
+	mkdir -p "${VIGILA_CONF%/*}"
+	tmp=$(mktemp "$VIGILA_CONF.XXXXXX")
+	{
+		echo "# Monitor → Vigilancia (se guarda desde la web; se lee sin ejecutarlo)"
+		echo "# INTERVAL: segundos entre rondas · PAQUETS: pings por objetivo y ronda"
+		echo "# BAIXA: rondas sin respuesta para darlo por caído · PUJA: rondas buenas para darlo por recuperado"
+		echo "# PERDUA (%) y RTT (ms): a partir de ahí, degradado"
+		echo "# OBJECTIU=id,tipo(pe|internet|equip),nombre (%XX),IP (auto = puerta de enlace de la WAN)"
+		for clau in $VIGILA_CLAUS; do
+			echo "VIGILA_$clau=${VG[$clau]}"
+		done
+		for i in "${!OBJ_ID[@]}"; do
+			echo "VIGILA_OBJECTIU=${OBJ_ID[$i]},${OBJ_TIPUS[$i]},${OBJ_NOM[$i]},${OBJ_IP[$i]}"
+		done
+	} > "$tmp"
+	chmod 644 "$tmp"
+	mv "$tmp" "$VIGILA_CONF"
+}
+
+######################################################################
+###  Base de datos
+######################################################################
+
+fnc_vigila_sql() {
+	command sqlite3 -cmd '.timeout 5000' "$VIGILA_BD" "$@"
+}
+
+fnc_vigila_bd_inici() {
+	mkdir -p "$VIGILA_DIR"
+	[ -f "$VIGILA_BD" ] && [ -n "$VIGILA_BD_OK" ] && return 0
+	fnc_vigila_sql "
+CREATE TABLE IF NOT EXISTS punts (t INTEGER NOT NULL, objectiu INTEGER NOT NULL, rtt REAL, perdua INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS punts_t ON punts (t);
+CREATE TABLE IF NOT EXISTS agregat (b INTEGER NOT NULL, objectiu INTEGER NOT NULL, n INTEGER NOT NULL, n_rtt INTEGER NOT NULL,
+	s_rtt REAL NOT NULL, max_rtt REAL, s_perdua INTEGER NOT NULL, PRIMARY KEY (objectiu, b));
+CREATE TABLE IF NOT EXISTS estat (objectiu INTEGER PRIMARY KEY, estat TEXT NOT NULL, des_de INTEGER, c_fall INTEGER DEFAULT 0,
+	c_nofall INTEGER DEFAULT 0, c_mal INTEGER DEFAULT 0, c_bo INTEGER DEFAULT 0, rtt REAL, perdua INTEGER, t INTEGER, ip TEXT, motiu TEXT);
+CREATE TABLE IF NOT EXISTS episodis (id INTEGER PRIMARY KEY, objectiu INTEGER NOT NULL, nom TEXT, ip TEXT, estat TEXT NOT NULL,
+	inici INTEGER NOT NULL, fi INTEGER);
+CREATE TABLE IF NOT EXISTS meta (clau TEXT PRIMARY KEY, valor TEXT);" >/dev/null 2>&1
+	chmod 600 "$VIGILA_BD" 2>/dev/null
+	VIGILA_BD_OK=1
+}
+
+######################################################################
+###  WAN
+######################################################################
+
+fnc_vigila_wan_iniciada() {
+	# "wan iniciar" desactiva el IPv6 y "wan aturar" lo vuelve a activar
+	[ "$(cat /proc/sys/net/ipv6/conf/all/disable_ipv6 2>/dev/null)" = 1 ]
+}
+
+# Interfaz WAN (wan.conf se lee sin ejecutarlo)
+fnc_vigila_wan_int() {
+	sed -n 's/^WAN_INT=\([A-Za-z0-9._-]\{1,15\}\)$/\1/p' "$DIR_WAN/wan.conf" 2>/dev/null | tail -n 1
+}
+
+# Puerta de enlace de la WAN: la de wan.conf (manual) o la de la ruta por defecto
+fnc_vigila_pe() {
+	local int="$1" modo pe=""
+	modo=$(sed -n 's/^WAN_MODE=//p' "$DIR_WAN/wan.conf" 2>/dev/null | tail -n 1)
+	[ "$modo" = manual ] && pe=$(sed -n 's/^WAN_PE=//p' "$DIR_WAN/wan.conf" 2>/dev/null | tail -n 1)
+	[ -z "$pe" ] && [ -n "$int" ] && pe=$(command ip -4 route show default dev "$int" 2>/dev/null | awk '$2 == "via" {print $3; exit}')
+	fnc_valida_ip "$pe" && echo "$pe"
+}
+
+######################################################################
+###  Funciones puras (sin efectos: se prueban con datos de ejemplo)
+######################################################################
+
+# Salida de ping → "enviados recibidos rtt_medio" (rtt vacío si no hay respuesta)
+fnc_vigila_llegeix_ping() {
+	awk '/packets transmitted/ { tx = $1; for (i = 2; i <= NF; i++) if ($i ~ /^received,?$/) rx = $(i - 1) }
+		/^(rtt|round-trip) / { split($4, a, "/"); rtt = a[2] }
+		END { printf "%d %d %s\n", tx, rx, rtt }' "$1"
+}
+
+# Resultado de una ronda: ok | degradat | fallada
+#   $1 enviados $2 recibidos $3 rtt $4 umbral de pérdida (%) $5 umbral de RTT (ms)
+fnc_vigila_resultat() {
+	local tx=$1 rx=$2 rtt=$3 perdua
+	if [ "$tx" -le 0 ] || [ "$rx" -le 0 ]; then echo fallada; return; fi
+	perdua=$(( (tx - rx) * 100 / tx ))
+	if [ "$perdua" -ge "$4" ] || { [ -n "$rtt" ] && [ "${rtt%.*}" -ge "$5" ]; }; then echo degradat; else echo ok; fi
+}
+
+# Histéresis. $1 estado $2 resultado $3-$6 contadores (fallidas seguidas,
+# no fallidas seguidas, no buenas seguidas, buenas seguidas) $7 BAIXA $8 PUJA
+# → "estado fallidas no_fallidas no_buenas buenas"
+fnc_vigila_transicio() {
+	local e=$1 r=$2 cf=$3 cnf=$4 cm=$5 cb=$6 k=$7 m=$8
+	if [ "$r" = fallada ]; then cf=$((cf + 1)); cnf=0; else cnf=$((cnf + 1)); cf=0; fi
+	if [ "$r" = ok ]; then cb=$((cb + 1)); cm=0; else cm=$((cm + 1)); cb=0; fi
+	case "$e" in
+	amunt) if [ "$cf" -ge "$k" ]; then e=baixa; elif [ "$cm" -ge "$k" ]; then e=degradat; fi ;;
+	degradat) if [ "$cf" -ge "$k" ]; then e=baixa; elif [ "$cb" -ge "$m" ]; then e=amunt; fi ;;
+	baixa) if [ "$cnf" -ge "$m" ]; then [ "$r" = ok ] && e=amunt || e=degradat; fi ;;
+	*)
+		# Sin datos (o de vuelta de una pausa): lo que se vea, salvo la caída, que espera BAIXA rondas
+		if [ "$cf" -ge "$k" ]; then e=baixa
+		elif [ "$r" = ok ]; then e=amunt
+		elif [ "$r" = degradat ]; then e=degradat
+		else e=desconegut; fi ;;
+	esac
+	echo "$e $cf $cnf $cm $cb"
+}
+
+# Duración legible: 45 s, 3 min 20 s, 2 h 5 min, 3 d 4 h
+fnc_vigila_durada() {
+	local s=$1
+	[[ "$s" =~ ^[0-9]+$ ]] || { echo "—"; return; }
+	if [ "$s" -lt 60 ]; then echo "$s s"
+	elif [ "$s" -lt 3600 ]; then echo "$((s / 60)) min$([ $((s % 60)) -gt 0 ] && echo " $((s % 60)) s")"
+	elif [ "$s" -lt 86400 ]; then echo "$((s / 3600)) h$([ $(((s % 3600) / 60)) -gt 0 ] && echo " $(((s % 3600) / 60)) min")"
+	else echo "$((s / 86400)) d$([ $(((s % 86400) / 3600)) -gt 0 ] && echo " $(((s % 86400) / 3600)) h")"; fi
+}
+
+fnc_vigila_text_estat() {
+	case "$1" in
+	amunt) echo "activo" ;; baixa) echo "caído" ;; degradat) echo "degradado" ;;
+	pausa) echo "en pausa" ;; *) echo "comprobando" ;;
+	esac
+}
+
+######################################################################
+###  Ronda
+######################################################################
+
+# Nombre e IP para los mensajes: «PLC nave (10.0.2.50)»
+fnc_vigila_etiqueta() {
+	local nom
+	nom=$(fnc_vigila_decodifica "$1")
+	echo "$nom (${2:-sin IP})"
+}
+
+# Hace una ronda: pings en paralelo, histéresis, base de datos y eventos.
+# $1 = manual: escribe el resultado. Una sola ronda a la vez (la del
+# temporizador y la de «comprovar» no se pisan)
+fnc_vigila_ronda() {
+	local rc
+	mkdir -p "$VIGILA_DIR" "${VIGILA_BLOQUEIG%/*}"
+	exec 7> "$VIGILA_BLOQUEIG"
+	if ! flock -w 30 7; then
+		exec 7>&-
+		[ "$1" = manual ] && echo "Error: ya hay una comprobación en curso"
+		return 1
+	fi
+	fnc_vigila_ronda_cos "$1"
+	rc=$?
+	exec 7>&-
+	return "$rc"
+}
+
+fnc_vigila_ronda_cos() {
+	local mode="$1" ara wan=0 wan_int pe tmp i id tipus nom ip ruta dev
+	local tx rx rtt perdua r e cf cnf cm cb nou motiu sql="" n_a=0 n_b=0 n_d=0 n_p=0 n_c=0
+	local antic des_de durada etiq ids l
+	local -A IPE=() PAUSA=() MOTIU=() E_EST=() E_DES=() E_CF=() E_CNF=() E_CM=() E_CB=()
+	local esdev=() canvis=()
+
+	fnc_vigila_llegir_conf
+	fnc_vigila_bd_inici
+	if [ "${#OBJ_ID[@]}" -eq 0 ]; then
+		[ "$mode" = manual ] && echo "Error: no hay ningún objetivo que vigilar"
+		return 1
+	fi
+
+	ara=$(date +%s)
+	fnc_vigila_wan_iniciada && wan=1
+	wan_int=$(fnc_vigila_wan_int)
+	pe=$(fnc_vigila_pe "$wan_int")
+
+	while IFS='|' read -r id e nou cf cnf cm cb; do
+		[ -n "$id" ] || continue
+		E_EST[$id]=$e; E_DES[$id]=$nou; E_CF[$id]=$cf; E_CNF[$id]=$cnf; E_CM[$id]=$cm; E_CB[$id]=$cb
+	done < <(fnc_vigila_sql "SELECT objectiu, estat, des_de, c_fall, c_nofall, c_mal, c_bo FROM estat;" 2>/dev/null)
+
+	# Pings en paralelo (cada uno ~1-2 s: PAQUETS cada 0,2 s y 1 s de espera)
+	tmp=$(mktemp -d)
+	for i in "${!OBJ_ID[@]}"; do
+		id=${OBJ_ID[$i]}; tipus=${OBJ_TIPUS[$i]}; ip=${OBJ_IP[$i]}
+		if [ "$tipus" = pe ]; then
+			ip=$pe
+			if [ "$wan" != 1 ]; then PAUSA[$id]=1; MOTIU[$id]="la WAN está detenida"
+			elif [ -z "$ip" ]; then MOTIU[$id]="la WAN no tiene puerta de enlace"
+			fi
+		elif [ "$wan" != 1 ]; then
+			if [ "$tipus" = internet ]; then
+				PAUSA[$id]=1; MOTIU[$id]="la WAN está detenida"
+			else
+				# Sin WAN solo se vigilan los equipos de la LAN (bridges y VLANs
+				# brN[.vid]) y de la VPN (wgN): los demás salen por la WAN y esperan
+				ruta=$(command ip -4 -o route get "$ip" 2>/dev/null)
+				dev=$(awk '{for (i = 1; i < NF; i++) if ($i == "dev") {print $(i + 1); exit}}' <<< "$ruta")
+				if [ "$dev" = "$wan_int" ] || ! [[ "$dev" =~ ^(br[0-9]+(\.[0-9]+)?|wg[0-9]+)$ ]]; then
+					PAUSA[$id]=1; MOTIU[$id]="la WAN está detenida"
+				fi
+			fi
+		fi
+		IPE[$id]=$ip
+		[ -n "${PAUSA[$id]}" ] && continue
+		[ -n "$ip" ] || continue
+		timeout 15 ping -n -q -c "${VG[PAQUETS]}" -i 0.2 -W 1 "$ip" > "$tmp/$id" 2>&1 &
+	done
+	wait
+
+	sql="BEGIN;"
+	for i in "${!OBJ_ID[@]}"; do
+		id=${OBJ_ID[$i]}; nom=${OBJ_NOM[$i]}; ip=${IPE[$id]}
+		e=${E_EST[$id]:-desconegut}
+		cf=${E_CF[$id]:-0}; cnf=${E_CNF[$id]:-0}; cm=${E_CM[$id]:-0}; cb=${E_CB[$id]:-0}
+		motiu=${MOTIU[$id]}
+		rtt=""; perdua=""
+		if [ -n "${PAUSA[$id]}" ]; then
+			nou=pausa; cf=0; cnf=0; cm=0; cb=0
+		else
+			[ "$e" = pausa ] && e=desconegut
+			if [ -f "$tmp/$id" ]; then
+				read -r tx rx rtt <<< "$(fnc_vigila_llegeix_ping "$tmp/$id")"
+			else
+				tx=0; rx=0; rtt=""
+			fi
+			if [ "$tx" -gt 0 ]; then perdua=$(( (tx - rx) * 100 / tx )); else perdua=100; fi
+			[ "$rx" -gt 0 ] || rtt=""
+			[[ "$rtt" =~ ^[0-9]+(\.[0-9]+)?$ ]] || rtt=""
+			r=$(fnc_vigila_resultat "$tx" "$rx" "$rtt" "${VG[PERDUA]}" "${VG[RTT]}")
+			if [ -z "$motiu" ]; then
+				case "$r" in
+				fallada) grep -qi 'unreachable' "$tmp/$id" 2>/dev/null && motiu="inalcanzable (no hay ruta o no contesta al ARP)" || motiu="no responde al ping" ;;
+				degradat) motiu="pérdida $perdua % · ${rtt:-—} ms" ;;
+				esac
+			fi
+			read -r nou cf cnf cm cb <<< "$(fnc_vigila_transicio "$e" "$r" "$cf" "$cnf" "$cm" "$cb" "${VG[BAIXA]}" "${VG[PUJA]}")"
+			# Puntos: los de cada ronda (24 h) y el resumen cada 5 min (7 días)
+			sql+="INSERT INTO punts VALUES ($ara, $id, ${rtt:-NULL}, $perdua);"
+			sql+="INSERT INTO agregat VALUES ($((ara / 300 * 300)), $id, 1, $([ -n "$rtt" ] && echo 1 || echo 0), ${rtt:-0}, ${rtt:-NULL}, $perdua)
+				ON CONFLICT (objectiu, b) DO UPDATE SET n = n + 1, n_rtt = n_rtt + excluded.n_rtt, s_rtt = s_rtt + excluded.s_rtt,
+				max_rtt = CASE WHEN excluded.max_rtt IS NULL THEN max_rtt WHEN max_rtt IS NULL OR excluded.max_rtt > max_rtt THEN excluded.max_rtt ELSE max_rtt END,
+				s_perdua = s_perdua + excluded.s_perdua;"
+		fi
+
+		# Cambio de estado: episodio y evento
+		antic=${E_EST[$id]:-desconegut}; des_de=${E_DES[$id]:-$ara}
+		[ -n "${E_EST[$id]}" ] || des_de=$ara
+		if [ "$nou" != "$antic" ]; then
+			durada=$((ara - des_de))
+			etiq=$(fnc_vigila_etiqueta "$nom" "$ip")
+			des_de=$ara
+			sql+="UPDATE episodis SET fi = $ara WHERE objectiu = $id AND fi IS NULL;"
+			if [ "$nou" = baixa ] || [ "$nou" = degradat ]; then
+				sql+="INSERT INTO episodis (objectiu, nom, ip, estat, inici) VALUES ($id, '$nom', '${ip:-}', '$nou', $ara);"
+			fi
+			case "$nou" in
+			baixa) esdev+=("error|Caído: $etiq: $motiu") ;;
+			degradat)
+				if [ "$antic" = baixa ]; then esdev+=("info|Recuperado (degradado): $etiq tras $(fnc_vigila_durada "$durada") caído: $motiu")
+				else esdev+=("avis|Degradado: $etiq: $motiu"); fi ;;
+			amunt)
+				if [ "$antic" = baixa ]; then esdev+=("info|Recuperado: $etiq tras $(fnc_vigila_durada "$durada") caído")
+				elif [ "$antic" = degradat ]; then esdev+=("info|Normal otra vez: $etiq tras $(fnc_vigila_durada "$durada") degradado")
+				fi ;;
+			pausa)
+				[ "$antic" = baixa ] || [ "$antic" = degradat ] && esdev+=("info|En pausa: $etiq: $motiu (estaba $(fnc_vigila_text_estat "$antic") desde hacía $(fnc_vigila_durada "$durada"))") ;;
+			esac
+			[ "$antic" != desconegut ] || [ "$nou" != pausa ] && canvis+=("Cambio: $etiq: $(fnc_vigila_text_estat "$antic") → $(fnc_vigila_text_estat "$nou")")
+		fi
+		sql+="INSERT OR REPLACE INTO estat VALUES ($id, '$nou', $des_de, $cf, $cnf, $cm, $cb, ${rtt:-NULL}, ${perdua:-NULL}, $ara, '${ip:-}', '${motiu//\'/\'\'}');"
+		case "$nou" in amunt) n_a=$((n_a + 1)) ;; baixa) n_b=$((n_b + 1)) ;; degradat) n_d=$((n_d + 1)) ;; pausa) n_p=$((n_p + 1)) ;; *) n_c=$((n_c + 1)) ;; esac
+	done
+	rm -rf "$tmp"
+
+	# Limpieza: 24 h de puntos, 7 días de resumen, los últimos episodios y nada de objetivos borrados
+	ids=$(IFS=,; echo "${OBJ_ID[*]}")
+	sql+="DELETE FROM punts WHERE t < $((ara - 86400)) OR objectiu NOT IN ($ids);"
+	sql+="DELETE FROM agregat WHERE b < $((ara - 604800)) OR objectiu NOT IN ($ids);"
+	sql+="DELETE FROM estat WHERE objectiu NOT IN ($ids);"
+	sql+="DELETE FROM episodis WHERE id NOT IN (SELECT id FROM episodis ORDER BY id DESC LIMIT $VIGILA_EPISODIS);"
+	sql+="INSERT OR REPLACE INTO meta VALUES ('darrera', '$ara');"
+	sql+="COMMIT;"
+	if ! fnc_vigila_sql "$sql" >/dev/null 2>&1; then
+		[ "$mode" = manual ] && echo "Error: no se han podido guardar los resultados ($VIGILA_BD)"
+		return 1
+	fi
+
+	for l in "${esdev[@]}"; do
+		fnc_esdeveniment vigila "${l%%|*}" "${l#*|}"
+	done
+
+	if [ "$mode" = manual ]; then
+		echo "OK Comprobación hecha: ${#OBJ_ID[@]} objetivo(s): $n_a activo(s), $n_b caído(s), $n_d degradado(s)$([ "$n_p" -gt 0 ] && echo ", $n_p en pausa")$([ "$n_c" -gt 0 ] && echo ", $n_c comprobando")"
+		for l in "${canvis[@]}"; do echo "$l"; done
+	fi
+	return 0
+}
+
+######################################################################
+###  Temporizador
+######################################################################
+
+fnc_vigila_aturar() {
+	systemctl stop "$VIGILA_UNITAT.timer" "$VIGILA_UNITAT.service" 2>/dev/null
+	systemctl reset-failed "$VIGILA_UNITAT.timer" "$VIGILA_UNITAT.service" 2>/dev/null
+	return 0
+}
+
+fnc_vigila_aplicar() {
+	fnc_vigila_llegir_conf
+	fnc_vigila_aturar
+	if [ "${VG[ACTIU]}" != 1 ]; then
+		echo "Vigilancia desactivada"
+		return 0
+	fi
+	[ "${#OBJ_ID[@]}" -gt 0 ] || { echo "Error: vigilancia sin arrancar: no hay ningún objetivo"; return 1; }
+	fnc_vigila_bd_inici
+	# La primera ronda a los 2 s; después, cada INTERVAL segundos
+	systemd-run --quiet --unit="$VIGILA_UNITAT" \
+		--description="DVelázquez: vigilancia de la WAN y de equipos (ping)" \
+		--on-active=2s --on-unit-active="${VG[INTERVAL]}s" --timer-property=AccuracySec=1s \
+		/bin/bash "$DIR_SCRIPTS/monitor/monitor" vigila ronda
+	if systemctl is-active --quiet "$VIGILA_UNITAT.timer"; then
+		echo "Vigilancia activa: ${#OBJ_ID[@]} objetivo(s) cada ${VG[INTERVAL]} s"
+	else
+		echo "Error: no ha arrancado el temporizador de la vigilancia"
+		return 1
+	fi
+}
+
+######################################################################
+###  Mostrar / guardar / objetivos
+######################################################################
+
+fnc_vigila_mostrar() {
+	local clau i
+	fnc_vigila_llegir_conf
+	for clau in $VIGILA_CLAUS; do echo "${clau,,}|${VG[$clau]}"; done
+	for i in "${!OBJ_ID[@]}"; do
+		echo "objectiu|${OBJ_ID[$i]}|${OBJ_TIPUS[$i]}|$(fnc_vigila_decodifica "${OBJ_NOM[$i]}")|${OBJ_IP[$i]}"
+	done
+}
+
+fnc_vigila_guardar() {
+	local parell clau v
+	[ $# -gt 0 ] || { echo "Error: falta clave=valor (claves: interval paquets baixa puja perdua rtt)"; return 1; }
+	fnc_vigila_llegir_conf
+	for parell in "$@"; do
+		[[ "$parell" == *=* ]] || { echo "Error: '$parell' no es clave=valor"; return 1; }
+		clau=${parell%%=*}; clau=${clau^^}; v=${parell#*=}
+		[[ " $VIGILA_CLAUS " == *" $clau "* ]] && [ "$clau" != ACTIU ] || { echo "Error: clave desconocida: ${clau,,}"; return 1; }
+		fnc_vigila_valida "$clau" "$v" || { echo "Error: ${clau,,}: $(fnc_vigila_text_error "$clau")"; return 1; }
+		VG[$clau]="$v"
+	done
+	fnc_vigila_escriure_conf
+	echo "OK Configuración de la vigilancia guardada"
+	[ "${VG[ACTIU]}" = 1 ] && fnc_vigila_aplicar
+	return 0
+}
+
+# afegir <nom%XX> <ip|pe> [equip|internet]
+fnc_vigila_afegir() {
+	local nom ip="$2" tipus="${3:-equip}" id=0 i err
+	[ $# -ge 2 ] || { echo "Error: falta <nombre> <ip|pe> [equip|internet]"; return 1; }
+	[[ "$1" =~ ^[A-Za-z0-9%._-]{1,240}$ ]] || { echo "Error: nombre no válido (va codificado %XX)"; return 1; }
+	nom=$(fnc_vigila_decodifica "$1")
+	# Sin espacios al principio ni al final
+	nom="${nom#"${nom%%[![:space:]]*}"}"; nom="${nom%"${nom##*[![:space:]]}"}"
+	fnc_vigila_nom_valid "$nom" || { echo "Error: nombre no válido (1-40 caracteres, sin | ni \\)"; return 1; }
+	if [ "$ip" = pe ]; then
+		tipus=pe; ip=auto
+	elif [[ ! "$tipus" =~ ^(equip|internet)$ ]]; then
+		echo "Error: tipo no válido (equip o internet)"; return 1
+	elif ! fnc_vigila_ip_valida "$ip"; then
+		echo "Error: IP no válida: $ip (IPv4, p. ej. 10.0.2.50; ni 0.x, ni 127.x, ni multidifusión)"; return 1
+	fi
+	fnc_vigila_llegir_conf
+	[ "${#OBJ_ID[@]}" -lt "$VIGILA_MAX" ] || { echo "Error: como máximo $VIGILA_MAX objetivos"; return 1; }
+	for i in "${OBJ_ID[@]}"; do [ "$i" -gt "$id" ] && id=$i; done
+	id=$((id + 1))
+	[ "$id" -le 999 ] || { echo "Error: no quedan identificadores libres"; return 1; }
+	nom=$(fnc_vigila_codifica "$nom")
+	err=$(fnc_vigila_objectiu_valid "$id" "$tipus" "$nom" "$ip") || { echo "Error: $err"; return 1; }
+	OBJ_ID+=("$id"); OBJ_TIPUS+=("$tipus"); OBJ_NOM+=("$nom"); OBJ_IP+=("$ip")
+	fnc_vigila_escriure_conf
+	# Datos de un objetivo anterior con el mismo número: fuera
+	[ -f "$VIGILA_BD" ] && fnc_vigila_sql "DELETE FROM punts WHERE objectiu = $id; DELETE FROM agregat WHERE objectiu = $id; DELETE FROM estat WHERE objectiu = $id;" >/dev/null 2>&1
+	echo "OK Objetivo añadido ($id): $(fnc_vigila_etiqueta "$nom" "$([ "$ip" = auto ] && echo "puerta de enlace de la WAN" || echo "$ip")")"
+}
+
+fnc_vigila_esborrar() {
+	local id="$1" i trobat="" nous_id=() nous_t=() nous_n=() nous_ip=()
+	[[ "$id" =~ ^[1-9][0-9]{0,2}$ ]] || { echo "Error: falta el número del objetivo"; return 1; }
+	fnc_vigila_llegir_conf
+	for i in "${!OBJ_ID[@]}"; do
+		if [ "${OBJ_ID[$i]}" = "$id" ]; then
+			if [ "${OBJ_IP[$i]}" = auto ]; then trobat=$(fnc_vigila_decodifica "${OBJ_NOM[$i]}")
+			else trobat=$(fnc_vigila_etiqueta "${OBJ_NOM[$i]}" "${OBJ_IP[$i]}"); fi
+			continue
+		fi
+		nous_id+=("${OBJ_ID[$i]}"); nous_t+=("${OBJ_TIPUS[$i]}"); nous_n+=("${OBJ_NOM[$i]}"); nous_ip+=("${OBJ_IP[$i]}")
+	done
+	[ -n "$trobat" ] || { echo "Error: no existe el objetivo $id"; return 1; }
+	OBJ_ID=("${nous_id[@]}"); OBJ_TIPUS=("${nous_t[@]}"); OBJ_NOM=("${nous_n[@]}"); OBJ_IP=("${nous_ip[@]}")
+	fnc_vigila_escriure_conf
+	[ -f "$VIGILA_BD" ] && fnc_vigila_sql "DELETE FROM punts WHERE objectiu = $id; DELETE FROM agregat WHERE objectiu = $id; DELETE FROM estat WHERE objectiu = $id; UPDATE episodis SET fi = $(date +%s) WHERE objectiu = $id AND fi IS NULL;" >/dev/null 2>&1
+	echo "OK Objetivo borrado: $trobat"
+	if [ "${VG[ACTIU]}" = 1 ] && [ "${#OBJ_ID[@]}" -eq 0 ]; then
+		fnc_vigila_aturar
+		echo "Vigilancia detenida: no queda ningún objetivo"
+	fi
+	return 0
+}
+
+fnc_vigila_activar() {
+	fnc_vigila_llegir_conf
+	if [ "$1" = 1 ] && [ "${#OBJ_ID[@]}" -eq 0 ]; then
+		echo "Error: no se puede activar: añade antes algún objetivo"
+		return 1
+	fi
+	VG[ACTIU]=$1
+	fnc_vigila_escriure_conf
+	[ "$1" = 1 ] && echo "OK Vigilancia activada" || echo "OK Vigilancia desactivada"
+	fnc_vigila_aplicar
+}
+
+######################################################################
+###  Consultas
+######################################################################
+
+# Internet a partir de los objetivos «internet»: 1 si alguno responde, 0 si
+# todos están caídos, pausa (WAN detenida), desconegut, o vacío si no hay ninguno
+fnc_vigila_internet() {
+	local e hi=0 resp=0 baixa=0 pausa=0
+	for e in "$@"; do
+		hi=1
+		case "$e" in amunt | degradat) resp=1 ;; baixa) baixa=$((baixa + 1)) ;; pausa) pausa=$((pausa + 1)) ;; esac
+	done
+	[ "$hi" = 1 ] || return 0
+	if [ "$resp" = 1 ]; then echo 1
+	elif [ "$baixa" -gt 0 ] && [ "$baixa" -eq "$#" ]; then echo 0
+	elif [ "$pausa" -gt 0 ] && [ "$pausa" -eq "$#" ]; then echo pausa
+	else echo desconegut; fi
+}
+
+# Carga el estado guardado de cada objetivo en S_*[id]
+fnc_vigila_carrega_estat() {
+	declare -gA S_EST=() S_DES=() S_RTT=() S_PER=() S_T=() S_IP=() S_MOT=()
+	local id e d rtt p t ip m
+	[ -f "$VIGILA_BD" ] || return 0
+	while IFS='|' read -r id e d rtt p t ip m; do
+		[ -n "$id" ] || continue
+		S_EST[$id]=$e; S_DES[$id]=$d; S_RTT[$id]=$rtt; S_PER[$id]=$p; S_T[$id]=$t; S_IP[$id]=$ip; S_MOT[$id]=$m
+	done < <(fnc_vigila_sql "SELECT objectiu, estat, des_de, CASE WHEN rtt IS NULL THEN '' ELSE printf('%.2f', rtt) END, ifnull(perdua, ''), t, ifnull(ip, ''), ifnull(motiu, '') FROM estat;" 2>/dev/null)
+}
+
+fnc_vigila_estat() {
+	local i id seg ests=() darrera=""
+	fnc_vigila_llegir_conf
+	fnc_vigila_carrega_estat
+	command systemctl is-active --quiet "$VIGILA_UNITAT.timer" && echo "actiu|1" || echo "actiu|0"
+	echo "configurat|${VG[ACTIU]}"
+	fnc_vigila_wan_iniciada && echo "wan|1" || echo "wan|0"
+	echo "interval|${VG[INTERVAL]}"
+	[ -f "$VIGILA_BD" ] && darrera=$(fnc_vigila_sql "SELECT valor FROM meta WHERE clau = 'darrera';" 2>/dev/null)
+	echo "darrera|$darrera"
+	seg=$(command systemctl list-timers --all --no-legend "$VIGILA_UNITAT.timer" 2>/dev/null | awk 'NR == 1 && $1 != "-" {print $1, $2, $3, $4}')
+	[ -n "$seg" ] && echo "proper|$(date -d "$seg" +%s 2>/dev/null)" || echo "proper|"
+	for i in "${!OBJ_ID[@]}"; do
+		[ "${OBJ_TIPUS[$i]}" = internet ] && ests+=("${S_EST[${OBJ_ID[$i]}]:-desconegut}")
+	done
+	echo "internet|$(fnc_vigila_internet "${ests[@]}")"
+	for i in "${!OBJ_ID[@]}"; do
+		id=${OBJ_ID[$i]}
+		echo "objectiu|$id|${OBJ_TIPUS[$i]}|$(fnc_vigila_decodifica "${OBJ_NOM[$i]}")|${OBJ_IP[$i]}|${S_IP[$id]}|${S_EST[$id]:-desconegut}|${S_DES[$id]}|${S_RTT[$id]}|${S_PER[$id]}|${S_T[$id]}|${S_MOT[$id]}"
+	done
+}
+
+# Resumen corto (Inicio → Servicios y Panel General)
+fnc_vigila_resum() {
+	local i id e ests=() caiguts=() n_a=0 n_b=0 n_d=0 n_p=0
+	fnc_vigila_llegir_conf
+	fnc_vigila_carrega_estat
+	echo "configurat|${VG[ACTIU]}"
+	command systemctl is-active --quiet "$VIGILA_UNITAT.timer" && echo "actiu|1" || echo "actiu|0"
+	echo "fallat|$(command systemctl is-failed --quiet "$VIGILA_UNITAT.timer" 2>/dev/null || command systemctl is-failed --quiet "$VIGILA_UNITAT.service" 2>/dev/null && echo 1 || echo 0)"
+	echo "total|${#OBJ_ID[@]}"
+	echo "interval|${VG[INTERVAL]}"
+	for i in "${!OBJ_ID[@]}"; do
+		id=${OBJ_ID[$i]}; e=${S_EST[$id]:-desconegut}
+		[ "${OBJ_TIPUS[$i]}" = internet ] && ests+=("$e")
+		case "$e" in
+		amunt) n_a=$((n_a + 1)) ;;
+		baixa) n_b=$((n_b + 1)); caiguts+=("$(fnc_vigila_decodifica "${OBJ_NOM[$i]}") (${S_IP[$id]:-${OBJ_IP[$i]}})") ;;
+		degradat) n_d=$((n_d + 1)) ;;
+		pausa) n_p=$((n_p + 1)) ;;
+		esac
+	done
+	echo "amunt|$n_a"
+	echo "baixa|$n_b"
+	echo "degradat|$n_d"
+	echo "pausa|$n_p"
+	echo "internet|$(fnc_vigila_internet "${ests[@]}")"
+	echo "caiguts|$(IFS=';'; echo "${caiguts[*]}" | sed 's/;/, /g')"
+}
+
+# serie <id|tots> <24h|7d>: id|t|rtt|rtt_max|perdua
+fnc_vigila_serie() {
+	local id="$1" rang="${2:-24h}" ara filtre=""
+	[[ "$id" =~ ^([1-9][0-9]{0,2}|tots)$ ]] || { echo "Error: falta <id|tots> <24h|7d>"; return 1; }
+	[ "$id" = tots ] || filtre="AND objectiu = $id"
+	[ -f "$VIGILA_BD" ] || return 0
+	ara=$(date +%s)
+	case "$rang" in
+	24h)
+		fnc_vigila_sql "SELECT objectiu, b, CASE WHEN n_rtt = 0 THEN '' ELSE printf('%.2f', s_rtt / n_rtt) END, CASE WHEN max_rtt IS NULL THEN '' ELSE printf('%.2f', max_rtt) END,
+			CAST(round(1.0 * s_perdua / n) AS INTEGER) FROM agregat WHERE b >= $((ara - 86400)) $filtre ORDER BY objectiu, b;" 2>/dev/null ;;
+	7d)
+		fnc_vigila_sql "SELECT objectiu, b / 3600 * 3600 AS h, CASE WHEN sum(n_rtt) = 0 THEN '' ELSE printf('%.2f', sum(s_rtt) / sum(n_rtt)) END, CASE WHEN max(max_rtt) IS NULL THEN '' ELSE printf('%.2f', max(max_rtt)) END,
+			CAST(round(1.0 * sum(s_perdua) / sum(n)) AS INTEGER) FROM agregat WHERE b >= $((ara - 604800)) $filtre GROUP BY objectiu, h ORDER BY objectiu, h;" 2>/dev/null ;;
+	*) echo "Error: el rango debe ser 24h o 7d"; return 1 ;;
+	esac
+}
+
+# historial [N]: inici|fi|id|nom|ip|estat|durada (los más recientes primero)
+fnc_vigila_historial() {
+	local n="${1:-50}" ara inici fi id nom ip e
+	[[ "$n" =~ ^[1-9][0-9]{0,2}$ ]] || n=50
+	[ -f "$VIGILA_BD" ] || return 0
+	ara=$(date +%s)
+	while IFS='|' read -r inici fi id nom ip e; do
+		[ -n "$inici" ] || continue
+		echo "$inici|$fi|$id|$(fnc_vigila_decodifica "$nom")|$ip|$e|$(( ${fi:-$ara} - inici ))"
+	done < <(fnc_vigila_sql "SELECT inici, ifnull(fi, ''), objectiu, nom, ip, estat FROM episodis ORDER BY id DESC LIMIT $n;" 2>/dev/null)
+}
+
+######################################################################
+###  Órdenes
+######################################################################
+
+fnc_monitor_vigila() {
+	local ordre="$1"
+	shift
+	case "$ordre" in
+	mostrar) fnc_vigila_mostrar ;;
+	guardar) fnc_vigila_guardar "$@" ;;
+	afegir) fnc_vigila_afegir "$@" ;;
+	esborrar) fnc_vigila_esborrar "$@" ;;
+	activar) fnc_vigila_activar 1 ;;
+	desactivar) fnc_vigila_activar 0 ;;
+	aplicar) fnc_vigila_aplicar ;;
+	aturar) fnc_vigila_aturar ;;
+	comprovar) fnc_vigila_ronda manual ;;
+	ronda) fnc_vigila_ronda ;;
+	estat) fnc_vigila_estat ;;
+	resum) fnc_vigila_resum ;;
+	serie) fnc_vigila_serie "$@" ;;
+	historial) fnc_vigila_historial "$@" ;;
+	*) echo "Error: opción desconocida, falta [ mostrar | guardar | afegir | esborrar | activar | desactivar | aplicar | aturar | comprovar | estat | resum | serie | historial ]" ;;
+	esac
+}

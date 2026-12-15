@@ -73,7 +73,7 @@ echo "  <button onclick='enrutar()'>ENRUTAR</button>"
 echo "  <button onclick='lan()'>LAN</button>"
 echo "  <button onclick='firewall()' title='Cortafuegos del router (nftables): quién se conecta, bloqueos y reglas cargadas'>FIREWALL</button>"
 echo "  <button onclick='gestio()' title='Gestión interna del router: TFTP para bajar y subir la configuración (VLAN Admin) y VPN WireGuard para entrar desde Internet'>GESTIÓN</button>"
-echo "  <button onclick='monitor()' title='Monitor de la red: equipos conectados y nuevos, tráfico por equipo y por VLAN'>MONITOR</button>"  # MONITOR
+echo "  <button onclick='monitor()' title='Monitor de la red: equipos conectados y nuevos, tráfico por equipo y por VLAN, vigilancia de la WAN y de los equipos'>MONITOR</button>"  # MONITOR
 echo "  <button onclick='debuglog()'>DEBUG-LOG</button>"
 #nou boto
 

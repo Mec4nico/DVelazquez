@@ -142,7 +142,7 @@ DVelázquez convierte un PC con Ubuntu 24.04 y varias tarjetas de red en un rout
 - **Web** de administración por **HTTPS** con página de login y usuarios.
 - **Firewall**: cortafuegos con **nftables**: consulta del motor, las tablas y las reglas cargadas, y **Conexiones**, un mapa de las IPs que hacen peticiones al router con listas para bloquearlas o marcarlas de confianza y bloqueo automático de escaneos.
 - **Gestión**: servicios del propio router: el **TFTP** para bajar y subir la configuración (solo desde la VLAN Admin) y copiar la de un switch TP-Link Omada, una **VPN WireGuard** para entrar a la red desde Internet y **DNS dinámico** (DuckDNS) para tener un nombre fijo.
-- **Monitor**: lo que pasa en la red: **inventario de equipos** (todos los equipos vistos en la LAN, con su VLAN, puerto, IP, nombre y fabricante), aviso de los **equipos nuevos** y gráficas de **tráfico por equipo y por VLAN** (ahora, 24 horas y 7 días).
+- **Monitor**: lo que pasa en la red: **inventario de equipos** (todos los equipos vistos en la LAN, con su VLAN, puerto, IP, nombre y fabricante), aviso de los **equipos nuevos** gráficas de **tráfico por equipo y por VLAN** (ahora, 24 horas y 7 días) y **vigilancia** de la WAN, de Internet y de los equipos importantes (latencia, pérdida y caídas, con gráficas e historial).
 - **DEBUG-LOG**: terminal en la web con todos los comandos que ejecuta el router.
 - **Modo oscuro**: interruptor sol / luna en la barra superior.
 
@@ -485,6 +485,24 @@ Cómo funciona:
 - Sale en **INICIO → Servicios** (grupo Monitor).
 
 Por consola: `monitor trafic estat | activar | desactivar | recollir | ara | serie <total|interfaz|VID|IP> <1h|24h|7d> | top <n> <1h|24h|7d> | buidar`.
+### Paso 8g — Monitor → Vigilancia (opcional): ¿hay Internet? ¿responden los equipos?
+
+Como Netwatch de MikroTik o dpinger de pfSense: el router hace **ping** cada poco tiempo (30 s por defecto) a cada objetivo y apunta si responde, con qué **latencia** (RTT medio) y cuántos paquetes se **pierden**. En la pestaña **MONITOR → Vigilancia**:
+
+- **Objetivos**: la **puerta de enlace de la WAN** (la del operador; se averigua sola en cada ronda), hosts de **Internet** (de fábrica `1.1.1.1` y `8.8.8.8`: si responde alguno, **hay Internet**) y los **equipos** importantes que añadas con nombre e IP (un PLC, una cámara, un servidor...). Hasta 20.
+- **Una tarjeta por objetivo** con su estado (**Activo**, **Caído**, **Degradado**, **En pausa**, siempre con icono y texto), la latencia y la pérdida de la última ronda, desde cuándo está así, y la **gráfica** de las últimas 24 h o 7 días (latencia arriba, pérdida abajo, con los umbrales). Al pasar el ratón (o con las flechas del teclado) se ven los valores; **Ver como tabla** da los mismos datos por horas o por días.
+- **Histéresis**, para no avisar por un paquete perdido: un objetivo cae tras **3 rondas** seguidas sin ninguna respuesta y vuelve tras **2 rondas** buenas; está **degradado** cuando pierde ≥ 20 % de los paquetes o tarda ≥ 150 ms durante 3 rondas. Todo se cambia en **Configuración** (intervalo, pings por ronda, rondas y umbrales).
+- **Historial de caídas**: cada caída o degradación con su objetivo, cuándo empieza, cuándo acaba y cuánto ha durado.
+- Cada cambio de estado se apunta también en el **registro común de eventos** del router (`/var/lib/dvelazquez/esdeveniments`, una línea `fecha|vigila|nivel|texto`: `error` = caído, `avis` = degradado, `info` = recuperado, con la duración de la caída), del que leerán las alertas (Telegram...).
+
+Cómo funciona:
+- Viene **desactivada**: pulsa **Activar vigilancia**. Se puede hacer una ronda en cualquier momento con **Comprobar ahora**.
+- Va **siempre que esté activada**, con o sin WAN: los equipos de la LAN se vigilan aunque no haya Internet. Lo que sale por la WAN (la puerta de enlace, Internet y los equipos que están detrás de la WAN) queda **En pausa** mientras la WAN está detenida a propósito, para no llenar el historial de caídas falsas. Un temporizador (`dvelazquez-vigila.timer`) hace las rondas; al encender el router arranca solo si estaba activada.
+- Cada ronda tarda 1-2 s (los pings van en paralelo, sin programas extra). Los datos están en `/var/lib/dvelazquez/vigila/vigila.db` (SQLite): cada ronda durante 24 h y un resumen cada 5 min durante 7 días.
+- La configuración (`vigila.conf`) va en **Guardar Config** y en el paquete del TFTP (se valida al importar; nunca se ejecuta).
+- Sale en **INICIO → Servicios** (Activo / Inactivo / **Error** si hay algún objetivo caído, diciendo cuál) y en el **Panel General**, en la tarjeta de la WAN (**¿Hay Internet?**).
+
+Por consola: `monitor vigila mostrar | guardar clave=valor... | afegir <nombre%XX> <ip|pe> [equip|internet] | esborrar <id> | activar | desactivar | comprovar | estat | resum | serie <id|tots> <24h|7d> | historial [N]`.
 
 ### Paso 9 — Conectar equipos
 
@@ -519,7 +537,7 @@ En **INICIO**, debajo de **Panel General**, está **Servicios**. El menú de la 
 | Panel General (mismo orden) | Internet (WAN), Enrutamiento, LAN, Firewall, VPN |
 | Red | Cliente DHCP de la WAN (`dhcpcd`), Bloqueo automático del firewall, Servidor DHCP de la LAN (`dvelazquez-dhcp`) |
 | Gestión interna | Servidor TFTP (`dvelazquez-tftp`), aplicación automática (`dvelazquez-tftp-auto.path`), TFTP de la copia de un switch (`dvelazquez-tftp-switch`), DNS dinámico (`dvelazquez-ddns.timer`) |
-| Monitor | Inventario de equipos (`dvelazquez-equips.timer`), tráfico por equipo y por VLAN (`dvelazquez-trafic.timer`) |
+| Monitor | Inventario de equipos (`dvelazquez-equips.timer`), tráfico por equipo y por VLAN (`dvelazquez-trafic.timer`), vigilancia (`dvelazquez-vigila.timer`) |
 | Sistema | `dvelazquez_srv`, arranque al encender (`dvelazquez-arranque`), Apache, NetworkManager y el `tftpd-hpa` del sistema (estos dos deben estar parados mientras el router funciona) |
 
 **Error** quiere decir que ha fallado o que debería estar en marcha y no lo está (por ejemplo, el TFTP activado con la LAN en marcha pero sin servidor, la WAN iniciada sin conexión, o NetworkManager en marcha con la WAN iniciada); el motivo sale debajo, con las últimas líneas del registro si es una unidad de systemd. **Inactivo** es que está parado porque no hace falta. Por consola: `config serveis` (`id|nombre|estado|detalle|unidad|desde|enlace|grupo`).

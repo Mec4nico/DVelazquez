@@ -1271,6 +1271,254 @@
     historial();
   }
   /* ---------- fin Tráfico por equipo y por VLAN ---------- */
+  /* ---------- Monitor → Vigilancia: gráfica de latencia y pérdida por objetivo ---------- */
+  // Dos gráficas por objetivo (nunca dos escalas en una): latencia (ms) arriba y
+  // pérdida (%) abajo, con el mismo eje de tiempo, una línea vertical que sigue
+  // al ratón (o a las flechas del teclado) y un recuadro con los valores
+  function vgNum(n) {
+    return n.toLocaleString("es-ES", { maximumFractionDigits: n < 10 ? 2 : n < 100 ? 1 : 0 });
+  }
+  function vgSostre(v) {
+    // Máximo «redondo» del eje: 1, 2, 5, 10, 20, 50...
+    if (!(v > 0)) return 1;
+    var p = Math.pow(10, Math.floor(Math.log10(v))), f = v / p;
+    return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10) * p;
+  }
+  var VG_DIES = ["dom", "lun", "mar", "mié", "jue", "vie", "sáb"];
+  function vgHora(t, dia) {
+    var d = new Date(t * 1000), hh = ("0" + d.getHours()).slice(-2) + ":" + ("0" + d.getMinutes()).slice(-2);
+    return dia ? VG_DIES[d.getDay()] + " " + d.getDate() + " " + hh : hh;
+  }
+
+  function vgDibuixa(caixa, punts, o) {
+    var W = Math.max(280, Math.round(caixa.clientWidth || 360));
+    var ML = 44, MR = 10, H1 = 104, G = 34, H2 = 40, MB = 20, TOP = 24;
+    var y1 = TOP, y2 = TOP + H1 + G, H = y2 + H2 + MB;
+    var x0 = o.ara - o.span, pw = W - ML - MR;
+    var X = function (t) { return ML + (t - x0) / o.span * pw; };
+    caixa.textContent = "";
+    if (!punts.length) {
+      caixa.appendChild(html("p", "muted vg-buit", "Todavía no hay datos en este rango: activa la vigilancia o pulsa «Comprobar ahora»."));
+      return;
+    }
+    var maxRtt = 0;
+    punts.forEach(function (p) { if (p.rtt !== null && p.rtt > maxRtt) maxRtt = p.rtt; });
+    // El umbral entra en la escala solo si está cerca de los datos (si no, aplastaría la línea)
+    var refDins = o.umbral > 0 && o.umbral <= maxRtt * 2;
+    var sostre = vgSostre(Math.max(maxRtt * 1.15, refDins ? o.umbral * 1.1 : 0, 0.5));
+    var Y1 = function (v) { return y1 + H1 - v / sostre * H1; };
+    var Y2 = function (v) { return y2 + H2 - v / 100 * H2; };
+
+    var svg = el("svg", { viewBox: "0 0 " + W + " " + H, width: W, height: H, tabindex: "0", role: "img",
+      "aria-label": "Latencia y pérdida de " + o.nom + " (" + (o.span > 86400 ? "7 días" : "24 horas") + "). Usa las flechas para recorrer los valores." });
+    // Títulos y cuadrícula (líneas finas, sin trazos)
+    el("text", { x: 0, y: 11, class: "vg-titol" }, svg).textContent = "Latencia (ms)";
+    el("text", { x: 0, y: y2 - 13, class: "vg-titol" }, svg).textContent = "Pérdida (%)";
+    [0, sostre / 2, sostre].forEach(function (v) {
+      el("line", { x1: ML, x2: W - MR, y1: Y1(v), y2: Y1(v), class: v === 0 ? "vg-eix" : "vg-grid" }, svg);
+      el("text", { x: ML - 6, y: Y1(v) + 3.5, "text-anchor": "end", class: "vg-tick" }, svg).textContent = vgNum(v);
+    });
+    [0, 100].forEach(function (v) {
+      el("line", { x1: ML, x2: W - MR, y1: Y2(v), y2: Y2(v), class: v === 0 ? "vg-eix" : "vg-grid" }, svg);
+      el("text", { x: ML - 6, y: Y2(v) + 3.5, "text-anchor": "end", class: "vg-tick" }, svg).textContent = v;
+    });
+    // Eje de tiempo: cada 6 h (24 h) o cada día (7 días)
+    var pas = o.span > 86400 ? 86400 : 21600, d0 = new Date((x0 + pas) * 1000);
+    if (pas === 86400) d0.setHours(0, 0, 0, 0); else d0.setHours(Math.ceil(d0.getHours() / 6) * 6, 0, 0, 0);
+    for (var tt = d0.getTime() / 1000; tt < o.ara; tt += pas) {
+      if (tt <= x0) continue;
+      var xt = X(tt), dd = new Date(tt * 1000);
+      el("line", { x1: xt, x2: xt, y1: y1, y2: y2 + H2, class: "vg-grid" }, svg);
+      el("text", { x: xt, y: H - 5, "text-anchor": "middle", class: "vg-tick" }, svg).textContent =
+        pas === 86400 ? VG_DIES[dd.getDay()] + " " + dd.getDate() : ("0" + dd.getHours()).slice(-2) + ":00";
+    }
+    // Pérdida: columnas finas desde la base
+    var bw = Math.max(1, o.pas / o.span * pw - (o.pas / o.span * pw > 4 ? 1 : 0));
+    punts.forEach(function (p) {
+      if (p.perdua > 0) el("rect", { x: X(p.t), y: Y2(p.perdua), width: bw, height: Y2(0) - Y2(p.perdua), class: "vg-barra" }, svg);
+    });
+    // Latencia: línea de 2 px con un velo debajo; se corta donde no hay respuesta
+    var trams = [], tram = [];
+    punts.forEach(function (p, i) {
+      var salt = i > 0 && p.t - punts[i - 1].t > o.pas * 1.5;
+      if (p.rtt === null || salt) { if (tram.length) trams.push(tram); tram = []; }
+      if (p.rtt !== null) tram.push(p);
+    });
+    if (tram.length) trams.push(tram);
+    trams.forEach(function (tr) {
+      var xm = function (p) { return X(p.t + o.pas / 2); };
+      if (tr.length === 1) { el("circle", { cx: xm(tr[0]), cy: Y1(tr[0].rtt), r: 4, class: "vg-punt" }, svg); return; }
+      var d = tr.map(function (p, i) { return (i ? "L" : "M") + xm(p).toFixed(1) + " " + Y1(p.rtt).toFixed(1); }).join("");
+      el("path", { d: d + "L" + xm(tr[tr.length - 1]).toFixed(1) + " " + Y1(0) + "L" + xm(tr[0]).toFixed(1) + " " + Y1(0) + "Z", class: "vg-area" }, svg);
+      el("path", { d: d, class: "vg-linia" }, svg);
+    });
+    // Umbrales: línea discontinua con su nombre y valor
+    if (refDins) {
+      el("line", { x1: ML, x2: W - MR, y1: Y1(o.umbral), y2: Y1(o.umbral), class: "vg-ref" }, svg);
+      el("text", { x: W - MR, y: Y1(o.umbral) - 4, "text-anchor": "end", class: "vg-ref-txt" }, svg).textContent = "umbral " + vgNum(o.umbral) + " ms";
+    }
+    el("line", { x1: ML, x2: W - MR, y1: Y2(o.umbralPerdua), y2: Y2(o.umbralPerdua), class: "vg-ref" }, svg);
+    el("text", { x: W - MR, y: Y2(o.umbralPerdua) - 4, "text-anchor": "end", class: "vg-ref-txt" }, svg).textContent = "umbral " + o.umbralPerdua + " %";
+    // Último valor de latencia, al final de la línea
+    var ult = null;
+    for (var k = punts.length - 1; k >= 0; k--) if (punts[k].rtt !== null) { ult = punts[k]; break; }
+    if (ult) el("text", { x: Math.min(X(ult.t + o.pas / 2) + 6, W - MR), y: Y1(ult.rtt) - 6, "text-anchor": X(ult.t) > W - 70 ? "end" : "start", class: "vg-ref-txt" }, svg).textContent = vgNum(ult.rtt) + " ms";
+
+    // Capa de lectura: línea vertical + recuadro (los datos también están en «Ver como tabla»)
+    var creu = el("line", { x1: 0, x2: 0, y1: y1, y2: y2 + H2, class: "vg-creu", visibility: "hidden" }, svg);
+    el("rect", { x: ML, y: y1, width: pw, height: y2 + H2 - y1, class: "vg-hit" }, svg);
+    caixa.appendChild(svg);
+    var tip = html("div", "vg-tip");
+    tip.hidden = true;
+    caixa.appendChild(tip);
+    var actual = -1;
+    function mostra(i) {
+      if (i < 0 || i >= punts.length) return;
+      actual = i;
+      var p = punts[i], xc = X(p.t + o.pas / 2);
+      creu.setAttribute("x1", xc); creu.setAttribute("x2", xc); creu.setAttribute("visibility", "visible");
+      tip.textContent = "";
+      tip.appendChild(html("div", "vg-tip-h", vgHora(p.t, o.span > 86400) + " – " + vgHora(p.t + o.pas, false)));
+      var f1 = html("div", "vg-tip-f"); f1.appendChild(html("i"));
+      f1.appendChild(html("b", "", p.rtt === null ? "sin respuesta" : vgNum(p.rtt) + " ms"));
+      f1.appendChild(document.createTextNode(p.rtt === null ? "" : " latencia media" + (p.max !== null ? " · máx. " + vgNum(p.max) + " ms" : "")));
+      var f2 = html("div", "vg-tip-f"); f2.appendChild(html("i"));
+      f2.appendChild(html("b", "", p.perdua + " %")); f2.appendChild(document.createTextNode(" pérdida"));
+      tip.appendChild(f1); tip.appendChild(f2);
+      tip.hidden = false;
+      var esq = xc / W * caixa.clientWidth + 12;
+      if (esq + tip.offsetWidth > caixa.clientWidth) esq = Math.max(0, xc / W * caixa.clientWidth - tip.offsetWidth - 12);
+      tip.style.left = esq + "px"; tip.style.top = "18px";
+    }
+    function amaga() { creu.setAttribute("visibility", "hidden"); tip.hidden = true; }
+    function mesProper(t) {
+      var mi = 0, md = Infinity;
+      punts.forEach(function (p, i) { var dd = Math.abs(p.t + o.pas / 2 - t); if (dd < md) { md = dd; mi = i; } });
+      return mi;
+    }
+    svg.addEventListener("pointermove", function (e) {
+      var r = svg.getBoundingClientRect(), x = (e.clientX - r.left) / r.width * W;
+      if (x < ML || x > W - MR) { amaga(); return; }
+      mostra(mesProper(x0 + (x - ML) / pw * o.span));
+    });
+    svg.addEventListener("pointerleave", amaga);
+    svg.addEventListener("focus", function () { mostra(actual >= 0 ? actual : punts.length - 1); });
+    svg.addEventListener("blur", amaga);
+    svg.addEventListener("keydown", function (e) {
+      if (e.key === "ArrowLeft") { mostra(Math.max(0, actual - 1)); e.preventDefault(); }
+      else if (e.key === "ArrowRight") { mostra(Math.min(punts.length - 1, actual + 1)); e.preventDefault(); }
+      else if (e.key === "Escape") amaga();
+    });
+  }
+
+  // Tabla con los mismos datos, agrupados por hora (24 h) o por día (7 días)
+  function vgTaula(cos, punts, o) {
+    cos.textContent = "";
+    if (!punts.length) { cos.appendChild(html("p", "muted", "Sin datos.")); return; }
+    var grup = o.span > 86400 ? 86400 : 3600, files = {}, ordre = [];
+    punts.forEach(function (p) {
+      var d = new Date(p.t * 1000);
+      if (grup === 86400) d.setHours(0, 0, 0, 0); else d.setMinutes(0, 0, 0);
+      var k = d.getTime() / 1000;
+      if (!files[k]) { files[k] = { t: k, s: 0, n: 0, max: null, p: 0, np: 0 }; ordre.push(k); }
+      var f = files[k];
+      if (p.rtt !== null) { f.s += p.rtt; f.n++; }
+      if (p.max !== null && (f.max === null || p.max > f.max)) f.max = p.max;
+      f.p += p.perdua; f.np++;
+    });
+    var t = html("table"), th = html("thead"), tr = html("tr");
+    [grup === 86400 ? "Día" : "Hora", "Latencia media", "Latencia máx.", "Pérdida media"].forEach(function (c) { tr.appendChild(html("th", "", c)); });
+    th.appendChild(tr); t.appendChild(th);
+    var tb = html("tbody");
+    ordre.reverse().forEach(function (k) {
+      var f = files[k], r = html("tr"), d = new Date(k * 1000);
+      r.appendChild(html("td", "", grup === 86400 ? VG_DIES[d.getDay()] + " " + d.getDate() + "/" + (d.getMonth() + 1) : vgHora(k, true)));
+      r.appendChild(html("td", "", f.n ? vgNum(f.s / f.n) + " ms" : "sin respuesta"));
+      r.appendChild(html("td", "", f.max !== null ? vgNum(f.max) + " ms" : "—"));
+      r.appendChild(html("td", "", vgNum(f.p / f.np) + " %"));
+      tb.appendChild(r);
+    });
+    t.appendChild(tb);
+    cos.appendChild(t);
+  }
+
+  function initVigila() {
+    var cont = document.getElementById("objectius");
+    if (!cont || !cont.classList.contains("vg-tiles")) return;
+    var grafs = $all(".vg-graf[data-id]", cont);
+    var rang = "24h", dades = null;
+    try { rang = sessionStorage.getItem("vg-rang") || "24h"; } catch (e) { /* nada */ }
+    var r = document.querySelector("input[name='vg_rang'][value='" + rang + "']");
+    if (r) r.checked = true; else rang = "24h";
+    var umbral = +cont.getAttribute("data-rtt") || 0, umbralPerdua = +cont.getAttribute("data-perdua") || 0;
+
+    function pinta() {
+      if (!dades) return;
+      grafs.forEach(function (g) {
+        var id = g.getAttribute("data-id"), tile = g.closest(".vg-tile");
+        var o = { ara: dades.ara, span: rang === "7d" ? 604800 : 86400, pas: rang === "7d" ? 3600 : 300,
+          umbral: umbral, umbralPerdua: umbralPerdua, nom: tile ? tile.getAttribute("data-nom") : "" };
+        var punts = dades.series[id] || [];
+        vgDibuixa(g, punts, o);
+        var cos = tile && tile.querySelector(".vg-taula-cos");
+        if (cos) vgTaula(cos, punts, o);
+      });
+    }
+    function carrega() {
+      grafs.forEach(function (g) { g.classList.add("vg-carregant"); });
+      fetch("monitor_vigila.cgi?serie=tots&rang=" + rang, { cache: "no-store", credentials: "same-origin" })
+        .then(function (r) { if (!r.ok) throw new Error("HTTP " + r.status); return r.text(); })
+        .then(function (t) {
+          var d = { ara: Math.floor(Date.now() / 1000), series: {} };
+          t.split("\n").forEach(function (l) {
+            var c = l.split("|");
+            if (c[0] === "ara") { d.ara = +c[1] || d.ara; return; }
+            if (c.length !== 5 || !/^\d+$/.test(c[0])) return;
+            (d.series[c[0]] = d.series[c[0]] || []).push({ t: +c[1], rtt: c[2] === "" ? null : +c[2], max: c[3] === "" ? null : +c[3], perdua: +c[4] || 0 });
+          });
+          dades = d;
+          pinta();
+        })
+        .catch(function (e) {
+          grafs.forEach(function (g) { g.textContent = ""; g.appendChild(html("p", "muted vg-buit", "No se ha podido cargar la gráfica (" + e.message + ").")); });
+        })
+        .then(function () { grafs.forEach(function (g) { g.classList.remove("vg-carregant"); }); });
+    }
+    $all("input[name='vg_rang']").forEach(function (i) {
+      i.addEventListener("change", function () {
+        rang = i.value;
+        try { sessionStorage.setItem("vg-rang", rang); } catch (e) { /* nada */ }
+        carrega();
+      });
+    });
+    var mida = null;
+    window.addEventListener("resize", function () { clearTimeout(mida); mida = setTimeout(pinta, 150); });
+
+    // Actualizar cada 30 s: se recarga la página (estado y gráficas) y se vuelve al mismo sitio
+    var viu = document.getElementById("vg-viu");
+    try {
+      viu.checked = sessionStorage.getItem("vg-viu") === "1";
+      var sc = sessionStorage.getItem("vg-scroll");
+      if (sc !== null) { sessionStorage.removeItem("vg-scroll"); window.scrollTo(0, +sc); }
+    } catch (e) { /* nada */ }
+    var temps = null;
+    function programa() {
+      clearTimeout(temps);
+      if (!viu || !viu.checked) return;
+      temps = setTimeout(function () {
+        var ocupat = document.activeElement && /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName) && document.activeElement.type !== "checkbox" && document.activeElement.type !== "radio";
+        if (ocupat || document.hidden) { programa(); return; }
+        try { sessionStorage.setItem("vg-scroll", String(window.scrollY)); } catch (e) { /* nada */ }
+        window.location.replace(window.location.pathname);
+      }, 30000);
+    }
+    if (viu) viu.addEventListener("change", function () {
+      try { sessionStorage.setItem("vg-viu", viu.checked ? "1" : "0"); } catch (e) { /* nada */ }
+      programa();
+    });
+    programa();
+    carrega();
+  }
 
   document.addEventListener("DOMContentLoaded", function () {
     initNavegacio();
@@ -1288,5 +1536,6 @@
     initServeis();
     initEquips();
     initTrafic();         // Monitor → Tráfico por equipo y por VLAN
+    initVigila();
   });
 })();

@@ -13,6 +13,18 @@ Cada versión tiene su etiqueta git `v<versión>`. Las versiones publicadas ante
 
 ---
 
+## 0.22.0 — 2026-12-15
+
+- **MONITOR → Vigilancia**: ping periódico (30 s por defecto, en paralelo) a la puerta de enlace de la WAN, a hosts de Internet (de fábrica 1.1.1.1 y 8.8.8.8: «¿hay Internet?») y a los equipos importantes que se añadan con nombre e IP (PLC, cámaras...).
+  - Una tarjeta por objetivo: estado (Activo / Caído / Degradado / En pausa, con icono y texto), latencia, pérdida, desde cuándo y gráfica de 24 h o 7 días (latencia y pérdida con sus umbrales, valores al pasar el ratón o con el teclado y vista de tabla).
+  - Histéresis: caído tras 3 rondas sin respuesta, recuperado tras 2 buenas, degradado con pérdida ≥ 20 % o latencia ≥ 150 ms (todo configurable). Historial de caídas con inicio, fin y duración.
+  - Va siempre que esté activada; lo que sale por la WAN queda en pausa mientras la WAN está detenida. Temporizador `dvelazquez-vigila.timer`; datos en `/var/lib/dvelazquez/vigila/vigila.db` (24 h de rondas y 7 días resumidos).
+- Cada caída (error), degradación (aviso) y recuperación (info, con la duración) se apunta en el registro común de eventos, del que leerán las alertas.
+- INICIO → Servicios: «Vigilancia» (error si hay algún objetivo caído, diciendo cuál). Panel General: «¿Hay Internet?» en la tarjeta de la WAN.
+- `vigila.conf` entra en Guardar Config y en el paquete del TFTP (validado al importar); se aplica al arrancar y al importar. La desinstalación para el temporizador.
+- CLI: `monitor vigila mostrar | guardar | afegir | esborrar | activar | desactivar | comprovar | estat | resum | serie | historial`.
+- Pruebas: sección 8n. Las comprobaciones de páginas grandes (más de 128 KB) ya no se pasan como argumento de `bash -c`.
+
 ## 0.21.0 — 2026-12-15
 
 - **MONITOR → Tráfico por equipo y por VLAN**: quién usa la conexión ahora y en la última hora, 24 h o 7 días, como el Torch de MikroTik o el Traffic Graph de pfSense.
