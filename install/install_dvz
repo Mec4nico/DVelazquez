@@ -49,6 +49,19 @@ fnc_copia_fitxers() {
 		done
 	fi
 
+	# WSL: su conexión con Windows (driver hv_netvsc) nunca puede ser un puerto
+	# del router (si se usara como WAN o LAN, WSL se quedaría sin red)
+	if grep -qi microsoft /proc/sys/kernel/osrelease 2>/dev/null; then
+		local res="" n
+		for n in /sys/class/net/*; do
+			[ "$(basename "$(readlink -f "$n/device/driver" 2>/dev/null)")" = hv_netvsc ] && res+="${res:+ }$(basename "$n")"
+		done
+		if [ -n "$res" ]; then
+			sed -i "s/^INTERFICIES_RESERVADES=.*/INTERFICIES_RESERVADES=\"$res\"/" "$DESTI_FINAL/scripts/utils/variables.conf"
+			echo "   WSL: $res reservada (conexión con Windows: no se usa como puerto del router)"
+		fi
+	fi
+
 	# Saltos de línea de Windows (CRLF) si se ha editado desde Windows
 	find "$DESTI_FINAL" -type f -not -name '*.db' \
 		\( -path '*/scripts/*' -o -path '*/system/*' -o -path '*/install/*' -o -name '*.cgi' -o -name '*.css' -o -name '*.js' \) \

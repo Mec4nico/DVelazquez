@@ -74,6 +74,20 @@ fnc_fabrica_text_pla() {
 }
 
 # Escribe la configuración de fábrica en la configuración en uso (no arranca nada)
+# Borra lo que no es configuración: claves, tokens, historiales e inventarios
+fnc_fabrica_esborra_dades() {
+	# VPN: sin clientes (sus claves sobran)
+	rm -rf "${VPN_DIR_CLAUS:-/etc/dvelazquez/wireguard}/clients"
+	# DNS dinámico: sin token ni historial
+	rm -rf /etc/dvelazquez/ddns /var/lib/dvelazquez/ddns
+	# Monitor: sin inventario de equipos (aprobados, etiquetas) ni historial de la vigilancia
+	rm -rf /var/lib/dvelazquez/equips /var/lib/dvelazquez/vigila
+	# DNS local: sin listas descargadas ni registro de consultas
+	rm -rf /var/lib/dvelazquez/dns /var/log/dvelazquez/dns
+	# Alertas por Telegram: sin token, cola ni historial
+	rm -rf /etc/dvelazquez/alertes /var/lib/dvelazquez/alertes
+}
+
 fnc_fabrica_escriu() {
 	local pla f port vid
 	pla=$(fnc_fabrica_pla)
@@ -85,17 +99,10 @@ fnc_fabrica_escriu() {
 	for f in $CONFIG_FITXERS; do
 		install -m 644 "$DIR_FABRICA/$(basename "$f")" "$DIR_SCRIPTS/$f"
 	done
-	# VPN de fábrica: sin clientes (sus claves sobran)
-	rm -rf "${VPN_DIR_CLAUS:-/etc/dvelazquez/wireguard}/clients"
 	# Firewall de fábrica: sin bloqueos temporales
 	rm -f /run/dvelazquez/fw_temporals
-	# DNS dinámico de fábrica: sin token ni historial
-	rm -rf /etc/dvelazquez/ddns /var/lib/dvelazquez/ddns
-	# Monitor → Vigilancia de fábrica: sin historial
 	"$DIR_SCRIPTS/monitor/monitor" vigila aturar >/dev/null 2>&1
-	rm -rf /var/lib/dvelazquez/vigila
-	# DNS local de fábrica: sin listas descargadas ni registro de consultas
-	rm -rf /var/lib/dvelazquez/dns /var/log/dvelazquez/dns
+	"$DIR_GESTIO/gestio" alertes aturar >/dev/null 2>&1
 	sed -i "s/^WAN_INT=.*/WAN_INT=$(grep '^wan|' <<< "$pla" | cut -d'|' -f2)/" "$DIR_WAN/wan.conf"
 	grep '^port|' <<< "$pla" | while IFS='|' read -r _ port vid _; do
 		sqlite3 "$DIR_BD/$BD" "INSERT INTO bridge_ports (interface, vlan_untag, vlans_tag, bridge) VALUES ('$port', $vid, '0', 'br0');"
@@ -131,9 +138,11 @@ fnc_config_fabrica() {
 		fnc_fabrica_text_pla "$pla" > /dev/null || { fnc_fabrica_text_pla "$pla"; return 1; }
 		[ "$1" = aplicar ] && fnc_config_atura_tot
 		fnc_fabrica_escriu || return 1
-		# Monitor → Equipos: inventario vacío (sin equipos aprobados ni etiquetas). Solo
-		# aquí: fnc_fabrica_escriu también se usa al encender sin configuración guardada
-		[ "$1" = aplicar ] && rm -rf /var/lib/dvelazquez/equips
+		# Secretos e historiales: solo con «Configuración de fábrica» a propósito, no
+		# aquí dentro de fnc_fabrica_escriu, que también se usa al encender sin
+		# configuración guardada (se perderían el token del bot, el de DuckDNS y los
+		# clientes de la VPN en cada reinicio sin Guardar Config)
+		[ "$1" = aplicar ] && fnc_fabrica_esborra_dades
 		fnc_diagnosi auto | awk -F'|' '$1 == "reparat" { print "Reparado: " $3 }'
 		fnc_fabrica_desa "$FABRICA_MODULS" || return 1
 		"$DIR_SCRIPTS/gestio/gestio" tftp exportar auto >/dev/null 2>&1
@@ -142,6 +151,7 @@ fnc_config_fabrica() {
 			fnc_config_arrenca_moduls "$FABRICA_MODULS"
 			"$DIR_FIREWALL/firewall" aplicar 2>&1 | grep -i "error"
 			"$DIR_SCRIPTS/monitor/monitor" vigila aplicar 2>&1 | grep -i "error"
+			"$DIR_GESTIO/gestio" alertes aplicar 2>&1 | grep -i "error"
 			echo "OK Configuración de fábrica aplicada y guardada ($(fnc_config_text_moduls "$FABRICA_MODULS"))"
 		else
 			echo "OK Configuración de fábrica preparada: al encender el PC $(fnc_config_text_moduls "$FABRICA_MODULS")"

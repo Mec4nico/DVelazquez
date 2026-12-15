@@ -3,6 +3,7 @@
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/../utils/variables.conf"
 source "$SCRIPT_DIR/../utils/utils"
+source "$SCRIPT_DIR/../utils/esdeveniments"
 
 ######################################################################
 ###  Configurar
@@ -125,11 +126,20 @@ iniciar)
 	command nft list table inet dvelazquez >/dev/null 2>&1 && "$DIR_FIREWALL/firewall" aplicar >/dev/null 2>&1
 	# El DNS dinámico va con la WAN
 	"$DIR_GESTIO/gestio" ddns aplicar >/dev/null 2>&1
+	# Alertas «módulos» ("wan iniciar" desactiva el IPv6); se conserva el código de salida
+	rc=$?
+	[ "$(cat /proc/sys/net/ipv6/conf/all/disable_ipv6 2>/dev/null)" = 1 ]
+	fnc_esdeveniment_modul wan iniciar $?
+	[ "$rc" = 0 ]
 	;;
 aturar)
 	source "$DIR_WAN/wan_iniciar_aturar"
 	fnc_wan_aturar $@
 	"$DIR_GESTIO/gestio" ddns aturar >/dev/null 2>&1
+	rc=$?
+	[ "$(cat /proc/sys/net/ipv6/conf/all/disable_ipv6 2>/dev/null)" != 1 ]
+	fnc_esdeveniment_modul wan aturar $?
+	[ "$rc" = 0 ]
 	;;
 configurar)
 	fnc_wan_configurar $@

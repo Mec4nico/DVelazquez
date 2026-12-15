@@ -252,6 +252,28 @@ fnc_serveis() {
 		fnc_srv_linia ddns "DNS dinámico" inactiu "Desactivado" dvelazquez-ddns.timer "" /dvelazquez/gestio/gestio_ddns.cgi#estat gestio
 	fi
 
+	# Alertas por Telegram
+	declare -A AT=()
+	while IFS='|' read -r k v; do [ -n "$k" ] && AT[$k]=$v; done < <("$DIR_GESTIO/gestio" alertes estat 2>/dev/null)
+	local at_txt
+	IFS='|' read -r st res desde hab <<< "$(fnc_srv_unitat dvelazquez-alertes.timer)"
+	at_txt="${AT[destinataris]:-0} destinatario(s) · cada ${AT[interval]:-30} s"
+	[ "${AT[cua]:-0}" -gt 0 ] 2>/dev/null && at_txt+=" · ${AT[cua]} mensaje(s) en la cola"
+	[ "${AT[silenci]}" = 1 ] && at_txt+=" · horas de silencio"
+	if [ "${AT[configurat]}" != 1 ]; then
+		fnc_srv_linia alertes "Alertas por Telegram" inactiu "Desactivadas" dvelazquez-alertes.timer "" /dvelazquez/gestio/gestio_alertes.cgi#estat gestio
+	elif [ -n "${AT[falta]}" ]; then
+		fnc_srv_linia alertes "Alertas por Telegram" error "Activadas pero no pueden funcionar: ${AT[falta]}" dvelazquez-alertes.timer "" /dvelazquez/gestio/gestio_alertes.cgi#bot gestio
+	elif [ -n "${AT[error]}" ]; then
+		fnc_srv_linia alertes "Alertas por Telegram" error "${AT[error]}" dvelazquez-alertes.timer "$desde" /dvelazquez/gestio/gestio_alertes.cgi#historial gestio
+	elif [ "$st" = active ]; then
+		fnc_srv_linia alertes "Alertas por Telegram" actiu "$at_txt" dvelazquez-alertes.timer "$desde" /dvelazquez/gestio/gestio_alertes.cgi#estat gestio
+	elif [ "$st" = failed ]; then
+		fnc_srv_linia alertes "Alertas por Telegram" error "Ha fallado: $(fnc_srv_journal dvelazquez-alertes.service)" dvelazquez-alertes.timer "$desde" /dvelazquez/gestio/gestio_alertes.cgi#estat gestio
+	else
+		fnc_srv_linia alertes "Alertas por Telegram" error "Activadas, pero el temporizador no está en marcha: desactívalas y actívalas otra vez" dvelazquez-alertes.timer "" /dvelazquez/gestio/gestio_alertes.cgi#estat gestio
+	fi
+
 	# ---- Monitor
 	# Inventario de equipos (va con la LAN)
 	declare -A EQ=()

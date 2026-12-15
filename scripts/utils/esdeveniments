@@ -1,6 +1,7 @@
 #!/bin/bash
-# Registro común de eventos (lo leerán las alertas: Telegram, etc.)
+# Registro común de eventos (lo leen las alertas por Telegram: gestio_alertes)
 # Línea: epoch|origen|nivell(info|avis|error)|text
+# Orígenes: equips, vigila, internet, serveis, ddns, dns, firewall, config, tftp, moduls, arranque
 ESDEV_FITXER=/var/lib/dvelazquez/esdeveniments
 fnc_esdeveniment() {
 	local text=${3//|//}
@@ -13,4 +14,17 @@ fnc_esdeveniment() {
 			tail -n 1000 "$ESDEV_FITXER" > "$ESDEV_FITXER.tmp" && mv "$ESDEV_FITXER.tmp" "$ESDEV_FITXER"
 		fi
 	} 9>"$ESDEV_FITXER.lock"
+}
+
+# Módulo iniciado / detenido (alertas «módulos»): $1 módulo, $2 iniciar | aturar,
+# $3 0 = ha quedado como se pedía (se devuelve tal cual)
+fnc_esdeveniment_modul() {
+	local m=${1^^}
+	case "$2:$3" in
+	iniciar:0) fnc_esdeveniment moduls info "Módulo $m iniciado" ;;
+	iniciar:*) fnc_esdeveniment moduls error "Módulo $m: no se ha podido iniciar" ;;
+	aturar:0) fnc_esdeveniment moduls info "Módulo $m detenido" ;;
+	*) fnc_esdeveniment moduls error "Módulo $m: no se ha podido detener" ;;
+	esac
+	return "${3:-0}"
 }

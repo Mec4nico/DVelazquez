@@ -1,0 +1,1533 @@
+#!/bin/bash
+
+######################################################################
+###  Gestión interna: alertas por Telegram
+######################################################################
+#
+# El router manda un mensaje de Telegram cuando pasa algo importante. Lee el
+# registro común de eventos (scripts/utils/esdeveniments) y, además, vigila
+# por su cuenta:
+#   - los servicios de INICIO → Servicios (config serveis): pasa a Error /
+#     vuelve a la normalidad
+#   - ¿hay Internet? (lo que dice Monitor → Vigilancia de sus objetivos de Internet)
+#   - las IPs que bloquea solo el firewall (conjunto auto4 de nftables)
+# Estos tres se apuntan también en el registro común (orígenes serveis,
+# internet y firewall), así todo pasa por el mismo camino.
+#
+# Camino de un evento: se clasifica (tipo de aviso), se descarta si ese tipo
+# está desactivado o se repite (mismo tipo y mismo equipo / objetivo / IP en
+# los últimos minutos), espera unos segundos para juntarse con otros (un solo
+# mensaje), pasa por las horas de silencio y el límite de mensajes por hora y
+# acaba en la cola de envío. Si no hay conexión, los mensajes esperan en la
+# cola (con su hora) y al volver se mandan juntos diciendo cuánto ha durado.
+#
+# Envío: un temporizador (unidad transitoria dvelazquez-alertes.timer) cada
+# INTERVAL segundos ejecuta «processar auto» directamente (no por el puerto
+# 1234: no llena el DEBUG-LOG). Va siempre que esté activado, con o sin WAN.
+#
+# La configuración está en alertes.conf (se lee sin ejecutarlo; Guardar Config
+# y paquete del TFTP). El token del bot está aparte, en
+# /etc/dvelazquez/alertes/token (solo root): ni en el paquete ni en el
+# DEBUG-LOG ni en la página. La URL de la API lleva el token
+# (https://api.telegram.org/bot<TOKEN>/método): se le pasa a curl por stdin
+# (-K -), nunca en sus argumentos.
+#
+# Datos: /var/lib/dvelazquez/alertes (cola, historial, posición en el
+# registro de eventos, últimos estados...), solo root y con tamaño acotado.
+#
+# Órdenes (gestio alertes ...):
+#   mostrar                         configuración (clave|valor, desti|id|etiqueta, ev|tipo|...)
+#   guardar <clave=valor>...        cambia parámetros (ev_<tipo>=0/1,nivel,minutos; nom=%XX; token=%XX)
+#   token <%XX> | token esborrar    cambia / borra el token del bot
+#   destinatari afegir <id> <etiqueta%XX> | destinatari esborrar <id>
+#   buscar                          chats que han escrito al bot (getUpdates): chat|id|tipo|nombre|usuario
+#   comprovar                       comprueba el token (getMe): bot|usuario|nombre
+#   provar                          manda un mensaje de prueba a todos los destinatarios
+#   diari                           manda ahora el resumen diario
+#   activar | desactivar            enciende / apaga (se guarda en alertes.conf)
+#   aplicar | aturar                arranca o para el temporizador según la configuración / lo para
+#   estat                           clave|valor del estado
+#   historial [n]                   últimos envíos: fecha|aviso|chat|etiqueta|ok/error/descartat|detalle
+#   cua buidar                      vacía la cola de envío
+#   processar [auto]                una ronda (la del temporizador es «auto»)
+#   esdeveniment <origen> <nivel> <texto%XX>
+#                                   apunta un evento en el registro común (pruebas, avisos propios)
+
+source "$DIR_SCRIPTS/utils/esdeveniments"
+
+ALERTES_CONF="${ALERTES_CONF:-$DIR_SCRIPTS/gestio/alertes.conf}"
+ALERTES_DIR_SECRET="${ALERTES_DIR_SECRET:-/etc/dvelazquez/alertes}"
+ALERTES_TOKEN="$ALERTES_DIR_SECRET/token"
+ALERTES_DIR="${ALERTES_DIR:-/var/lib/dvelazquez/alertes}"
+ALERTES_UNITAT="dvelazquez-alertes"
+ALERTES_BLOQUEIG="${ALERTES_BLOQUEIG:-/run/dvelazquez/alertes.lock}"
+ALERTES_URL_API="https://api.telegram.org"
+ALERTES_SERVEIS=""                       # pruebas: lista de servicios simulada
+ALERTES_MAX_DESTI=5
+ALERTES_MAX_MISSATGE=3500                # bytes del texto (Telegram admite 4096 caracteres)
+ALERTES_HISTORIAL_MAX=50
+# Pruebas del laboratorio: un archivo de root en /run (que nadie más pueda
+# escribir) puede apuntar a una API simulada (solo estas claves; no se ejecuta)
+ALERTES_PROVES="/run/dvelazquez/alertes_proves"
+if [ -f "$ALERTES_PROVES" ] && [ "$(stat -c %u "$ALERTES_PROVES")" = 0 ] && [ $((8#$(stat -c %a "$ALERTES_PROVES") & 8#022)) = 0 ]; then
+	while IFS='=' read -r _k _v; do
+		case "$_k" in
+		URL_API) [[ "$_v" =~ ^https?://[A-Za-z0-9.:/_-]+$ ]] && ALERTES_URL_API=${_v%/} ;;
+		SERVEIS) [[ "$_v" =~ ^/run/dvelazquez/[A-Za-z0-9._-]+$ ]] && ALERTES_SERVEIS=$_v ;;
+		esac
+	done < "$ALERTES_PROVES"
+	unset _k _v
+fi
+
+# Datos
+AL_F_POS="$ALERTES_DIR/posicio"              # inodo|byte del registro de eventos hasta donde se ha leído
+AL_F_DARRERA="$ALERTES_DIR/darrera_linia"    # la última línea leída (para encontrarla si se recorta)
+AL_F_PEND="$ALERTES_DIR/pendents"            # epoch|tipo|texto: esperando para juntarse
+AL_F_RET="$ALERTES_DIR/retinguts"            # retenidos durante las horas de silencio
+AL_F_EXC="$ALERTES_DIR/excedits"             # por encima del límite por hora
+AL_F_CUA="$ALERTES_DIR/cua"                  # id|creado|silencio|nivel|chats|aviso|texto(codificado)
+AL_F_COMPT="$ALERTES_DIR/comptador"          # epoch de cada mensaje (límite por hora)
+AL_F_REP="$ALERTES_DIR/repeticions"          # clave|epoch (sin repetir)
+AL_F_HIST="$ALERTES_DIR/historial"           # fecha|aviso|chat|etiqueta|ok/error/descartat|detalle
+AL_F_SRV="$ALERTES_DIR/serveis"              # id|estado|nombre (última foto de los servicios)
+AL_F_SRV_T="$ALERTES_DIR/serveis_t"
+AL_F_INET="$ALERTES_DIR/internet"            # estado(0/1)|desde
+AL_F_INET_H="$ALERTES_DIR/internet_historial" # epoch|0/1
+AL_F_FW="$ALERTES_DIR/firewall"              # IPs bloqueadas solas por el firewall (última foto)
+AL_F_RECOMPTE="$ALERTES_DIR/recompte"        # epoch|tipo de cada evento (resumen diario)
+AL_F_ESPERA="$ALERTES_DIR/espera"            # epoch hasta el que no se envía (429 retry_after)
+AL_F_SENSE="$ALERTES_DIR/sense_connexio"     # epoch del primer envío sin conexión
+AL_F_ERRORS="$ALERTES_DIR/errors"            # chat|epoch|código|descripción (Telegram rechaza)
+AL_F_DIARI="$ALERTES_DIR/diari"              # epoch del último resumen diario
+AL_F_ID="$ALERTES_DIR/seguent_id"
+
+ALERTES_CLAUS="ACTIU NOM REPETICIO SILENCI_ACTIU SILENCI_INICI SILENCI_FI SILENCI_DIES SILENCI_MODE LIMIT_HORA AGRUPA INFO_SILENCI CUA_ACTIU CUA_HORES CUA_MAX RESUM_ACTIU RESUM_HORA FORMAT_HORA FORMAT_NOM FORMAT_EMOJI INTERVAL"
+declare -A ALERTES_DEFECTE=(
+	[ACTIU]=0 [NOM]="" [REPETICIO]=10 [SILENCI_ACTIU]=0 [SILENCI_INICI]=23:00 [SILENCI_FI]=07:00
+	[SILENCI_DIES]=1234567 [SILENCI_MODE]=critics [LIMIT_HORA]=20 [AGRUPA]=30 [INFO_SILENCI]=1
+	[CUA_ACTIU]=1 [CUA_HORES]=24 [CUA_MAX]=200 [RESUM_ACTIU]=0 [RESUM_HORA]=08:00
+	[FORMAT_HORA]=1 [FORMAT_NOM]=1 [FORMAT_EMOJI]=1 [INTERVAL]=30
+)
+
+# Tipos de aviso: id, activado,nivel,minutos de fábrica, grupo y título
+ALERTES_TIPUS="equip_nou equip_vlan vigila_caigut vigila_degradat vigila_recuperat internet_caigut internet_recuperat servei_error servei_ok ddns_error ddns_ok dns_llistes firewall_bloqueig config_rebutjat tftp_carregat modul_iniciat modul_aturat arranque altres"
+declare -A ALERTES_EV_DEFECTE=(
+	[equip_nou]="1,avis," [equip_vlan]="1,avis," [vigila_caigut]="1,critic," [vigila_degradat]="1,avis,"
+	[vigila_recuperat]="1,info," [internet_caigut]="1,critic," [internet_recuperat]="1,info,"
+	[servei_error]="1,avis," [servei_ok]="1,info," [ddns_error]="1,avis," [ddns_ok]="1,info,"
+	[dns_llistes]="1,avis," [firewall_bloqueig]="1,avis," [config_rebutjat]="1,avis," [tftp_carregat]="1,avis,"
+	[modul_iniciat]="0,info," [modul_aturat]="0,info," [arranque]="1,info," [altres]="0,info,"
+)
+declare -A ALERTES_EV_TITOL=(
+	[equip_nou]="Equipo nuevo en la red" [equip_vlan]="Equipo aprobado visto en otra VLAN"
+	[vigila_caigut]="Vigilancia: objetivo caído" [vigila_degradat]="Vigilancia: objetivo degradado"
+	[vigila_recuperat]="Vigilancia: objetivo recuperado" [internet_caigut]="Sin Internet"
+	[internet_recuperat]="Internet recuperado" [servei_error]="Servicio en Error"
+	[servei_ok]="Servicio normal otra vez" [ddns_error]="DNS dinámico: falla la actualización"
+	[ddns_ok]="DNS dinámico: se recupera" [dns_llistes]="DNS local: falla la descarga de listas"
+	[firewall_bloqueig]="Firewall: IP bloqueada automáticamente" [config_rebutjat]="Paquete de configuración rechazado"
+	[tftp_carregat]="Configuración cargada por TFTP" [modul_iniciat]="Módulo iniciado"
+	[modul_aturat]="Módulo detenido" [arranque]="Arranque del router" [altres]="Otro evento del registro"
+)
+declare -A ALERTES_EV_GRUP=(
+	[equip_nou]=Equipos [equip_vlan]=Equipos [vigila_caigut]=Vigilancia [vigila_degradat]=Vigilancia
+	[vigila_recuperat]=Vigilancia [internet_caigut]=Internet [internet_recuperat]=Internet
+	[servei_error]=Servicios [servei_ok]=Servicios [ddns_error]="DNS" [ddns_ok]="DNS" [dns_llistes]="DNS"
+	[firewall_bloqueig]=Firewall [config_rebutjat]="Configuración" [tftp_carregat]="Configuración"
+	[modul_iniciat]=Sistema [modul_aturat]=Sistema [arranque]=Sistema [altres]=Otros
+)
+
+######################################################################
+###  Utilidades
+######################################################################
+
+# Texto sin codificar de un valor %XX
+fnc_alertes_decodifica() {
+	printf '%b' "${1//%/\\x}"
+}
+
+# Forma canónica para alertes.conf: letras, cifras y . _ - tal cual; el resto %XX
+fnc_alertes_codifica() {
+	local h c out=""
+	for h in $(printf '%s' "$1" | od -An -tx1 -v); do
+		case "$h" in
+		3[0-9] | 4[1-9a-f] | 5[0-9a] | 6[1-9a-f] | 7[0-9a] | 2d | 2e | 5f)
+			printf -v c "\\x$h"; out+=$c ;;
+		*) out+="%${h^^}" ;;
+		esac
+	done
+	printf '%s' "$out"
+}
+
+# Una línea para los archivos de datos (sin | ni saltos de línea) y al revés
+fnc_alertes_cod_linia() {
+	local s=${1//%/%25}
+	s=${s//\\/%5C}; s=${s//|/%7C}; s=${s//$'\r'/}; s=${s//$'\t'/%09}; s=${s//$'\n'/%0A}
+	printf '%s' "$s"
+}
+fnc_alertes_dec_linia() {
+	printf '%b' "${1//%/\\x}"
+}
+
+# Texto de un usuario o de un evento para un mensaje HTML de Telegram: & < >
+# (con sed: en bash 5.2 el «&» de ${var//patrón/sustitución} es el texto encontrado)
+fnc_alertes_esc() {
+	printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'
+}
+
+# Valor entre comillas para un archivo de configuración de curl (-K)
+fnc_alertes_k() {
+	local s=${1//\\/\\\\}
+	s=${s//\"/\\\"}; s=${s//$'\r'/}; s=${s//$'\t'/\\t}; s=${s//$'\n'/\\n}
+	printf '%s' "$s"
+}
+
+fnc_alertes_data() {
+	[[ "$1" =~ ^[0-9]+$ ]] && date -d "@$1" "${2:-+%d/%m/%Y %H:%M:%S}" 2>/dev/null
+}
+
+fnc_alertes_durada() {
+	local s=$1
+	[[ "$s" =~ ^[0-9]+$ ]] || { echo "?"; return; }
+	if [ "$s" -lt 60 ]; then echo "$s s"
+	elif [ "$s" -lt 3600 ]; then echo "$((s / 60)) min"
+	elif [ "$s" -lt 86400 ]; then echo "$((s / 3600)) h $((s % 3600 / 60)) min"
+	else echo "$((s / 86400)) d $((s % 86400 / 3600)) h"; fi
+}
+
+# Texto de una persona (ya descodificado): 1-$2 caracteres UTF-8, sin | ni \ ni de control
+fnc_alertes_text_valid() {
+	local LC_ALL=C.UTF-8 s="$1" max="${2:-40}"
+	[ -n "$s" ] && [ "${#s}" -le "$max" ] && [[ "$s" != *"|"* ]] && [[ "$s" != *\\* ]] &&
+		! [[ "$s" =~ [[:cntrl:]] ]] && [[ "$s" =~ [^[:space:]] ]] &&
+		printf '%s' "$s" | iconv -f UTF-8 -t UTF-8 >/dev/null 2>&1
+}
+
+fnc_alertes_nivell_n() {
+	case "$1" in critic) echo 3 ;; avis) echo 2 ;; *) echo 1 ;; esac
+}
+fnc_alertes_emoji() {
+	case "$1" in critic) printf '\xf0\x9f\x9a\xa8' ;; avis) printf '\xe2\x9a\xa0\xef\xb8\x8f' ;; *) printf '\xe2\x84\xb9\xef\xb8\x8f' ;; esac
+}
+fnc_alertes_text_nivell() {
+	case "$1" in critic) echo "crítico" ;; avis) echo "aviso" ;; *) echo "info" ;; esac
+}
+
+######################################################################
+###  Validaciones
+######################################################################
+
+fnc_alertes_num() {
+	# $1 valor, $2 mínimo, $3 máximo
+	[[ "$1" =~ ^(0|[1-9][0-9]{0,4})$ ]] && [ "$1" -ge "$2" ] && [ "$1" -le "$3" ]
+}
+
+fnc_alertes_valida() {
+	local v="$2"
+	case "$1" in
+	ACTIU | SILENCI_ACTIU | INFO_SILENCI | CUA_ACTIU | RESUM_ACTIU | FORMAT_HORA | FORMAT_NOM | FORMAT_EMOJI) [[ "$v" =~ ^[01]$ ]] ;;
+	NOM) [ -z "$v" ] || { [[ "$v" =~ ^[A-Za-z0-9%._-]{1,240}$ ]] && fnc_alertes_text_valid "$(fnc_alertes_decodifica "$v")" 40; } ;;
+	REPETICIO) fnc_alertes_num "$v" 0 1440 ;;
+	SILENCI_INICI | SILENCI_FI | RESUM_HORA) [[ "$v" =~ ^([01][0-9]|2[0-3]):[0-5][0-9]$ ]] ;;
+	SILENCI_DIES) [[ "$v" =~ ^1?2?3?4?5?6?7?$ ]] && [ -n "$v" ] ;;
+	SILENCI_MODE) [[ "$v" =~ ^(silenci|guardar|critics)$ ]] ;;
+	LIMIT_HORA) fnc_alertes_num "$v" 1 200 ;;
+	AGRUPA) fnc_alertes_num "$v" 0 600 ;;
+	CUA_HORES) fnc_alertes_num "$v" 1 168 ;;
+	CUA_MAX) fnc_alertes_num "$v" 10 1000 ;;
+	INTERVAL) fnc_alertes_num "$v" 10 300 ;;
+	*) return 1 ;;
+	esac
+}
+
+fnc_alertes_text_error() {
+	case "$1" in
+	ACTIU | SILENCI_ACTIU | INFO_SILENCI | CUA_ACTIU | RESUM_ACTIU | FORMAT_HORA | FORMAT_NOM | FORMAT_EMOJI) echo "debe ser 0 o 1" ;;
+	NOM) echo "nombre no válido (1-40 caracteres, sin | ni \\)" ;;
+	REPETICIO) echo "de 0 a 1440 minutos" ;;
+	SILENCI_INICI | SILENCI_FI | RESUM_HORA) echo "hora no válida (HH:MM, p. ej. 23:00)" ;;
+	SILENCI_DIES) echo "días no válidos (cifras de 1 = lunes a 7 = domingo, al menos uno)" ;;
+	SILENCI_MODE) echo "debe ser silenci, guardar o critics" ;;
+	LIMIT_HORA) echo "de 1 a 200 mensajes por hora" ;;
+	AGRUPA) echo "de 0 a 600 segundos" ;;
+	CUA_HORES) echo "de 1 a 168 horas" ;;
+	CUA_MAX) echo "de 10 a 1000 mensajes" ;;
+	INTERVAL) echo "de 10 a 300 segundos" ;;
+	*) echo "clave desconocida" ;;
+	esac
+}
+
+# activado,nivel,minutos (vacío = el general)
+fnc_alertes_valida_ev() {
+	[[ "$1" =~ ^([01]),(info|avis|critic),(0|[1-9][0-9]{0,3})?$ ]] || return 1
+	[ -z "${BASH_REMATCH[3]}" ] || [ "${BASH_REMATCH[3]}" -le 1440 ]
+}
+
+fnc_alertes_chat_valid() {
+	[[ "$1" =~ ^-?[1-9][0-9]{0,19}$ ]]
+}
+
+fnc_alertes_token_valid() {
+	[[ "$1" =~ ^[0-9]{5,15}:[A-Za-z0-9_-]{30,50}$ ]]
+}
+
+# id,etiqueta(%XX) de alertes.conf: escribe el error y devuelve 1
+fnc_alertes_desti_valid() {
+	local id et
+	[[ "$1" =~ ^(-?[0-9]{1,20}),([A-Za-z0-9%._-]{1,240})$ ]] || { echo "formato no válido (chat_id,etiqueta)"; return 1; }
+	id=${BASH_REMATCH[1]}; et=${BASH_REMATCH[2]}
+	fnc_alertes_chat_valid "$id" || { echo "chat_id no válido: $id"; return 1; }
+	fnc_alertes_text_valid "$(fnc_alertes_decodifica "$et")" 40 || { echo "etiqueta no válida (1-40 caracteres, sin | ni \\)"; return 1; }
+}
+
+######################################################################
+###  Configuración (alertes.conf) y token
+######################################################################
+
+# Carga ALC[clave], ALC_EV[tipo] y los destinatarios (AL_DESTI, AL_ETIQ ya descodificada)
+fnc_alertes_llegir_conf() {
+	local fitxer="${1:-$ALERTES_CONF}" linia clau v t id et
+	declare -gA ALC=() ALC_EV=()
+	AL_DESTI=(); AL_ETIQ=()
+	for clau in $ALERTES_CLAUS; do ALC[$clau]="${ALERTES_DEFECTE[$clau]}"; done
+	for t in $ALERTES_TIPUS; do ALC_EV[$t]="${ALERTES_EV_DEFECTE[$t]}"; done
+	[ -f "$fitxer" ] || return 0
+	while IFS= read -r linia || [ -n "$linia" ]; do
+		linia=${linia%$'\r'}
+		[[ "$linia" =~ ^ALERTES_([A-Z_]+)=([A-Za-z0-9%.,:_-]*)$ ]] || continue
+		clau=${BASH_REMATCH[1]}; v=${BASH_REMATCH[2]}
+		if [ "$clau" = DESTI ]; then
+			fnc_alertes_desti_valid "$v" >/dev/null || continue
+			id=${v%%,*}; et=${v#*,}
+			[ "${#AL_DESTI[@]}" -lt "$ALERTES_MAX_DESTI" ] || continue
+			[[ " ${AL_DESTI[*]} " == *" $id "* ]] && continue
+			AL_DESTI+=("$id"); AL_ETIQ+=("$(fnc_alertes_decodifica "$et")")
+		elif [[ "$clau" == EV_* ]]; then
+			t=${clau#EV_}; t=${t,,}
+			[[ " $ALERTES_TIPUS " == *" $t "* ]] && fnc_alertes_valida_ev "$v" && ALC_EV[$t]="$v"
+		elif [[ " $ALERTES_CLAUS " == *" $clau "* ]]; then
+			fnc_alertes_valida "$clau" "$v" && ALC[$clau]="$v"
+		fi
+	done < "$fitxer"
+	return 0
+}
+
+# Comprueba un alertes.conf de fuera (paquete importado)
+fnc_alertes_conf_valida() {
+	local linia clau v t n=0 ids=" " err
+	while IFS= read -r linia || [ -n "$linia" ]; do
+		[[ "$linia" =~ ^[[:space:]]*(#.*)?$ ]] && continue
+		[[ "$linia" =~ ^ALERTES_([A-Z_]+)=([A-Za-z0-9%.,:_-]*)$ ]] || { echo "línea no válida: ${linia:0:60}"; return 1; }
+		clau=${BASH_REMATCH[1]}; v=${BASH_REMATCH[2]}
+		if [ "$clau" = DESTI ]; then
+			n=$((n + 1))
+			[ "$n" -le "$ALERTES_MAX_DESTI" ] || { echo "más de $ALERTES_MAX_DESTI destinatarios"; return 1; }
+			err=$(fnc_alertes_desti_valid "$v") || { echo "ALERTES_DESTI: $err"; return 1; }
+			[[ "$ids" == *" ${v%%,*} "* ]] && { echo "destinatario repetido: ${v%%,*}"; return 1; }
+			ids+="${v%%,*} "
+		elif [[ "$clau" == EV_* ]]; then
+			t=${clau#EV_}; t=${t,,}
+			[[ " $ALERTES_TIPUS " == *" $t "* ]] || { echo "tipo de aviso desconocido: ALERTES_$clau"; return 1; }
+			fnc_alertes_valida_ev "$v" || { echo "ALERTES_$clau: debe ser 0/1,info|avis|critic,minutos"; return 1; }
+		else
+			[[ " $ALERTES_CLAUS " == *" $clau "* ]] || { echo "clave desconocida: ALERTES_$clau"; return 1; }
+			fnc_alertes_valida "$clau" "$v" || { echo "ALERTES_$clau: $(fnc_alertes_text_error "$clau")"; return 1; }
+		fi
+	done < "$1"
+}
+
+fnc_alertes_escriure_conf() {
+	local clau tmp i t
+	mkdir -p "${ALERTES_CONF%/*}"
+	tmp=$(mktemp "$ALERTES_CONF.XXXXXX")
+	{
+		echo "# Gestión interna → Alertas por Telegram (se guarda desde la web; se lee sin ejecutarlo)"
+		echo "# NOM: nombre del router en los mensajes (%XX; vacío = DVelázquez + nombre del PC)"
+		echo "# DESTI=chat_id,etiqueta (%XX), hasta 5 · REPETICIO: minutos sin repetir el mismo aviso"
+		echo "# SILENCI_*: horas de silencio (INICI-FI, DIES 1=lunes..7=domingo, MODE silenci | guardar | critics)"
+		echo "# LIMIT_HORA: mensajes por hora · AGRUPA: segundos para juntar avisos (0 = no) · INFO_SILENCI: nivel info sin sonido"
+		echo "# CUA_*: cola sin conexión (HORES máximo en cola, MAX mensajes) · RESUM_*: resumen diario · INTERVAL: segundos entre comprobaciones"
+		echo "# EV_<TIPO>=activado(0/1),nivel(info|avis|critic),minutos sin repetir (vacío = REPETICIO)"
+		echo "# El token del bot está aparte (/etc/dvelazquez/alertes/token)"
+		for clau in $ALERTES_CLAUS; do
+			echo "ALERTES_$clau=${ALC[$clau]}"
+		done
+		for i in "${!AL_DESTI[@]}"; do
+			echo "ALERTES_DESTI=${AL_DESTI[$i]},$(fnc_alertes_codifica "${AL_ETIQ[$i]}")"
+		done
+		for t in $ALERTES_TIPUS; do
+			echo "ALERTES_EV_${t^^}=${ALC_EV[$t]}"
+		done
+	} > "$tmp"
+	chmod 644 "$tmp"
+	mv "$tmp" "$ALERTES_CONF"
+}
+
+fnc_alertes_te_token() {
+	[ -s "$ALERTES_TOKEN" ]
+}
+
+# Nombre del router en los mensajes
+fnc_alertes_nom() {
+	if [ -n "${ALC[NOM]}" ]; then
+		fnc_alertes_decodifica "${ALC[NOM]}"
+	else
+		echo "DVelázquez $(cat /proc/sys/kernel/hostname 2>/dev/null || hostname)"
+	fi
+}
+
+fnc_alertes_etiqueta() {
+	local i
+	for i in "${!AL_DESTI[@]}"; do
+		[ "${AL_DESTI[$i]}" = "$1" ] && { printf '%s' "${AL_ETIQ[$i]}"; return; }
+	done
+}
+
+# Lo que falta para poder enviar (vacío si nada)
+fnc_alertes_falta() {
+	fnc_alertes_te_token || { echo "falta el token del bot"; return; }
+	[ "${#AL_DESTI[@]}" -gt 0 ] || { echo "falta algún destinatario (chat_id)"; return; }
+}
+
+# Guarda el token (ya descodificado y validado)
+fnc_alertes_desa_token() {
+	(umask 077 && mkdir -p "$ALERTES_DIR_SECRET" && printf '%s\n' "$1" > "$ALERTES_TOKEN.tmp" && mv -f "$ALERTES_TOKEN.tmp" "$ALERTES_TOKEN")
+	chmod 700 "$ALERTES_DIR_SECRET"; chmod 600 "$ALERTES_TOKEN"
+	# Con otro bot los errores anteriores ya no cuentan
+	rm -f "$AL_F_ERRORS" "$AL_F_ESPERA"
+}
+
+######################################################################
+###  Mostrar / guardar
+######################################################################
+
+fnc_alertes_mostrar() {
+	local clau i t on niv min
+	fnc_alertes_llegir_conf
+	for clau in $ALERTES_CLAUS; do
+		if [ "$clau" = NOM ]; then echo "nom|$(fnc_alertes_decodifica "${ALC[NOM]}")"
+		else echo "${clau,,}|${ALC[$clau]}"; fi
+	done
+	echo "nom_efectiu|$(fnc_alertes_nom)"
+	fnc_alertes_te_token && echo "token|1" || echo "token|0"
+	for i in "${!AL_DESTI[@]}"; do echo "desti|${AL_DESTI[$i]}|${AL_ETIQ[$i]}"; done
+	for t in $ALERTES_TIPUS; do
+		IFS=, read -r on niv min <<< "${ALC_EV[$t]}"
+		echo "ev|$t|$on|$niv|$min|${ALERTES_EV_TITOL[$t]}|${ALERTES_EV_GRUP[$t]}"
+	done
+}
+
+fnc_alertes_guardar() {
+	local parell clau v t token="" nou_token=0 resum_ant
+	[ $# -gt 0 ] || { echo "Error: falta clave=valor (claves: ${ALERTES_CLAUS,,} ev_<tipo> token)"; return 1; }
+	fnc_alertes_llegir_conf
+	resum_ant=${ALC[RESUM_ACTIU]}
+	for parell in "$@"; do
+		[[ "$parell" == *=* ]] || { echo "Error: '$parell' no es clave=valor"; return 1; }
+		clau=${parell%%=*}; v=${parell#*=}
+		if [ "$clau" = token ]; then
+			[ -z "$v" ] && continue
+			token=$(fnc_alertes_decodifica "$v")
+			fnc_alertes_token_valid "$token" || { token=""; echo "Error: token no válido: es como 123456789:AAH... (te lo da @BotFather)"; return 1; }
+			nou_token=1
+			continue
+		fi
+		if [[ "$clau" == ev_* ]]; then
+			t=${clau#ev_}
+			[[ " $ALERTES_TIPUS " == *" $t "* ]] || { echo "Error: tipo de aviso desconocido: $t"; return 1; }
+			fnc_alertes_valida_ev "$v" || { echo "Error: $clau: debe ser 0/1,info|avis|critic,minutos (0-1440, vacío = el general)"; return 1; }
+			ALC_EV[$t]="$v"
+			continue
+		fi
+		clau=${clau^^}
+		[[ " $ALERTES_CLAUS " == *" $clau "* ]] && [ "$clau" != ACTIU ] || { echo "Error: clave desconocida: ${clau,,}"; return 1; }
+		[ "$clau" = NOM ] && [ -n "$v" ] && v=$(fnc_alertes_codifica "$(fnc_alertes_decodifica "$v")")
+		# Días: en orden y sin repetir (7123 → 1237)
+		[ "$clau" = SILENCI_DIES ] && [[ "$v" =~ ^[1-7]{1,7}$ ]] && v=$(grep -o . <<< "$v" | sort -u | tr -d '\n')
+		fnc_alertes_valida "$clau" "$v" || { echo "Error: ${clau,,}: $(fnc_alertes_text_error "$clau")"; return 1; }
+		ALC[$clau]="$v"
+	done
+	[ "$nou_token" = 1 ] && fnc_alertes_desa_token "$token"
+	token=""
+	fnc_alertes_escriure_conf
+	# Resumen diario recién activado: el primero, a la hora que toque (no ahora)
+	if [ "$resum_ant" != 1 ] && [ "${ALC[RESUM_ACTIU]}" = 1 ]; then
+		mkdir -p "$ALERTES_DIR" && date +%s > "$AL_F_DIARI"
+	fi
+	echo "OK Configuración de las alertas guardada$([ "$nou_token" = 1 ] && echo " (token cambiado)")"
+	[ "${ALC[ACTIU]}" = 1 ] && fnc_alertes_aplicar | grep -v '^Alertas activas'
+	return 0
+}
+
+# token <%XX> | token esborrar
+fnc_alertes_token() {
+	local token
+	[ -n "$1" ] || { echo "Error: falta el token (codificado %XX) o «esborrar»"; return 1; }
+	fnc_alertes_llegir_conf
+	if [ "$1" = esborrar ]; then
+		rm -f "$ALERTES_TOKEN" "$AL_F_ERRORS"
+		echo "OK Token borrado"
+		[ "${ALC[ACTIU]}" = 1 ] && { ALC[ACTIU]=0; fnc_alertes_escriure_conf; fnc_alertes_aturar; echo "Alertas desactivadas: no hay token"; }
+		return 0
+	fi
+	token=$(fnc_alertes_decodifica "$1")
+	fnc_alertes_token_valid "$token" || { token=""; echo "Error: token no válido: es como 123456789:AAH... (te lo da @BotFather)"; return 1; }
+	fnc_alertes_desa_token "$token"
+	token=""
+	echo "OK Token del bot guardado"
+}
+
+# destinatari afegir <id> <etiqueta%XX> | destinatari esborrar <id>
+fnc_alertes_destinatari() {
+	local accio="$1" id="$2" et i nous_d=() nous_e=() trobat=0
+	fnc_alertes_llegir_conf
+	case "$accio" in
+	afegir)
+		fnc_alertes_chat_valid "$id" || { echo "Error: chat_id no válido (un número, negativo para grupos)"; return 1; }
+		[[ "$3" =~ ^[A-Za-z0-9%._-]{1,240}$ ]] || { echo "Error: falta la etiqueta (codificada %XX)"; return 1; }
+		et=$(fnc_alertes_decodifica "$3")
+		fnc_alertes_text_valid "$et" 40 || { echo "Error: etiqueta no válida (1-40 caracteres, sin | ni \\)"; return 1; }
+		[[ " ${AL_DESTI[*]} " == *" $id "* ]] && { echo "Error: el chat $id ya está en la lista"; return 1; }
+		[ "${#AL_DESTI[@]}" -lt "$ALERTES_MAX_DESTI" ] || { echo "Error: como mucho $ALERTES_MAX_DESTI destinatarios"; return 1; }
+		AL_DESTI+=("$id"); AL_ETIQ+=("$et")
+		fnc_alertes_escriure_conf
+		echo "OK Destinatario añadido: $et ($id)"
+		;;
+	esborrar)
+		for i in "${!AL_DESTI[@]}"; do
+			if [ "${AL_DESTI[$i]}" = "$id" ]; then trobat=1; continue; fi
+			nous_d+=("${AL_DESTI[$i]}"); nous_e+=("${AL_ETIQ[$i]}")
+		done
+		[ "$trobat" = 1 ] || { echo "Error: el chat ${id:0:24} no está en la lista"; return 1; }
+		AL_DESTI=("${nous_d[@]}"); AL_ETIQ=("${nous_e[@]}")
+		fnc_alertes_escriure_conf
+		fnc_alertes_error_chat "$id"
+		echo "OK Destinatario quitado ($id)"
+		if [ "${ALC[ACTIU]}" = 1 ] && [ "${#AL_DESTI[@]}" -eq 0 ]; then
+			ALC[ACTIU]=0; fnc_alertes_escriure_conf; fnc_alertes_aturar
+			echo "Alertas desactivadas: no queda ningún destinatario"
+		fi
+		;;
+	*) echo "Error: falta [ afegir <id> <etiqueta> | esborrar <id> ]"; return 1 ;;
+	esac
+}
+
+######################################################################
+###  API de Telegram
+######################################################################
+
+# Llama a un método: escribe el código de curl en la primera línea y después la
+# respuesta. La URL (lleva el token) y los datos van por stdin (-K -)
+fnc_alertes_api() {
+	local metode="$1" a out rc
+	shift
+	out=$({
+		printf 'url = "%s"\n' "$(fnc_alertes_k "$ALERTES_URL_API/bot$(head -n 1 "$ALERTES_TOKEN" 2>/dev/null)/$metode")"
+		for a in "$@"; do printf 'data-urlencode = "%s"\n' "$(fnc_alertes_k "$a")"; done
+	} | curl -s --max-time 20 --connect-timeout 8 -A "DVelazquez/$VERSIO" -K - 2>/dev/null)
+	rc=$?
+	printf '%s\n%s' "$rc" "$out"
+}
+
+# Lee la respuesta JSON (no es de fiar: python3 sin ejecutar nada de ella)
+#   ok|...  o  error|código|descripción|retry_after
+fnc_alertes_json() {
+	python3 -I -c '
+import io, json, sys
+sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
+def net(s, n=120):
+    return "".join(c if c.isprintable() and c != "|" else " " for c in str(s))[:n].strip()
+def enter(v):
+    try: return int(v)
+    except (TypeError, ValueError): return 0
+mode = sys.argv[1]
+try:
+    d = json.loads(sys.stdin.buffer.read(1048576).decode("utf-8", "replace") or "null")
+except ValueError:
+    d = None
+if not isinstance(d, dict):
+    print("error|0|respuesta no válida de Telegram|0"); sys.exit()
+if not d.get("ok"):
+    p = d.get("parameters") if isinstance(d.get("parameters"), dict) else {}
+    print("error|%d|%s|%d" % (enter(d.get("error_code")), net(d.get("description", "sin descripción")), enter(p.get("retry_after"))))
+    sys.exit()
+r = d.get("result")
+if mode == "getMe":
+    r = r if isinstance(r, dict) else {}
+    print("ok|%s|%s" % (net(r.get("username", ""), 64), net(r.get("first_name", ""), 64)))
+elif mode == "getUpdates":
+    vistos = []
+    for u in (r if isinstance(r, list) else [])[-100:]:
+        if not isinstance(u, dict): continue
+        for k in ("message", "edited_message", "channel_post", "my_chat_member", "chat_member", "callback_query"):
+            m = u.get(k)
+            if not isinstance(m, dict): continue
+            if k == "callback_query": m = m.get("message") if isinstance(m.get("message"), dict) else {}
+            c = m.get("chat")
+            if not isinstance(c, dict): continue
+            i = c.get("id")
+            if not isinstance(i, int) or i in vistos: continue
+            vistos.append(i)
+            nom = c.get("title") or " ".join(x for x in (c.get("first_name"), c.get("last_name")) if isinstance(x, str))
+            print("chat|%d|%s|%s|%s" % (i, net(c.get("type", ""), 20), net(nom, 64), net(c.get("username", ""), 64)))
+    print("ok")
+else:
+    print("ok")
+' "$1" 2>/dev/null || echo "error|0|no se ha podido leer la respuesta|0"
+}
+
+# Explicación de los errores de Telegram más corrientes
+fnc_alertes_text_codi() {
+	case "$1" in
+	401) echo " (el token no es válido: revísalo o crea otro con @BotFather)" ;;
+	400) [[ "$2" == *"chat not found"* ]] && echo " (el chat_id no existe o esa persona no ha pulsado Iniciar en el bot)" ;;
+	403) echo " (el bot está bloqueado o lo han echado del grupo)" ;;
+	404) echo " (dirección de la API no válida: revisa el token)" ;;
+	409) echo " (el bot tiene un webhook: bórralo con deleteWebhook)" ;;
+	esac
+}
+
+# Un mensaje a un chat: ok | permanent|código|desc | espera|segundos|desc | temporal|desc
+fnc_alertes_envia_un() {
+	local chat="$1" sil="$2" text="$3" resp rc body st codi desc ra args
+	args=("chat_id=$chat" "text=$text" "parse_mode=HTML" "disable_web_page_preview=true")
+	[ "$sil" = 1 ] && args+=("disable_notification=true")
+	resp=$(fnc_alertes_api sendMessage "${args[@]}")
+	rc=$(head -n 1 <<< "$resp")
+	body=$(tail -n +2 <<< "$resp")
+	if [ "$rc" != 0 ]; then
+		echo "temporal|sin conexión con Telegram (curl $rc)"
+		return
+	fi
+	IFS='|' read -r st codi desc ra <<< "$(fnc_alertes_json sendMessage <<< "$body")"
+	if [ "$st" = ok ]; then echo ok
+	elif [ "$codi" = 429 ]; then
+		[[ "$ra" =~ ^[1-9][0-9]{0,4}$ ]] || ra=30
+		echo "espera|$ra|429 $desc"
+	elif [ "${codi:-0}" -ge 500 ] 2>/dev/null || [ "${codi:-0}" = 0 ]; then echo "temporal|$codi $desc"
+	else echo "permanent|$codi|$codi $desc$(fnc_alertes_text_codi "$codi" "$desc")"
+	fi
+}
+
+# Texto de una línea sin | (para los archivos de datos), como mucho $2 bytes
+fnc_alertes_net() {
+	printf '%s' "$1" | tr '|\n\r' '   ' | head -c "${2:-200}"
+}
+
+# Número de líneas de un archivo (0 si no existe)
+fnc_alertes_n() {
+	local n
+	n=$(grep -c . "$1" 2>/dev/null)
+	echo "${n:-0}"
+}
+
+# Historial: fecha|aviso|chat|etiqueta|ok/error/descartat|detalle
+fnc_alertes_apunta() {
+	local et=""
+	mkdir -p "$ALERTES_DIR"
+	[ -n "$2" ] && et=$(fnc_alertes_etiqueta "$2")
+	printf '%s|%s|%s|%s|%s|%s\n' "$(date +%s)" "$(fnc_alertes_net "$1" 100)" "$2" "$(fnc_alertes_net "$et" 100)" "$3" "$(fnc_alertes_net "$4" 240)" >> "$AL_F_HIST"
+	if [ "$(wc -l < "$AL_F_HIST")" -gt $((ALERTES_HISTORIAL_MAX * 2)) ]; then
+		tail -n "$ALERTES_HISTORIAL_MAX" "$AL_F_HIST" > "$AL_F_HIST.tmp" && mv -f "$AL_F_HIST.tmp" "$AL_F_HIST"
+	fi
+}
+
+# Errores de Telegram por chat (401, 400 chat not found...): para el estado
+fnc_alertes_error_chat() {
+	local chat="$1"
+	if [ -f "$AL_F_ERRORS" ]; then
+		grep -v "^$chat|" "$AL_F_ERRORS" > "$AL_F_ERRORS.tmp"
+		mv -f "$AL_F_ERRORS.tmp" "$AL_F_ERRORS"
+	fi
+	[ -n "$2" ] && echo "$chat|$(date +%s)|$2|$(fnc_alertes_net "$3" 200)" >> "$AL_F_ERRORS"
+	return 0
+}
+
+######################################################################
+###  Comprobar el bot, buscar chats, mensaje de prueba
+######################################################################
+
+fnc_alertes_comprovar() {
+	local resp rc st usu nom codi desc
+	fnc_alertes_te_token || { echo "Error: falta el token del bot: guárdalo primero"; return 1; }
+	command -v curl >/dev/null || { echo "Error: falta curl (sudo apt install curl)"; return 1; }
+	resp=$(fnc_alertes_api getMe)
+	rc=$(head -n 1 <<< "$resp")
+	[ "$rc" = 0 ] || { echo "Error: no se ha podido conectar con Telegram (curl $rc): ¿hay Internet?"; return 1; }
+	IFS='|' read -r st usu nom <<< "$(tail -n +2 <<< "$resp" | fnc_alertes_json getMe)"
+	if [ "$st" = ok ]; then
+		echo "bot|$usu|$nom"
+		echo "OK Bot correcto: @$usu ($nom)"
+	else
+		# Error: código y descripción
+		codi=$usu; desc=${nom%|*}
+		echo "Error: Telegram contesta $codi $desc$(fnc_alertes_text_codi "$codi" "$desc")"
+		return 1
+	fi
+}
+
+fnc_alertes_buscar() {
+	local resp rc r st codi desc n
+	fnc_alertes_te_token || { echo "Error: falta el token del bot: guárdalo primero"; return 1; }
+	command -v curl >/dev/null || { echo "Error: falta curl (sudo apt install curl)"; return 1; }
+	resp=$(fnc_alertes_api getUpdates "limit=100" "timeout=0")
+	rc=$(head -n 1 <<< "$resp")
+	[ "$rc" = 0 ] || { echo "Error: no se ha podido conectar con Telegram (curl $rc): ¿hay Internet?"; return 1; }
+	r=$(tail -n +2 <<< "$resp" | fnc_alertes_json getUpdates)
+	if [[ "$r" == error* ]]; then
+		IFS='|' read -r st codi desc _ <<< "$r"
+		echo "Error: Telegram contesta $codi $desc$(fnc_alertes_text_codi "$codi" "$desc")"
+		return 1
+	fi
+	grep '^chat|' <<< "$r" | while IFS='|' read -r _ id tipus nom usu; do
+		fnc_alertes_chat_valid "$id" && echo "chat|$id|$tipus|$nom|$usu"
+	done
+	n=$(grep -c '^chat|' <<< "$r")
+	if [ "$n" -gt 0 ]; then
+		echo "OK $n chat(s) han escrito al bot hace poco"
+	else
+		echo "OK Nadie ha escrito al bot hace poco: abre el bot en Telegram, pulsa Iniciar (o escríbele algo; en un grupo, añade el bot y escribe /start) y vuelve a buscar"
+	fi
+}
+
+# Pie de los mensajes: nombre del router y hora (según el formato)
+fnc_alertes_peu() {
+	local p=""
+	[ "${ALC[FORMAT_NOM]}" = 1 ] && p=$(fnc_alertes_esc "$(fnc_alertes_nom)")
+	[ "${ALC[FORMAT_HORA]}" = 1 ] && p+="${p:+ · }$(fnc_alertes_data "$1")"
+	[ -n "$p" ] && printf '\n<i>%s</i>' "$p"
+}
+
+fnc_alertes_provar() {
+	local i chat et r text ok=0 ko=0 codi
+	fnc_alertes_llegir_conf
+	fnc_alertes_te_token || { echo "Error: falta el token del bot"; return 1; }
+	[ "${#AL_DESTI[@]}" -gt 0 ] || { echo "Error: no hay ningún destinatario"; return 1; }
+	command -v curl >/dev/null || { echo "Error: falta curl (sudo apt install curl)"; return 1; }
+	mkdir -p "$ALERTES_DIR"
+	text="$([ "${ALC[FORMAT_EMOJI]}" = 1 ] && printf '\xe2\x9c\x85 ')<b>Mensaje de prueba</b>
+Las alertas de <b>$(fnc_alertes_esc "$(fnc_alertes_nom)")</b> llegan bien a este chat.$(fnc_alertes_peu "$(date +%s)")"
+	for i in "${!AL_DESTI[@]}"; do
+		chat=${AL_DESTI[$i]}; et=${AL_ETIQ[$i]}
+		r=$(fnc_alertes_envia_un "$chat" 0 "$text")
+		case "$r" in
+		ok)
+			ok=$((ok + 1)); echo "Enviado a $et ($chat)"
+			fnc_alertes_apunta "Mensaje de prueba" "$chat" ok ""
+			fnc_alertes_error_chat "$chat"
+			;;
+		permanent*)
+			ko=$((ko + 1)); IFS='|' read -r _ codi r <<< "$r"
+			echo "Error: $et ($chat): $r"
+			fnc_alertes_apunta "Mensaje de prueba" "$chat" error "$r"
+			fnc_alertes_error_chat "$chat" "$codi" "$r"
+			;;
+		espera*)
+			ko=$((ko + 1)); IFS='|' read -r _ codi r <<< "$r"
+			echo "Error: $et ($chat): $r (espera $codi s)"
+			fnc_alertes_apunta "Mensaje de prueba" "$chat" error "$r (espera $codi s)"
+			;;
+		*)
+			ko=$((ko + 1)); echo "Error: $et ($chat): ${r#temporal|}"
+			fnc_alertes_apunta "Mensaje de prueba" "$chat" error "${r#temporal|}"
+			;;
+		esac
+	done
+	if [ "$ko" -eq 0 ]; then echo "OK Mensaje de prueba enviado a $ok destinatario(s)"
+	else echo "Error: el mensaje de prueba ha fallado en $ko de $((ok + ko)) destinatario(s)"; return 1; fi
+}
+
+######################################################################
+###  Temporizador
+######################################################################
+
+fnc_alertes_aturar() {
+	systemctl stop "$ALERTES_UNITAT.timer" "$ALERTES_UNITAT.service" 2>/dev/null
+	systemctl reset-failed "$ALERTES_UNITAT.timer" "$ALERTES_UNITAT.service" 2>/dev/null
+	return 0
+}
+
+fnc_alertes_aplicar() {
+	local falta
+	fnc_alertes_llegir_conf
+	fnc_alertes_aturar
+	if [ "${ALC[ACTIU]}" != 1 ]; then
+		echo "Alertas desactivadas"
+		return 0
+	fi
+	falta=$(fnc_alertes_falta)
+	[ -n "$falta" ] && { echo "Error: alertas sin arrancar: $falta"; return 1; }
+	command -v curl >/dev/null || { echo "Error: falta curl (sudo apt install curl)"; return 1; }
+	mkdir -p "$ALERTES_DIR" && chmod 700 "$ALERTES_DIR"
+	# La primera ronda a los 5 s; después, cada INTERVAL segundos
+	systemd-run --quiet --unit="$ALERTES_UNITAT" \
+		--description="DVelázquez: alertas por Telegram" \
+		--on-active=5s --on-unit-active="${ALC[INTERVAL]}s" --timer-property=AccuracySec=1s \
+		/bin/bash "$DIR_SCRIPTS/gestio/gestio" alertes processar auto
+	if systemctl is-active --quiet "$ALERTES_UNITAT.timer"; then
+		echo "Alertas activas: ${#AL_DESTI[@]} destinatario(s), comprobación cada ${ALC[INTERVAL]} s"
+	else
+		echo "Error: no ha arrancado el temporizador de las alertas"
+		return 1
+	fi
+}
+
+# Empieza a leer el registro de eventos desde el final (lo de antes no se avisa)
+fnc_alertes_posicio_final() {
+	local f="$ESDEV_FITXER"
+	mkdir -p "$ALERTES_DIR"
+	if [ -f "$f" ]; then
+		echo "$(stat -c %i "$f")|$(stat -c %s "$f")" > "$AL_F_POS"
+		tail -n 1 "$f" > "$AL_F_DARRERA"
+	else
+		echo "0|0" > "$AL_F_POS"
+		: > "$AL_F_DARRERA"
+	fi
+}
+
+fnc_alertes_activar() {
+	local falta
+	fnc_alertes_llegir_conf
+	if [ "$1" = 1 ]; then
+		falta=$(fnc_alertes_falta)
+		[ -n "$falta" ] && { echo "Error: no se puede activar: $falta"; return 1; }
+		mkdir -p "$ALERTES_DIR" && chmod 700 "$ALERTES_DIR"
+		# Fotos nuevas de servicios, Internet y firewall: lo de antes no se avisa
+		if [ "${ALC[ACTIU]}" != 1 ]; then
+			fnc_alertes_posicio_final
+			rm -f "$AL_F_SRV" "$AL_F_SRV_T" "$AL_F_INET" "$AL_F_FW" "$AL_F_PEND"
+		fi
+	fi
+	ALC[ACTIU]=$1
+	fnc_alertes_escriure_conf
+	[ "$1" = 1 ] && echo "OK Alertas por Telegram activadas" || echo "OK Alertas por Telegram desactivadas"
+	fnc_alertes_aplicar
+}
+
+######################################################################
+###  Eventos: lectura y clasificación
+######################################################################
+
+# Tipo de aviso y clave para no repetir: escribe «tipo|clave»
+fnc_alertes_classifica() {
+	local origen="$1" nivell="$2" text="$3" tipus=altres clau=""
+	case "$origen" in
+	equips)
+		if [[ "$text" == "Equipo nuevo"* ]]; then tipus=equip_nou
+		elif [[ "$text" == "Equipo aprobado "* ]] && [[ "$text" == *" visto en otra VLAN"* ]]; then tipus=equip_vlan
+		fi
+		[[ "${text,,}" =~ ([0-9a-f]{2}(:[0-9a-f]{2}){5}) ]] && clau=${BASH_REMATCH[1]}
+		;;
+	vigila)
+		case "$text" in
+		"Caído: "*) tipus=vigila_caigut ;;
+		"Degradado: "*) tipus=vigila_degradat ;;
+		"Recuperado"* | "Normal otra vez: "*) tipus=vigila_recuperat ;;
+		esac
+		[[ "$text" =~ \(([0-9]{1,3}(\.[0-9]{1,3}){3}|sin\ IP)\) ]] && clau=${BASH_REMATCH[1]}
+		;;
+	internet)
+		[ "$nivell" = error ] && tipus=internet_caigut || tipus=internet_recuperat
+		clau=internet
+		;;
+	serveis)
+		[ "$nivell" = info ] && tipus=servei_ok || tipus=servei_error
+		[[ "$text" =~ «([^»]{1,80})» ]] && clau=${BASH_REMATCH[1]}
+		;;
+	ddns) [ "$nivell" = info ] && tipus=ddns_ok || tipus=ddns_error; clau=ddns ;;
+	dns) tipus=dns_llistes; clau=dns ;;
+	firewall)
+		tipus=firewall_bloqueig
+		[[ "$text" =~ ([0-9]{1,3}(\.[0-9]{1,3}){3}) ]] && clau=${BASH_REMATCH[1]}
+		;;
+	config) tipus=config_rebutjat; clau=config ;;
+	tftp) tipus=tftp_carregat; clau=tftp ;;
+	moduls)
+		[[ "$text" == *"detenido"* || "$text" == *"detener"* ]] && tipus=modul_aturat || tipus=modul_iniciat
+		[[ "$text" =~ Módulo\ ([A-Z]+) ]] && clau=${BASH_REMATCH[1]}
+		;;
+	arranque) tipus=arranque; clau=arranque ;;
+	esac
+	[ -n "$clau" ] || clau=$(printf '%s' "$origen|$text" | md5sum | cut -c1-16)
+	echo "$tipus|$clau"
+}
+
+# Las líneas nuevas del registro común de eventos (las deja en $1). La posición
+# es inodo + byte; si el archivo se ha recortado (otro inodo) o no cuadra, se
+# busca la última línea leída y se sigue desde ahí
+fnc_alertes_llegeix_nous() {
+	local desti="$1" f="$ESDEV_FITXER" ino mida p_ino="" p_off="" darrera inici n ep
+	: > "$desti"
+	[ -f "$f" ] || return 0
+	{
+		flock -s 9
+		read -r ino mida <<< "$(stat -c '%i %s' "$f")"
+		[ -f "$AL_F_POS" ] && IFS='|' read -r p_ino p_off < "$AL_F_POS"
+		darrera=$(cat "$AL_F_DARRERA" 2>/dev/null)
+		if [ -z "$p_ino" ]; then
+			inici=$mida
+		elif [ "$ino" = "$p_ino" ] && [[ "$p_off" =~ ^[0-9]+$ ]] && [ "$mida" -ge "$p_off" ] &&
+			{ [ "$p_off" = 0 ] || [ "$(head -c "$p_off" "$f" | tail -n 1)" = "$darrera" ]; }; then
+			inici=$p_off
+		else
+			n=""
+			[ -n "$darrera" ] && n=$(grep -nxF -- "$darrera" "$f" | tail -n 1 | cut -d: -f1)
+			if [ -n "$n" ]; then
+				inici=$(head -n "$n" "$f" | wc -c)
+			else
+				# No está (recortado de más): lo posterior a la última fecha leída
+				ep=${darrera%%|*}
+				[[ "$ep" =~ ^[0-9]+$ ]] || ep=0
+				inici=$(LC_ALL=C awk -F'|' -v e="$ep" '$1 + 0 >= e { exit } { b += length($0) + 1 } END { print b + 0 }' "$f")
+			fi
+		fi
+		[ "$inici" -le "$mida" ] || inici=$mida
+		tail -c +"$((inici + 1))" "$f" | head -c "$((mida - inici))" > "$desti"
+		echo "$ino|$mida" > "$AL_F_POS"
+		head -c "$mida" "$f" | tail -n 1 > "$AL_F_DARRERA"
+	} 9>> "$f.lock"
+}
+
+######################################################################
+###  Vigilancia propia: servicios, Internet y firewall
+######################################################################
+
+# Servicios de INICIO → Servicios: pasa a Error / vuelve a la normalidad
+fnc_alertes_vigila_serveis() {
+	local mode="$1" ara llista id nom e ant k
+	local -A ANT=()
+	ara=$(date +%s)
+	if [ "$mode" = auto ] && [ -f "$AL_F_SRV_T" ] && [ $((ara - $(cat "$AL_F_SRV_T" 2>/dev/null || echo 0))) -lt 60 ]; then
+		return 0
+	fi
+	echo "$ara" > "$AL_F_SRV_T"
+	if [ -n "$ALERTES_SERVEIS" ]; then
+		llista=$(cat "$ALERTES_SERVEIS" 2>/dev/null)
+	else
+		llista=$("$DIR_SCRIPTS/config/config" serveis 2>/dev/null)
+	fi
+	[ -n "$llista" ] || return 0
+	if [ -f "$AL_F_SRV" ]; then
+		while IFS='|' read -r id e _; do [ -n "$id" ] && ANT[$id]=$e; done < "$AL_F_SRV"
+		while IFS='|' read -r id nom e k _; do
+			[[ "$id" =~ ^[a-z_]{1,30}$ ]] && [ "$id" != alertes ] || continue
+			ant=${ANT[$id]}
+			[ -n "$ant" ] || continue
+			if [ "$e" = error ] && [ "$ant" != error ]; then
+				fnc_esdeveniment serveis error "Servicio «$nom» en Error: ${k:0:200}"
+			elif [ "$ant" = error ] && [ "$e" != error ] && [ -n "$e" ]; then
+				fnc_esdeveniment serveis info "Servicio «$nom» normal otra vez ($([ "$e" = actiu ] && echo activo || echo inactivo))"
+			fi
+		done <<< "$llista"
+	fi
+	awk -F'|' 'NF >= 3 && $1 ~ /^[a-z_]+$/ { print $1 "|" $3 "|" $2 }' <<< "$llista" > "$AL_F_SRV.tmp" && mv -f "$AL_F_SRV.tmp" "$AL_F_SRV"
+}
+
+# ¿Hay Internet? Lo que dice Monitor → Vigilancia de sus objetivos de Internet
+fnc_alertes_vigila_internet() {
+	local ara r conf inet ant des_de
+	r=$("$DIR_SCRIPTS/monitor/monitor" vigila resum 2>/dev/null)
+	conf=$(sed -n 's/^configurat|//p' <<< "$r")
+	inet=$(sed -n 's/^internet|//p' <<< "$r")
+	[ "$conf" = 1 ] && [[ "$inet" =~ ^[01]$ ]] || return 0
+	ara=$(date +%s)
+	if [ ! -f "$AL_F_INET" ]; then
+		echo "$inet|$ara" > "$AL_F_INET"
+		echo "$ara|$inet" >> "$AL_F_INET_H"
+		return 0
+	fi
+	IFS='|' read -r ant des_de < "$AL_F_INET"
+	[ "$inet" = "$ant" ] && return 0
+	if [ "$inet" = 0 ]; then
+		fnc_esdeveniment internet error "Sin Internet: no responde ningún objetivo de Internet de la vigilancia"
+	else
+		fnc_esdeveniment internet info "Internet recuperado tras $(fnc_alertes_durada $((ara - ${des_de:-$ara}))) sin conexión"
+	fi
+	echo "$inet|$ara" > "$AL_F_INET"
+	echo "$ara|$inet" >> "$AL_F_INET_H"
+}
+
+# IPs que el firewall bloquea solo (conjunto auto4 de la tabla inet dvelazquez)
+fnc_alertes_vigila_firewall() {
+	local actuals ip limit
+	command -v nft >/dev/null || return 0
+	actuals=$(command nft -n list set inet dvelazquez auto4 2>/dev/null | tr -d '\n\t' | grep -oE 'elements = \{[^}]*\}' |
+		grep -oE '([0-9]{1,3}\.){3}[0-9]{1,3}' | sort -u)
+	if [ -f "$AL_F_FW" ]; then
+		limit=$(sed -n 's/^FW_AUTO_LIMIT=\([0-9]\{1,6\}\)$/\1/p' "$DIR_FIREWALL/firewall.conf" 2>/dev/null | tail -n 1)
+		for ip in $actuals; do
+			grep -qxF "$ip" "$AL_F_FW" && continue
+			fnc_esdeveniment firewall avis "IP bloqueada automáticamente por el firewall: $ip (más de ${limit:-?} conexiones nuevas por minuto desde Internet)"
+		done
+	fi
+	printf '%s\n' $actuals > "$AL_F_FW"
+}
+
+######################################################################
+###  Mensajes
+######################################################################
+
+fnc_alertes_en_silenci() {
+	local m ini fin dia
+	[ "${ALC[SILENCI_ACTIU]}" = 1 ] || return 1
+	m=$((10#$(date +%H) * 60 + 10#$(date +%M)))
+	ini=$((10#${ALC[SILENCI_INICI]%:*} * 60 + 10#${ALC[SILENCI_INICI]#*:}))
+	fin=$((10#${ALC[SILENCI_FI]%:*} * 60 + 10#${ALC[SILENCI_FI]#*:}))
+	dia=$(date +%u)
+	if [ "$ini" -eq "$fin" ]; then
+		:                                       # todo el día
+	elif [ "$ini" -lt "$fin" ]; then
+		[ "$m" -ge "$ini" ] && [ "$m" -lt "$fin" ] || return 1
+	elif [ "$m" -ge "$ini" ]; then
+		:                                       # empieza hoy y acaba mañana
+	elif [ "$m" -lt "$fin" ]; then
+		dia=$(( (dia + 5) % 7 + 1 ))            # empezó ayer
+	else
+		return 1
+	fi
+	[[ "${ALC[SILENCI_DIES]}" == *"$dia"* ]]
+}
+
+fnc_alertes_nivell_tipus() {
+	local on niv
+	IFS=, read -r on niv _ <<< "${ALC_EV[$1]}"
+	echo "${niv:-info}"
+}
+
+# Mensajes compuestos en la última hora (límite por hora)
+fnc_alertes_compta_hora() {
+	local ara
+	ara=$(date +%s)
+	[ -f "$AL_F_COMPT" ] || { echo 0; return; }
+	awk -v d=$((ara - 3600)) '$1 + 0 > d { n++ } END { print n + 0 }' "$AL_F_COMPT"
+}
+
+# Texto (HTML) de un mensaje con uno o varios eventos «epoch|tipo|texto».
+# $1 cabecera (vacía: la de siempre). Escribe en COS_TEXT, COS_NIVELL y COS_TITOL
+fnc_alertes_compon() {
+	local cap="$1" l ep tipus text niv n=0 max=1 nn emoji="" linies="" item resta=0 hora
+	shift
+	for l in "$@"; do
+		IFS='|' read -r ep tipus _ <<< "$l"
+		niv=$(fnc_alertes_nivell_tipus "$tipus")
+		nn=$(fnc_alertes_nivell_n "$niv")
+		[ "$nn" -gt "$max" ] && max=$nn
+		n=$((n + 1))
+	done
+	case "$max" in 3) COS_NIVELL=critic ;; 2) COS_NIVELL=avis ;; *) COS_NIVELL=info ;; esac
+	[ "${ALC[FORMAT_EMOJI]}" = 1 ] && emoji="$(fnc_alertes_emoji "$COS_NIVELL") "
+	if [ "$n" -eq 1 ] && [ -z "$cap" ]; then
+		IFS='|' read -r ep tipus text <<< "$1"
+		COS_TITOL=${ALERTES_EV_TITOL[$tipus]}
+		COS_TEXT="$emoji<b>$(fnc_alertes_esc "$COS_TITOL")</b>
+$(fnc_alertes_esc "$text")"
+		return 0
+	fi
+	COS_TITOL=${cap:-$n avisos}
+	for l in "$@"; do
+		IFS='|' read -r ep tipus text <<< "$l"
+		niv=$(fnc_alertes_nivell_tipus "$tipus")
+		hora=""
+		if [ "${ALC[FORMAT_HORA]}" = 1 ]; then
+			if [ "$(fnc_alertes_data "$ep" +%F)" = "$(date +%F)" ]; then hora="$(fnc_alertes_data "$ep" +%H:%M:%S) "
+			else hora="$(fnc_alertes_data "$ep" '+%d/%m %H:%M') "; fi
+		fi
+		item="• $hora$([ "${ALC[FORMAT_EMOJI]}" = 1 ] && fnc_alertes_emoji "$niv" && printf ' ')<b>$(fnc_alertes_esc "${ALERTES_EV_TITOL[$tipus]}")</b>: $(fnc_alertes_esc "$text")"
+		if [ $(( ${#linies} + ${#item} )) -gt "$ALERTES_MAX_MISSATGE" ]; then
+			resta=$((resta + 1))
+			continue
+		fi
+		linies+="
+$item"
+	done
+	[ "$resta" -gt 0 ] && linies+="
+… y $resta aviso(s) más"
+	COS_TEXT="$emoji<b>$(fnc_alertes_esc "$COS_TITOL")</b>$linies"
+}
+
+# Pone un mensaje en la cola: $1 creado (epoch), $2 silencio 0/1, $3 nivel, $4 aviso, $5 texto
+fnc_alertes_encua() {
+	local destins id
+	destins=$(IFS=,; echo "${AL_DESTI[*]}")
+	[ -n "$destins" ] || return 0
+	id=$(( $(cat "$AL_F_ID" 2>/dev/null || echo 0) + 1 ))
+	echo "$id" > "$AL_F_ID"
+	echo "$id|$1|$2|$3|$destins|$(fnc_alertes_net "$4" 100)|$(fnc_alertes_cod_linia "$5")" >> "$AL_F_CUA"
+}
+
+# Mensaje de eventos «epoch|tipo|texto». $1 cabecera, $2 silencio forzado (0/1),
+# $3 1 = sin mirar el límite por hora; resto: eventos
+fnc_alertes_missatge() {
+	local cap="$1" forca_sil="$2" forca="$3" l sil=1 ep tipus primer
+	shift 3
+	[ $# -gt 0 ] || return 0
+	if [ "$forca" != 1 ] && [ "$(fnc_alertes_compta_hora)" -ge "${ALC[LIMIT_HORA]}" ]; then
+		printf '%s\n' "$@" >> "$AL_F_EXC"
+		return 0
+	fi
+	fnc_alertes_compon "$cap" "$@"
+	# Sin sonido: horas de silencio («enviar en silencio») o todo de nivel info
+	if [ "$forca_sil" != 1 ]; then
+		[ "${ALC[INFO_SILENCI]}" = 1 ] && [ "$COS_NIVELL" = info ] || sil=0
+	fi
+	primer=${1%%|*}
+	[ $# -gt 1 ] && primer=$(date +%s)
+	fnc_alertes_encua "$primer" "$sil" "$COS_NIVELL" "$COS_TITOL" "$COS_TEXT"
+	date +%s >> "$AL_F_COMPT"
+}
+
+# Eventos nuevos del registro → pendientes (tipo activado y sin repetir)
+fnc_alertes_entrada() {
+	local tmp ara maxe ep or nv tx tipus clau on niv min fin key n=0
+	local -A REP=()
+	tmp=$(mktemp "$ALERTES_DIR/.nous.XXXXXX")
+	fnc_alertes_llegeix_nous "$tmp"
+	if [ ! -s "$tmp" ]; then rm -f "$tmp"; return 0; fi
+	ara=$(date +%s)
+	maxe=$((ALC[CUA_HORES] * 3600))
+	[ -f "$AL_F_REP" ] && while IFS='|' read -r key ep; do [ -n "$key" ] && REP[$key]=$ep; done < "$AL_F_REP"
+	while IFS='|' read -r ep or nv tx; do
+		[[ "$ep" =~ ^[0-9]{9,11}$ ]] && [[ "$or" =~ ^[a-z_]{1,20}$ ]] || continue
+		n=$((n + 1))
+		# Eventos viejos (el router estuvo apagado o las alertas paradas mucho rato)
+		[ $((ara - ep)) -le "$maxe" ] || continue
+		IFS='|' read -r tipus clau <<< "$(fnc_alertes_classifica "$or" "$nv" "$tx")"
+		echo "$ep|$tipus" >> "$AL_F_RECOMPTE"
+		IFS=, read -r on niv min <<< "${ALC_EV[$tipus]}"
+		[ "$on" = 1 ] || continue
+		fin=$(( ${min:-${ALC[REPETICIO]}} * 60 ))
+		key="$tipus:$clau"
+		if [ "$fin" -gt 0 ] && [ -n "${REP[$key]}" ] && [ $((ep - REP[$key])) -lt "$fin" ]; then
+			continue
+		fi
+		REP[$key]=$ep
+		[ "$tipus" = altres ] && tx="[$or] $tx"
+		echo "$ep|$tipus|$tx" >> "$AL_F_PEND"
+	done < <(tail -n 500 "$tmp")
+	rm -f "$tmp"
+	# Claves sin repetir: solo las del último día
+	for key in "${!REP[@]}"; do
+		[ $((ara - REP[$key])) -lt 86400 ] && echo "$key|${REP[$key]}"
+	done > "$AL_F_REP.tmp" && mv -f "$AL_F_REP.tmp" "$AL_F_REP"
+	AL_N_NOUS=$n
+}
+
+# Pendientes → mensajes (pasado el tiempo de agrupar)
+fnc_alertes_buida_pendents() {
+	local evs=() env=() ret=() l ep tipus ara sil=0 mode
+	[ -s "$AL_F_PEND" ] || return 0
+	mapfile -t evs < "$AL_F_PEND"
+	ara=$(date +%s)
+	ep=${evs[0]%%|*}
+	if [ "${ALC[AGRUPA]}" -gt 0 ] && [ $((ara - ep)) -lt "${ALC[AGRUPA]}" ]; then
+		return 0
+	fi
+	: > "$AL_F_PEND"
+	if fnc_alertes_en_silenci; then
+		mode=${ALC[SILENCI_MODE]}
+		for l in "${evs[@]}"; do
+			IFS='|' read -r ep tipus _ <<< "$l"
+			if [ "$mode" = guardar ] || { [ "$mode" = critics ] && [ "$(fnc_alertes_nivell_tipus "$tipus")" != critic ]; }; then
+				ret+=("$l")
+			else
+				env+=("$l")
+			fi
+		done
+		[ "$mode" = silenci ] && sil=1
+		[ "${#ret[@]}" -gt 0 ] && printf '%s\n' "${ret[@]}" >> "$AL_F_RET"
+	else
+		env=("${evs[@]}")
+	fi
+	[ "${#env[@]}" -gt 0 ] || return 0
+	if [ "${ALC[AGRUPA]}" = 0 ]; then
+		for l in "${env[@]}"; do fnc_alertes_missatge "" "$sil" 0 "$l"; done
+	else
+		fnc_alertes_missatge "" "$sil" 0 "${env[@]}"
+	fi
+}
+
+# Retenidos en las horas de silencio: al acabar, todos juntos
+fnc_alertes_buida_retinguts() {
+	local evs=()
+	[ -s "$AL_F_RET" ] || return 0
+	fnc_alertes_en_silenci && return 0
+	mapfile -t evs < "$AL_F_RET"
+	: > "$AL_F_RET"
+	fnc_alertes_missatge "$([ "${#evs[@]}" -gt 1 ] && echo "${#evs[@]} avisos de las horas de silencio" || echo "Aviso de las horas de silencio")" 0 0 "${evs[@]}"
+}
+
+# Por encima del límite por hora: un resumen cuando vuelve a haber hueco
+fnc_alertes_buida_excedits() {
+	local evs=()
+	[ -s "$AL_F_EXC" ] || return 0
+	[ "$(fnc_alertes_compta_hora)" -lt "${ALC[LIMIT_HORA]}" ] || return 0
+	if fnc_alertes_en_silenci && [ "${ALC[SILENCI_MODE]}" != silenci ]; then return 0; fi
+	mapfile -t evs < "$AL_F_EXC"
+	: > "$AL_F_EXC"
+	fnc_alertes_missatge "Resumen: ${#evs[@]} aviso(s) por encima del límite de ${ALC[LIMIT_HORA]} mensajes por hora" 0 1 "${evs[@]}"
+}
+
+# Resumen diario: $1 = forzar (diari). Lo pone en la cola
+fnc_alertes_diari() {
+	local ara ini t n linies="" inet eq srv err_n err_noms env cua titol emoji=""
+	local -A EQ=()
+	ara=$(date +%s); ini=$((ara - 86400))
+	[ "${ALC[FORMAT_EMOJI]}" = 1 ] && emoji="$(printf '\xf0\x9f\x93\x8a') "
+	for t in $ALERTES_TIPUS; do
+		n=$(awk -F'|' -v d="$ini" -v t="$t" '$1 + 0 > d && $2 == t { n++ } END { print n + 0 }' "$AL_F_RECOMPTE" 2>/dev/null)
+		[ "${n:-0}" -gt 0 ] && linies+="
+• $(fnc_alertes_esc "${ALERTES_EV_TITOL[$t]}"): $n"
+	done
+	[ -n "$linies" ] || linies="
+• Ningún evento"
+	# Internet: % del tiempo con conexión (según la vigilancia)
+	inet=$(awk -F'|' -v ini="$ini" -v ara="$ara" '
+		{ t[NR] = $1 + 0; e[NR] = $2 }
+		END {
+			st = -1; prev = ini; down = 0; desc = 0; c = 0
+			for (i = 1; i <= NR; i++) {
+				if (t[i] <= ini) { st = e[i]; continue }
+				if (st == "0") down += t[i] - prev; else if (st == -1) desc += t[i] - prev
+				if (e[i] == "0") c++
+				st = e[i]; prev = t[i]
+			}
+			if (st == "0") down += ara - prev; else if (st == -1) desc += ara - prev
+			k = (ara - ini) - desc
+			if (k <= 0) print "-"; else printf "%.1f|%d\n", 100 * (k - down) / k, c
+		}' "$AL_F_INET_H" 2>/dev/null)
+	if [ -z "$inet" ] || [ "$inet" = "-" ]; then
+		inet="sin datos (activa Monitor → Vigilancia con objetivos de Internet)"
+	else
+		inet="${inet%%|*} % del tiempo ($(cut -d'|' -f2 <<< "$inet") caída(s))"
+		inet=${inet/./,}
+	fi
+	while IFS='|' read -r t n; do [ -n "$t" ] && EQ[$t]=$n; done < <("$DIR_SCRIPTS/monitor/monitor" equips estat 2>/dev/null)
+	eq="${EQ[online]:-0} en línea de ${EQ[total]:-0}, ${EQ[nous]:-0} nuevo(s) sin aprobar"
+	err_n=0; err_noms=""
+	if [ -f "$AL_F_SRV" ]; then
+		err_n=$(awk -F'|' '$2 == "error" && $1 != "alertes"' "$AL_F_SRV" | grep -c .)
+		err_noms=$(awk -F'|' '$2 == "error" && $1 != "alertes" { print $3 }' "$AL_F_SRV" | head -n 5 | paste -sd, - | sed 's/,/, /g')
+	fi
+	[ "$err_n" -gt 0 ] && srv="$err_n ($(fnc_alertes_esc "$err_noms"))" || srv="ninguno"
+	env=$(awk -F'|' -v d="$ini" '$1 + 0 > d && $5 == "ok" && $2 != "Mensaje de prueba" { print $1 "|" $2 }' "$AL_F_HIST" 2>/dev/null | sort -u | grep -c .)
+	cua=$(fnc_alertes_n "$AL_F_CUA")
+	titol="Resumen diario"
+	COS_TEXT="$emoji<b>$titol</b>
+Eventos de las últimas 24 h:$linies
+<b>Internet:</b> $inet
+<b>Equipos:</b> $eq
+<b>Servicios con error:</b> $srv
+<b>Mensajes enviados:</b> $env · en cola: ${cua:-0}"
+	fnc_alertes_encua "$ara" "$([ "${ALC[INFO_SILENCI]}" = 1 ] && echo 1 || echo 0)" info "$titol" "$COS_TEXT"
+	echo "$ara" > "$AL_F_DIARI"
+}
+
+fnc_alertes_diari_auto() {
+	local ara obj darrer
+	[ "${ALC[RESUM_ACTIU]}" = 1 ] || return 0
+	ara=$(date +%s)
+	obj=$(date -d "today ${ALC[RESUM_HORA]}" +%s 2>/dev/null) || return 0
+	[ "$ara" -ge "$obj" ] || return 0
+	darrer=$(cat "$AL_F_DIARI" 2>/dev/null)
+	if ! [[ "$darrer" =~ ^[0-9]+$ ]]; then echo "$ara" > "$AL_F_DIARI"; return 0; fi
+	[ "$darrer" -lt "$obj" ] || return 0
+	fnc_alertes_diari
+}
+
+######################################################################
+###  Envío de la cola
+######################################################################
+
+# Texto final de un mensaje de la cola
+fnc_alertes_text_cua() {
+	local creat="$1" cos
+	cos=$(fnc_alertes_dec_linia "$2")
+	printf '%s%s' "$cos" "$(fnc_alertes_peu "$creat")"
+}
+
+fnc_alertes_envia_cua() {
+	local Q=() K=() B=() l id creat sil niv dest tit cos ara maxe enviats=0 i mida text titol sil_b dest0
+	local chat r resten temporal esp ok_alguna sense durada codi desc cap emoji="" llista j
+	[ -s "$AL_F_CUA" ] || return 0
+	mapfile -t Q < "$AL_F_CUA"
+	ara=$(date +%s)
+	maxe=$((ALC[CUA_HORES] * 3600))
+	for l in "${Q[@]}"; do
+		IFS='|' read -r id creat sil niv dest tit cos <<< "$l"
+		[[ "$creat" =~ ^[0-9]+$ ]] || continue
+		if [ $((ara - creat)) -gt "$maxe" ]; then
+			fnc_alertes_apunta "$tit" "" descartat "más de ${ALC[CUA_HORES]} h en la cola sin poder enviarlo"
+			continue
+		fi
+		K+=("$l")
+	done
+	while [ "${#K[@]}" -gt "${ALC[CUA_MAX]}" ]; do
+		IFS='|' read -r id creat sil niv dest tit cos <<< "${K[0]}"
+		fnc_alertes_apunta "$tit" "" descartat "cola llena (${ALC[CUA_MAX]} mensajes)"
+		K=("${K[@]:1}")
+	done
+	if [ -f "$AL_F_ESPERA" ] && [ "$ara" -lt "$(cat "$AL_F_ESPERA" 2>/dev/null || echo 0)" ]; then
+		printf '%s\n' "${K[@]}" | grep . > "$AL_F_CUA.tmp"; mv -f "$AL_F_CUA.tmp" "$AL_F_CUA"
+		return 0
+	fi
+	rm -f "$AL_F_ESPERA"
+	[ "${ALC[FORMAT_EMOJI]}" = 1 ] && emoji="$(printf '\xf0\x9f\x93\xa6') "
+	while [ "${#K[@]}" -gt 0 ] && [ "$enviats" -lt 10 ]; do
+		IFS='|' read -r id creat sil niv dest0 tit cos <<< "${K[0]}"
+		B=(0)
+		sense=""
+		[ -f "$AL_F_SENSE" ] && sense=$(cat "$AL_F_SENSE" 2>/dev/null)
+		# Vuelve la conexión con varios mensajes en la cola: uno solo con todos
+		if [ -n "$sense" ] && [ "${#K[@]}" -gt 1 ]; then
+			mida=${#cos}
+			for ((i = 1; i < ${#K[@]}; i++)); do
+				IFS='|' read -r id creat sil niv dest tit cos <<< "${K[$i]}"
+				[ "$dest" = "$dest0" ] || break
+				[ $((mida + ${#cos})) -lt $((ALERTES_MAX_MISSATGE * 2)) ] || break
+				mida=$((mida + ${#cos}))
+				B+=("$i")
+			done
+		fi
+		if [ "${#B[@]}" -eq 1 ]; then
+			IFS='|' read -r id creat sil_b niv dest tit cos <<< "${K[0]}"
+			titol=$tit
+			text=$(fnc_alertes_text_cua "$creat" "$cos")
+		else
+			durada=""
+			[[ "$sense" =~ ^[0-9]+$ ]] && durada="
+Sin conexión con Telegram $(fnc_alertes_durada $((ara - sense))) (desde las $(fnc_alertes_data "$sense" '+%H:%M del %d/%m'))."
+			titol="${#B[@]} avisos guardados sin conexión"
+			text="$emoji<b>$titol</b>$durada"
+			sil_b=1
+			for j in "${B[@]}"; do
+				IFS='|' read -r id creat sil niv dest tit cos <<< "${K[$j]}"
+				[ "$sil" = 1 ] || sil_b=0
+				text+="
+
+$(fnc_alertes_dec_linia "$cos")
+<i>$(fnc_alertes_data "$creat")</i>"
+			done
+			[ "${ALC[FORMAT_NOM]}" = 1 ] && text+="
+<i>$(fnc_alertes_esc "$(fnc_alertes_nom)")</i>"
+		fi
+		# A cada chat pendiente
+		resten=""; temporal=""; esp=""; ok_alguna=0
+		llista=${dest0//,/ }
+		for chat in $llista; do
+			if [ -n "$temporal" ] || [ -n "$esp" ]; then resten+="${resten:+,}$chat"; continue; fi
+			r=$(fnc_alertes_envia_un "$chat" "$sil_b" "$text")
+			case "$r" in
+			ok)
+				ok_alguna=1
+				fnc_alertes_apunta "$titol" "$chat" ok ""
+				fnc_alertes_error_chat "$chat"
+				;;
+			permanent*)
+				IFS='|' read -r _ codi desc <<< "$r"
+				fnc_alertes_apunta "$titol" "$chat" error "$desc"
+				fnc_alertes_error_chat "$chat" "$codi" "$desc"
+				;;
+			espera*)
+				IFS='|' read -r _ codi desc <<< "$r"
+				esp=$codi
+				echo "$((ara + codi))" > "$AL_F_ESPERA"
+				fnc_alertes_apunta "$titol" "$chat" error "$desc (se reintenta en $codi s)"
+				resten+="${resten:+,}$chat"
+				;;
+			*)
+				temporal=${r#temporal|}
+				resten+="${resten:+,}$chat"
+				;;
+			esac
+		done
+		[ "$ok_alguna" = 1 ] && rm -f "$AL_F_SENSE"
+		if [ -n "$temporal" ]; then
+			if [ ! -f "$AL_F_SENSE" ]; then
+				echo "$ara" > "$AL_F_SENSE"
+				fnc_alertes_apunta "$titol" "" error "$temporal: queda en la cola"
+			fi
+			if [ "${ALC[CUA_ACTIU]}" != 1 ]; then
+				fnc_alertes_apunta "$titol" "" descartat "sin conexión y la cola está desactivada"
+				resten=""
+			fi
+		fi
+		# Fuera de la cola lo enviado; lo que queda, con los chats que faltan
+		local nous=()
+		for ((i = 0; i < ${#K[@]}; i++)); do
+			if [[ " ${B[*]} " == *" $i "* ]]; then
+				[ -n "$resten" ] || continue
+				IFS='|' read -r id creat sil niv dest tit cos <<< "${K[$i]}"
+				nous+=("$id|$creat|$sil|$niv|$resten|$tit|$cos")
+			else
+				nous+=("${K[$i]}")
+			fi
+		done
+		K=("${nous[@]}")
+		enviats=$((enviats + 1))
+		[ -n "$temporal" ] || [ -n "$esp" ] && break
+	done
+	if [ "${#K[@]}" -gt 0 ]; then
+		printf '%s\n' "${K[@]}" > "$AL_F_CUA.tmp"
+	else
+		: > "$AL_F_CUA.tmp"
+	fi
+	mv -f "$AL_F_CUA.tmp" "$AL_F_CUA"
+}
+
+# Tamaños acotados
+fnc_alertes_retalla() {
+	local ara f
+	ara=$(date +%s)
+	[ -f "$AL_F_COMPT" ] && awk -v d=$((ara - 3600)) '$1 + 0 > d' "$AL_F_COMPT" > "$AL_F_COMPT.tmp" && mv -f "$AL_F_COMPT.tmp" "$AL_F_COMPT"
+	[ -f "$AL_F_RECOMPTE" ] && awk -F'|' -v d=$((ara - 90000)) '$1 + 0 > d' "$AL_F_RECOMPTE" | tail -n 5000 > "$AL_F_RECOMPTE.tmp" && mv -f "$AL_F_RECOMPTE.tmp" "$AL_F_RECOMPTE"
+	[ -f "$AL_F_INET_H" ] && tail -n 500 "$AL_F_INET_H" > "$AL_F_INET_H.tmp" && mv -f "$AL_F_INET_H.tmp" "$AL_F_INET_H"
+	[ -f "$AL_F_HIST" ] && tail -n "$ALERTES_HISTORIAL_MAX" "$AL_F_HIST" > "$AL_F_HIST.tmp" && mv -f "$AL_F_HIST.tmp" "$AL_F_HIST"
+	for f in "$AL_F_RET" "$AL_F_EXC" "$AL_F_PEND"; do
+		[ -f "$f" ] && [ "$(wc -l < "$f")" -gt 1000 ] && { tail -n 1000 "$f" > "$f.tmp" && mv -f "$f.tmp" "$f"; }
+	done
+	chmod 600 "$ALERTES_DIR"/* 2>/dev/null
+	return 0
+}
+
+######################################################################
+###  Una ronda
+######################################################################
+
+fnc_alertes_processar() {
+	local mode="$1"
+	fnc_alertes_llegir_conf
+	if [ "${ALC[ACTIU]}" != 1 ]; then
+		[ "$mode" = auto ] && return 0
+		echo "Error: las alertas están desactivadas"
+		return 1
+	fi
+	mkdir -p "$ALERTES_DIR" "${ALERTES_BLOQUEIG%/*}"
+	chmod 700 "$ALERTES_DIR"
+	exec 5> "$ALERTES_BLOQUEIG"
+	if [ "$mode" = auto ]; then
+		flock -n 5 || return 0
+	elif ! flock -w 60 5; then
+		echo "Error: ya hay una ronda en curso"
+		return 1
+	fi
+	AL_N_NOUS=0
+	fnc_alertes_vigila_serveis "$mode"
+	fnc_alertes_vigila_internet
+	fnc_alertes_vigila_firewall
+	fnc_alertes_entrada
+	fnc_alertes_buida_pendents
+	fnc_alertes_buida_retinguts
+	fnc_alertes_buida_excedits
+	fnc_alertes_diari_auto
+	fnc_alertes_te_token && fnc_alertes_envia_cua
+	fnc_alertes_retalla
+	exec 5>&-
+	if [ "$mode" != auto ]; then
+		echo "OK Ronda hecha: $AL_N_NOUS evento(s) nuevo(s), $(fnc_alertes_n "$AL_F_CUA") mensaje(s) en la cola, $(fnc_alertes_n "$AL_F_PEND") esperando para agruparse, $(fnc_alertes_n "$AL_F_RET") retenido(s) por las horas de silencio, $(fnc_alertes_n "$AL_F_EXC") por encima del límite"
+	fi
+	return 0
+}
+
+######################################################################
+###  Estado, historial
+######################################################################
+
+fnc_alertes_estat() {
+	local seg cua=0 primer="" ara inet err="" l chat t codi desc et
+	fnc_alertes_llegir_conf
+	ara=$(date +%s)
+	command systemctl is-active --quiet "$ALERTES_UNITAT.timer" && echo "actiu|1" || echo "actiu|0"
+	echo "configurat|${ALC[ACTIU]}"
+	fnc_alertes_te_token && echo "token|1" || echo "token|0"
+	echo "destinataris|${#AL_DESTI[@]}"
+	echo "falta|$(fnc_alertes_falta)"
+	cua=$(fnc_alertes_n "$AL_F_CUA")
+	[ "$cua" -gt 0 ] && primer=$(head -n 1 "$AL_F_CUA" | cut -d'|' -f2)
+	echo "cua|$cua"
+	echo "cua_primer|$primer"
+	echo "pendents|$(fnc_alertes_n "$AL_F_PEND")"
+	echo "retinguts|$(fnc_alertes_n "$AL_F_RET")"
+	echo "excedits|$(fnc_alertes_n "$AL_F_EXC")"
+	echo "enviats_hora|$(fnc_alertes_compta_hora)"
+	fnc_alertes_en_silenci && echo "silenci|1" || echo "silenci|0"
+	echo "sense_connexio|$(cat "$AL_F_SENSE" 2>/dev/null)"
+	echo "espera|$(cat "$AL_F_ESPERA" 2>/dev/null)"
+	echo "darrer|$(tail -n 1 "$AL_F_HIST" 2>/dev/null)"
+	echo "darrer_ok|$(awk -F'|' '$5 == "ok" { t = $1 } END { print t }' "$AL_F_HIST" 2>/dev/null)"
+	inet=""; [ -f "$AL_F_INET" ] && inet=$(cut -d'|' -f1 "$AL_F_INET")
+	echo "internet|$inet"
+	# Error: Telegram rechaza los mensajes (401, 400...) o la cola crece aunque hay Internet
+	if [ -f "$AL_F_ERRORS" ]; then
+		while IFS='|' read -r chat t codi desc; do
+			[[ " ${AL_DESTI[*]} " == *" $chat "* ]] || continue
+			et=$(fnc_alertes_etiqueta "$chat")
+			err+="${err:+; }${et:-$chat}: $desc"
+		done < "$AL_F_ERRORS"
+		[ -n "$err" ] && err="Telegram rechaza los mensajes: $err"
+	fi
+	if [ -z "$err" ] && [ "${cua:-0}" -ge 3 ] && [ "$inet" = 1 ] && [[ "$primer" =~ ^[0-9]+$ ]] && [ $((ara - primer)) -gt 600 ]; then
+		err="Hay $cua mensaje(s) en la cola desde hace $(fnc_alertes_durada $((ara - primer))) aunque hay Internet: ¿se llega a api.telegram.org?"
+	fi
+	echo "error|$err"
+	echo "interval|${ALC[INTERVAL]}"
+	seg=$(command systemctl list-timers --all --no-legend "$ALERTES_UNITAT.timer" 2>/dev/null | awk 'NR == 1 && $1 != "-" {print $1, $2, $3, $4}')
+	[ -n "$seg" ] && echo "proper|$(date -d "$seg" +%s 2>/dev/null)" || echo "proper|"
+}
+
+fnc_alertes_historial() {
+	local n="${1:-$ALERTES_HISTORIAL_MAX}"
+	[[ "$n" =~ ^[1-9][0-9]{0,2}$ ]] || n=$ALERTES_HISTORIAL_MAX
+	[ -f "$AL_F_HIST" ] && tail -n "$n" "$AL_F_HIST" | tac
+	return 0
+}
+
+# esdeveniment <origen> <nivel> <texto%XX>
+fnc_alertes_esdeveniment() {
+	local text
+	[[ "$1" =~ ^[a-z]{2,15}$ ]] || { echo "Error: origen no válido (minúsculas, 2-15)"; return 1; }
+	[[ "$2" =~ ^(info|avis|error)$ ]] || { echo "Error: nivel no válido (info, avis o error)"; return 1; }
+	[[ "$3" =~ ^[A-Za-z0-9%._-]+$ ]] && [ "${#3}" -le 900 ] || { echo "Error: falta el texto (codificado %XX)"; return 1; }
+	text=$(fnc_alertes_decodifica "$3")
+	fnc_alertes_text_valid "$text" 300 || { echo "Error: texto no válido (1-300 caracteres, sin | ni \\ ni saltos de línea)"; return 1; }
+	fnc_esdeveniment "$1" "$2" "$text"
+	echo "OK Evento apuntado en el registro común"
+}
+
+######################################################################
+###  Órdenes
+######################################################################
+
+fnc_gestio_alertes() {
+	local ordre="$1"
+	shift
+	case "$ordre" in
+	mostrar) fnc_alertes_mostrar ;;
+	guardar) fnc_alertes_guardar "$@" ;;
+	token) fnc_alertes_token "$@" ;;
+	destinatari) fnc_alertes_destinatari "$@" ;;
+	buscar) fnc_alertes_buscar ;;
+	comprovar) fnc_alertes_comprovar ;;
+	provar) fnc_alertes_provar ;;
+	diari)
+		fnc_alertes_llegir_conf
+		fnc_alertes_falta | grep -q . && { echo "Error: $(fnc_alertes_falta)"; return 1; }
+		mkdir -p "$ALERTES_DIR"
+		fnc_alertes_diari
+		echo "OK Resumen diario en la cola: sale en la próxima comprobación"
+		;;
+	activar) fnc_alertes_activar 1 ;;
+	desactivar) fnc_alertes_activar 0 ;;
+	aplicar) fnc_alertes_aplicar ;;
+	aturar) fnc_alertes_aturar ;;
+	estat) fnc_alertes_estat ;;
+	historial) fnc_alertes_historial "$@" ;;
+	cua)
+		[ "$1" = buidar ] || { echo "Error: falta [ buidar ]"; return 1; }
+		rm -f "$AL_F_CUA" "$AL_F_SENSE" "$AL_F_ESPERA"
+		echo "OK Cola de envío vaciada"
+		;;
+	processar) fnc_alertes_processar "$@" ;;
+	esdeveniment) fnc_alertes_esdeveniment "$@" ;;
+	*) echo "Error: opción desconocida, falta [ mostrar | guardar | token | destinatari | buscar | comprovar | provar | diari | activar | desactivar | aplicar | aturar | estat | historial | cua | processar | esdeveniment ]" ;;
+	esac
+}

@@ -13,6 +13,19 @@ Cada versión tiene su etiqueta git `v<versión>`. Las versiones publicadas ante
 
 ---
 
+## 0.24.0 — 2026-12-15
+
+- **GESTIÓN → Alertas por Telegram**: el router manda un mensaje al móvil cuando pasa algo importante. Asistente en la página: token del bot (de @BotFather), «Comprobar el bot», «Buscar mi chat_id» (los chats que han escrito al bot) y hasta 5 destinatarios con etiqueta; mensaje de prueba.
+  - 19 tipos de aviso, cada uno con activado, nivel (info / aviso / crítico) y minutos sin repetir: equipo nuevo o que cambia de VLAN, objetivo de Vigilancia caído / degradado / recuperado, Internet caído / recuperado, servicio en error / recuperado, DDNS, listas del DNS local, IPs bloqueadas por el firewall, paquete de configuración rechazado, configuración cargada por TFTP, módulos iniciados / detenidos, arranque del router y otros.
+  - Horas de silencio (días y modo: silencio total, guardar para después o solo críticos), límite de mensajes por hora, avisos agrupados en un solo mensaje, cola sin conexión (al volver se mandan juntos diciendo cuánto ha durado el corte), resumen diario y formato del mensaje (hora, nombre del router, emojis).
+  - Lee el registro común de eventos, al que ahora escriben también DDNS, DNS local, TFTP, VPN, firewall, WAN, LAN, enrutar y la carga de configuración. Temporizador `dvelazquez-alertes.timer`; INICIO → Servicios: «Alertas por Telegram».
+  - El token va aparte en `/etc/dvelazquez/alertes/token` (solo root): ni en `alertes.conf`, ni en el paquete del TFTP, ni en la página, ni en el DEBUG-LOG (sale como `***`); a curl se le pasa por stdin, nunca en sus argumentos. `alertes.conf` entra en Guardar Config y en el paquete del TFTP (validado al importar).
+  - CLI: `gestio alertes mostrar | guardar | token | destinatari | buscar | comprovar | provar | activar | desactivar | estat | historial | diari`.
+- **Seguridad**: el servicio de órdenes (`dvelazquez_srv`, puerto 1234) solo escucha en `127.0.0.1`. Antes escuchaba en todas las interfaces y, como ejecuta órdenes como root sin contraseña, cualquiera de la LAN podía usarlo.
+- **Corrección**: encender el router sin haber pulsado nunca Guardar Config cargaba la configuración de fábrica y, con ella, borraba el token del bot, el de DuckDNS, los clientes de la VPN y los historiales. Ahora eso solo pasa con «Configuración de fábrica».
+- **Interfaces reservadas** (`INTERFICIES_RESERVADES` en `variables.conf`): nunca se ofrecen como puertos del router. En WSL el instalador reserva sola su conexión con Windows (driver `hv_netvsc`), porque usarla como WAN o LAN dejaría WSL sin red.
+- Pruebas: sección 8p (Telegram simulado), seguridad del puerto 1234, interfaces reservadas y tokens que sobreviven al arranque.
+
 ## 0.23.0 — 2026-12-15
 
 - **GESTIÓN → DNS local**: el router como servidor DNS de la LAN. Resuelve los nombres de los equipos (router.lan, reservas DHCP y concesiones, p. ej. plc1.lan), reenvía el resto a los DNS de Internet elegidos y bloquea publicidad, rastreadores y malware con listas que se descargan solas una vez al día (OISD small/big, StevenBlack, HaGeZi light, URLhaus y hasta 5 listas propias HTTPS), con permitidos y bloqueados propios.

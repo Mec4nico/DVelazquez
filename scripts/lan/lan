@@ -3,6 +3,7 @@
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/../utils/variables.conf"
 source "$SCRIPT_DIR/../utils/utils"
+source "$SCRIPT_DIR/../utils/esdeveniments"
 
 ######################################################################
 ###  Configurar
@@ -170,6 +171,9 @@ iniciar)
 	rc=$?
 	# Monitor → Equipos: el inventario de equipos va con la LAN
 	"$DIR_SCRIPTS/monitor/monitor" equips aplicar >/dev/null 2>&1
+	# Alertas «módulos»
+	command ip link show br0 >/dev/null 2>&1
+	fnc_esdeveniment_modul lan iniciar $?
 	exit $rc
 	;;
 aturar)
@@ -177,6 +181,10 @@ aturar)
 	# Monitor → Equipos: se para el inventario antes de borrar los bridges
 	"$DIR_SCRIPTS/monitor/monitor" equips aturar >/dev/null 2>&1
 	fnc_lan_aturar $@
+	rc=$?
+	! command ip link show br0 >/dev/null 2>&1
+	fnc_esdeveniment_modul lan aturar $?
+	[ "$rc" = 0 ]
 	;;
 reiniciar)
 	source "$DIR_LAN/lan_iniciar_aturar"

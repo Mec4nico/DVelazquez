@@ -187,6 +187,9 @@ fnc_atura_router() {
 	# Monitor → Vigilancia
 	systemctl stop dvelazquez-vigila.timer dvelazquez-vigila.service 2>/dev/null
 	systemctl reset-failed dvelazquez-vigila.timer dvelazquez-vigila.service 2>/dev/null
+	# Gestión → Alertas por Telegram (token en /etc/dvelazquez/alertes, datos en /var/lib/dvelazquez/alertes)
+	systemctl stop dvelazquez-alertes.timer dvelazquez-alertes.service 2>/dev/null
+	systemctl reset-failed dvelazquez-alertes.timer dvelazquez-alertes.service 2>/dev/null
 	# DNS local (dnsmasq con y sin bloqueo, temporizadores de las listas y del registro, tabla nftables)
 	fnc_cli gestio dns aturar
 	systemctl stop dvelazquez-dns dvelazquez-dns-sensefiltre dvelazquez-dns-llistes.timer dvelazquez-dns-llistes.service dvelazquez-dns-llistes-ara dvelazquez-dns-registre.timer dvelazquez-dns-registre.service 2>/dev/null

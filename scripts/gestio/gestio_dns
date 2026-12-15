@@ -60,6 +60,8 @@
 #   noms dhcp <add|old|del> <ip> [nombre]   (lo llama dns_dhcp desde el servidor DHCP)
 #   dhcp                            iface|ip|dominio de las VLANs que reciben el DNS del router
 
+source "$DIR_SCRIPTS/utils/esdeveniments"
+
 DNS_CONF="$DIR_SCRIPTS/gestio/dns.conf"
 DNS_DIR_RUN="/run/dvelazquez/dns"
 DNS_DIR_DADES="${DNS_DIR_DADES:-/var/lib/dvelazquez/dns}"
@@ -903,6 +905,7 @@ fnc_dns_llistes_actualitzar() {
 	fi
 	exec 8>&-
 	if [ "$ko" -gt 0 ]; then
+		fnc_esdeveniment dns avis "DNS local: falla la descarga de $ko lista(s) de bloqueo (se conservan las anteriores): $(tr '\n|' '  ' <<< "$msg" | cut -c1-200)"
 		echo "Error: $ok lista(s) actualizada(s), $ko con error (se conserva la anterior): $msg"
 		return 1
 	fi

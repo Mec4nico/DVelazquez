@@ -34,6 +34,8 @@
 #   estat                          clave|valor del estado
 #   registre                       últimas actualizaciones: fecha|ok/error|IP|mensaje
 
+source "$DIR_SCRIPTS/utils/esdeveniments"
+
 DDNS_CONF="$DIR_SCRIPTS/gestio/ddns.conf"
 DDNS_DIR_SECRET="${DDNS_DIR_SECRET:-/etc/dvelazquez/ddns}"
 DDNS_TOKEN="$DDNS_DIR_SECRET/token"
@@ -320,10 +322,17 @@ fnc_ddns_ip_publica() {
 	fnc_valida_ip "$ip" && echo "$ip"
 }
 
-# Apunta el resultado: fecha|ok/error|IP|mensaje (y el historial, 50 líneas)
+# Apunta el resultado: fecha|ok/error|IP|mensaje (y el historial, 50 líneas).
+# Alertas: un evento cuando empieza a fallar y cuando vuelve a funcionar
 fnc_ddns_apunta() {
-	local l
+	local l ant=""
 	mkdir -p "$DDNS_DIR_DADES"
+	[ -f "$DDNS_DARRERA" ] && ant=$(cut -d'|' -f2 "$DDNS_DARRERA")
+	if [ "$1" = error ] && [ "$ant" != error ]; then
+		fnc_esdeveniment ddns error "DNS dinámico: falla la actualización ($(fnc_ddns_noms | paste -sd, -)): $(tr '\n|' '  ' <<< "$3" | cut -c1-200)"
+	elif [ "$1" = ok ] && [ "$ant" = error ]; then
+		fnc_esdeveniment ddns info "DNS dinámico: la actualización vuelve a funcionar ($(fnc_ddns_noms | paste -sd, -)): $(tr '\n|' '  ' <<< "$3" | cut -c1-200)"
+	fi
 	l="$(date +%s)|$1|$2|$(tr '\n|' '  ' <<< "$3" | cut -c1-200)"
 	echo "$l" > "$DDNS_DARRERA"
 	echo "$l" >> "$DDNS_HISTORIAL"

@@ -655,8 +655,15 @@ restaura_pcs() {
 }
 xarxa_pc() { dhcp_pc "$1" eth0 | cut -d. -f1-3; }
 
+# Secretos de prueba: arrancar sin configuración guardada no los puede borrar
+SEC_PROVA=""
+for d in /etc/dvelazquez/alertes /etc/dvelazquez/ddns; do
+	[ -e "$d/token" ] || { install -d -m 700 "$d"; echo prova > "$d/token"; chmod 600 "$d/token"; SEC_PROVA+=" $d"; }
+done
 r=$(cli config arrencar)
 comprova "arranque sin guardar: configuración de fábrica" grep -q "configuración de fábrica" <<< "$r"
+comprova "arranque sin guardar: no borra los tokens (Telegram, DuckDNS)" test -s /etc/dvelazquez/alertes/token -a -s /etc/dvelazquez/ddns/token
+for d in $SEC_PROVA; do rm -rf "$d"; done
 comprova "fábrica: VLANs Admins (1), SCADA (2), Camaras (3) y Usuarios (10)" test "$(vlans)" = "1 2 3 10 "
 comprova "fábrica: nombres y redes (Admins 10.0.1.x, Usuarios 10.0.10.x, SCADA 10.0.2.x, Camaras 10.0.3.x)" test "$(cli lan configurar vlan mostrar | cut -d'|' -f1-4 | sort | tr '\n' ' ')" = "Admins|1|10.0.1.0/24|10.0.1.1/24 Camaras|3|10.0.3.0/24|10.0.3.1/24 SCADA|2|10.0.2.0/24|10.0.2.1/24 Usuarios|10|10.0.10.0/24|10.0.10.1/24 "
 comprova "fábrica: todo en el bridge br0" test "$(cli lan configurar vlan mostrar | cut -d'|' -f5 | sort -u)" = br0
@@ -675,7 +682,10 @@ comprova "fábrica: pc4 (port4) recibe IP de Camaras (10.0.3.x)" test "$(xarxa_p
 comprova "fábrica: pc5 (port5, el que sobra) recibe IP de Usuarios (10.0.10.x)" test "$(xarxa_pc pc5)" = 10.0.10
 pc pc2 ip route replace default via 10.0.10.1
 comprova "fábrica: pc2 (Usuarios) llega a Internet" ping_pc pc2 203.0.113.1
-comprova "fábrica: el diagnóstico no encuentra nada" grep -qx 'ok|tot|0|Todo correcto' <<< "$(cli config diagnosi)"
+# Justo después de arrancar, los temporizadores (p. ej. Monitor → Equipos) pueden tardar un poco
+for _ in 1 2 3 4 5; do diag_fb=$(cli config diagnosi); grep -qx 'ok|tot|0|Todo correcto' <<< "$diag_fb" && break; sleep 2; done
+comprova "fábrica: el diagnóstico no encuentra nada" grep -qx 'ok|tot|0|Todo correcto' <<< "$diag_fb"
+grep -qx 'ok|tot|0|Todo correcto' <<< "$diag_fb" || echo "      diagnóstico: $(paste -sd' ' <<< "$diag_fb")"
 restaura_pcs
 
 # Se vuelve a la configuración de las pruebas y después a la del router
@@ -722,7 +732,7 @@ comprova "web: activar sin origen rechazado (CSRF)" bash -c "test '$r' = 200 && 
 # Exportar e importar: un paquete subido por TFTP no es de fiar
 P=$(mktemp -d)
 comprova "config exportar: paquete .tgz" grep -q "^OK" <<< "$(cli config exportar $P/ok.tgz)"
-comprova "el paquete tiene la base de datos y los .conf (sin la huella)" test "$(tar -tzf $P/ok.tgz | sort | tr '\n' ' ')" = "bridge.conf data ddns.conf dns.conf dvelazquez.db firewall.conf moduls tftp.conf versio vigila.conf vpn.conf wan.conf "
+comprova "el paquete tiene la base de datos y los .conf (sin la huella)" test "$(tar -tzf $P/ok.tgz | sort | tr '\n' ' ')" = "alertes.conf bridge.conf data ddns.conf dns.conf dvelazquez.db firewall.conf moduls tftp.conf versio vigila.conf vpn.conf wan.conf "
 comprova "config importar comprovar: paquete válido" grep -q "^OK Paquete válido" <<< "$(cli config importar comprovar $P/ok.tgz)"
 # Paquete para modificar: $1 (por defecto el exportado al principio)
 mal() { rm -rf $P/x; mkdir $P/x; tar -xzf "${1:-$P/ok.tgz}" -C $P/x; }
@@ -805,7 +815,7 @@ if [ -x /usr/sbin/in.tftpd ] && id tftp >/dev/null 2>&1; then
 	for i in $(seq 1 20); do cli lan configurar vlan mostrar | grep -q '^Tftp78|' && break; sleep 1; done
 	espera_wan
 	comprova "aplicación automática: la VLAN 78 se carga sola" grep -q '^Tftp78|78|' <<< "$(cli lan configurar vlan mostrar)"
-	comprova "aplicación automática: queda en el DEBUG-LOG" grep -q "|REQ|.*|gestio tftp importar auto" /var/log/dvelazquez/debug.log
+	comprova "aplicación automática: queda en el DEBUG-LOG" bash -c "cat /var/log/dvelazquez/debug.log.1 /var/log/dvelazquez/debug.log 2>/dev/null | grep -q '|REQ|.*|gestio tftp importar auto'"
 	for i in $(seq 1 10); do systemctl is-active --quiet dvelazquez-tftp-auto.path && break; sleep 1; done
 	comprova "aplicación automática: sigue vigilando después" systemctl is-active --quiet dvelazquez-tftp-auto.path
 	mal; sed -i 's/^WAN_INT=.*/WAN_INT=wan0;touch \/tmp\/proves-pwn/' $P/x/wan.conf; tar -czf $P/mal.tgz -C $P/x .
@@ -1391,9 +1401,9 @@ rm -f /var/lib/dvelazquez/tftp/switch_ultim
 seccio "8j. Inicio → Panel General y Servicios"
 ######################################################################
 SRV=$(cli config serveis)
-comprova "servicios: una línea por servicio (22), cada una activa, inactiva o con error" bash -c "[ \"\$(grep -c . <<< \"\$1\")\" -eq 22 ] && ! awk -F'|' 'NF != 8 || \$3 !~ /^(actiu|inactiu|error)\$/' <<< \"\$1\" | grep -q ." _ "$SRV"
+comprova "servicios: una línea por servicio (23), cada una activa, inactiva o con error" bash -c "[ \"\$(grep -c . <<< \"\$1\")\" -eq 23 ] && ! awk -F'|' 'NF != 8 || \$3 !~ /^(actiu|inactiu|error)\$/' <<< \"\$1\" | grep -q ." _ "$SRV"
 comprova "servicios: primero los del Panel General, en el mismo orden" test "$(cut -d'|' -f1 <<< "$SRV" | head -5 | paste -sd' ')" = "wan enrutar lan firewall vpn"
-comprova "servicios: después el resto (DHCP, TFTP, dvelazquez_srv, Apache, arranque, NetworkManager...)" bash -c "for i in dhcpcd auto dhcp dns dns_llistes tftp tftp_auto tftp_switch ddns equips trafic vigila srv arranque apache nm tftpd; do grep -q \"^\$i|\" <<< \"\$1\" || exit 1; done" _ "$SRV"
+comprova "servicios: después el resto (DHCP, TFTP, dvelazquez_srv, Apache, arranque, NetworkManager...)" bash -c "for i in dhcpcd auto dhcp dns dns_llistes tftp tftp_auto tftp_switch ddns alertes equips trafic vigila srv arranque apache nm tftpd; do grep -q \"^\$i|\" <<< \"\$1\" || exit 1; done" _ "$SRV"
 comprova "servicios: WAN, Enrutamiento, LAN y dvelazquez_srv activos" bash -c "for i in wan enrutar lan srv apache; do grep -q \"^\$i|[^|]*|actiu|\" <<< \"\$1\" || exit 1; done" _ "$SRV"
 comprova "servicios: es una consulta (C) en el DEBUG-LOG" grep -qE '\|REQ\|[0-9]+\|C\|\|config serveis' /var/log/dvelazquez/debug.log
 cli firewall desactivar >/dev/null
@@ -1412,11 +1422,11 @@ comprova "web: menú de Inicio con el punto rojo del TFTP" grep -q 'id="nav-srv-
 install -m 600 "$SRV_TFTP" "$DVELAZQUEZ/scripts/gestio/tftp.conf"; rm -f "$SRV_TFTP"; cli gestio tftp aplicar >/dev/null
 comprova "servicios: TFTP desactivado otra vez → Inactivo" grep -q '^tftp|Servidor TFTP|inactiu|' <<< "$(cli config serveis)"
 pag=$(web main/serveis.cgi)
-comprova "web: Servicios con una tarjeta por servicio (22) y sus grupos" bash -c "[ \"\$(grep -o 'class=\"srv-item ' <<< \"\$1\" | wc -l)\" -eq 22 ] && grep -q '<h3>Panel General</h3>' <<< \"\$1\" && grep -q '<h3>Sistema</h3>' <<< \"\$1\"" _ "$pag"
+comprova "web: Servicios con una tarjeta por servicio (23) y sus grupos" bash -c "[ \"\$(grep -o 'class=\"srv-item ' <<< \"\$1\" | wc -l)\" -eq 23 ] && grep -q '<h3>Panel General</h3>' <<< \"\$1\" && grep -q '<h3>Sistema</h3>' <<< \"\$1\"" _ "$pag"
 comprova "web: Servicios en el mismo orden que el Panel General" bash -c "tr -d '\n' <<< \"\$1\" | grep -qE 'id=\"srv-wan\".*id=\"srv-enrutar\".*id=\"srv-lan\".*id=\"srv-firewall\".*id=\"srv-vpn\".*id=\"srv-dhcpcd\"'" _ "$pag"
 comprova "web: resumen Activos / Inactivos / Con error y Actualizar cada 15 s" bash -c "grep -q 'data-filtre=\"error\"' <<< \"\$1\" && grep -q 'id=\"srv-auto\"' <<< \"\$1\"" _ "$pag"
 menu=$(web main/blanc.cgi)
-comprova "web: menú de Inicio: Panel General, Servicios y un acceso por servicio" bash -c "grep -q '>Panel General</a>' <<< \"\$1\" && grep -q 'main/serveis.cgi\" target=\"body\"><span class=\"ico\">&#9776;</span>Servicios</a>' <<< \"\$1\" && [ \"\$(grep -c 'class=\"nav-item nav-srv\"' <<< \"\$1\")\" -eq 22 ] && grep -q 'serveis.cgi#srv-dhcp' <<< \"\$1\"" _ "$menu"
+comprova "web: menú de Inicio: Panel General, Servicios y un acceso por servicio" bash -c "grep -q '>Panel General</a>' <<< \"\$1\" && grep -q 'main/serveis.cgi\" target=\"body\"><span class=\"ico\">&#9776;</span>Servicios</a>' <<< \"\$1\" && [ \"\$(grep -c 'class=\"nav-item nav-srv\"' <<< \"\$1\")\" -eq 23 ] && grep -q 'serveis.cgi#srv-dhcp' <<< \"\$1\"" _ "$menu"
 comprova "web: el Panel se llama Panel General" grep -q '<h2>Panel General' <<< "$(web main/estat.cgi)"
 
 ######################################################################
@@ -1790,6 +1800,8 @@ cp -a "$DVELAZQUEZ/scripts/monitor/vigila.conf" "$VG_COPIA/vigila.conf"
 [ -f "$VG_EV" ] && cp -a "$VG_EV" "$VG_COPIA/esdeveniments"
 cli monitor vigila aturar >/dev/null
 rm -rf "$VG_DIR"
+# Se empieza desde la configuración de fábrica (la del usuario se restaura al final)
+install -m 644 "$DVELAZQUEZ/scripts/config/fabrica/vigila.conf" "$DVELAZQUEZ/scripts/monitor/vigila.conf"
 [ "$(cli wan estat | head -n 1)" = ACTIVAT ] || { cli wan iniciar >/dev/null 2>&1; espera_wan; }
 enc() { printf '%s' "$1" | od -An -tx1 | tr -d ' \n' | sed 's/../%&/g'; }
 # Campo de un objetivo en «estat»: objectiu|id|tipus|nom|ip|ip_ef|estat|des_de|rtt|perdua|t|motiu
@@ -1810,7 +1822,7 @@ for a in "$(enc PLC) 10.0.2.300" "$(enc PLC) 127.0.0.1" "$(enc PLC) 224.0.0.1" "
 	comprova "vigilancia: objetivo no válido rechazado ($a)" grep -q '^Error' <<< "$(cli monitor vigila afegir $a)"
 done
 comprova "vigilancia: no se puede borrar un objetivo que no existe" grep -q '^Error' <<< "$(cli monitor vigila esborrar 99)"
-comprova "vigilancia: la configuración no cambia con los valores rechazados" cmp -s "$VG_COPIA/vigila.conf" "$DVELAZQUEZ/scripts/monitor/vigila.conf"
+comprova "vigilancia: la configuración no cambia con los valores rechazados" cmp -s "$DVELAZQUEZ/scripts/config/fabrica/vigila.conf" "$DVELAZQUEZ/scripts/monitor/vigila.conf"
 
 # Objetivos de la prueba (fuera los de Internet: el laboratorio no tiene Internet real)
 cli monitor vigila esborrar 2 >/dev/null; cli monitor vigila esborrar 3 >/dev/null
@@ -2303,12 +2315,344 @@ for a in $D_PC5_IPS; do pc pc5 ip addr add "$a" dev eth0; done
 [ -n "$D_PC5_GW" ] && pc pc5 ip route replace default via "$D_PC5_GW" 2>/dev/null
 
 ######################################################################
+seccio "8p. Gestión interna → Alertas por Telegram (API simulada)"
+######################################################################
+# API de Telegram simulada en el «ISP» del laboratorio (203.0.113.1:8081):
+# getMe, getUpdates y sendMessage (apunta cada mensaje en ftg.log), y /update + /ip
+# para el DNS dinámico. El temporizador se para después de cada cambio y las
+# rondas se fuerzan con «gestio alertes processar» (sin esperas).
+AL_CONF="$DVELAZQUEZ/scripts/gestio/alertes.conf"
+AL_DIR=/var/lib/dvelazquez/alertes
+AL_SEC=/etc/dvelazquez/alertes
+AL_EV=/var/lib/dvelazquez/esdeveniments
+AL_COPIA=$(mktemp -d)
+cp -a "$AL_CONF" "$AL_COPIA/alertes.conf"
+cp -a "$DVELAZQUEZ/scripts/gestio/ddns.conf" "$AL_COPIA/ddns.conf"
+[ -d "$AL_DIR" ] && cp -a "$AL_DIR" "$AL_COPIA/dades"
+[ -d "$AL_SEC" ] && cp -a "$AL_SEC" "$AL_COPIA/secret"
+[ -f "$AL_EV" ] && cp -a "$AL_EV" "$AL_COPIA/esdeveniments"
+cli gestio alertes aturar >/dev/null
+rm -rf "$AL_DIR" "$AL_SEC"
+install -m 644 "$DVELAZQUEZ/scripts/config/fabrica/alertes.conf" "$AL_CONF"
+FTG=/tmp/proves-ftg
+rm -rf "$FTG"; mkdir -p "$FTG"
+cat > "$FTG/ftg.py" <<'PYFTG'
+#!/usr/bin/env python3
+"""API de Telegram simulada para las pruebas (getMe, getUpdates, sendMessage) y
+DNS dinámico (/update, /ip). Archivos (carpeta $FTG_DIR, por defecto /tmp):
+  ftg.log      una línea por mensaje: sendMessage|chat_id|disable_notification|texto (saltos = ⏎)
+  ftg_429      si existe: el siguiente sendMessage contesta 429 retry_after=2 (y se borra)
+  ftg_lento    si existe: sendMessage tarda 3 s
+  ftg_ddns_ok  si existe: /update contesta OK (si no, KO)"""
+import http.server, json, os, sys, time, urllib.parse
+D = os.environ.get("FTG_DIR", "/tmp")
+TOKEN = "123456789:AAFprovesDVelazquez_8p-abcdefghijklm"
+CHATS = {"555000111", "-100777000"}
+def f(n): return os.path.join(D, n)
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def out(self, code, obj, ctype="application/json"):
+        b = (json.dumps(obj) if ctype == "application/json" else obj).encode()
+        self.send_response(code); self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+    def handle_all(self):
+        u = urllib.parse.urlparse(self.path)
+        n = int(self.headers.get("Content-Length") or 0)
+        body = self.rfile.read(n).decode("utf-8", "replace") if n else ""
+        q = urllib.parse.parse_qs(body or u.query, keep_blank_values=True)
+        g = lambda k: q.get(k, [""])[0]
+        if u.path == "/ip":
+            return self.out(200, "198.51.100.9", "text/plain")
+        if u.path == "/update":
+            if os.path.exists(f("ftg_ddns_ok")):
+                return self.out(200, "OK\n198.51.100.9\n\nUPDATED", "text/plain")
+            return self.out(200, "KO", "text/plain")
+        p = u.path.split("/")
+        if len(p) != 3 or not p[1].startswith("bot"):
+            return self.out(404, {"ok": False, "error_code": 404, "description": "Not Found"})
+        if p[1][3:] != TOKEN:
+            return self.out(401, {"ok": False, "error_code": 401, "description": "Unauthorized"})
+        m = p[2]
+        if m == "getMe":
+            return self.out(200, {"ok": True, "result": {"id": 123456789, "is_bot": True, "first_name": "Router <prueba>", "username": "proves8p_bot"}})
+        if m == "getUpdates":
+            return self.out(200, {"ok": True, "result": [
+                {"update_id": 1, "message": {"message_id": 1, "chat": {"id": 555000111, "type": "private", "first_name": "Ana", "last_name": "Núñez", "username": "ana"}, "text": "/start"}},
+                {"update_id": 2, "message": {"message_id": 2, "chat": {"id": -100777000, "type": "supergroup", "title": "Grupo <SCADA> & co"}, "text": "/start"}},
+                {"update_id": 3, "message": {"message_id": 3, "chat": {"id": 555000111, "type": "private", "first_name": "Ana"}, "text": "hola"}}]})
+        if m == "sendMessage":
+            if os.path.exists(f("ftg_lento")): time.sleep(3)
+            chat = g("chat_id")
+            if os.path.exists(f("ftg_429")):
+                os.remove(f("ftg_429"))
+                return self.out(429, {"ok": False, "error_code": 429, "description": "Too Many Requests: retry after 2", "parameters": {"retry_after": 2}})
+            if chat not in CHATS:
+                return self.out(400, {"ok": False, "error_code": 400, "description": "Bad Request: chat not found"})
+            with open(f("ftg.log"), "a", encoding="utf-8") as fh:
+                fh.write("sendMessage|%s|%s|%s|%s\n" % (chat, g("disable_notification") or "false", g("parse_mode"), g("text").replace("\n", "⏎")))
+            return self.out(200, {"ok": True, "result": {"message_id": 10, "chat": {"id": int(chat)}, "text": g("text")}})
+        return self.out(404, {"ok": False, "error_code": 404, "description": "Not Found: method not found"})
+    do_GET = handle_all
+    do_POST = handle_all
+open(f("ftg.pid"), "w").write(str(os.getpid()))
+http.server.HTTPServer((sys.argv[1], int(sys.argv[2])), H).serve_forever()
+PYFTG
+al_ftg() { pc isp env FTG_DIR="$FTG" python3 "$FTG/ftg.py" 203.0.113.1 8081 >/dev/null 2>&1 & sleep 1; }
+al_ftg_para() { [ -f "$FTG/ftg.pid" ] && kill "$(cat "$FTG/ftg.pid")" 2>/dev/null; rm -f "$FTG/ftg.pid"; sleep 0.5; }
+al_enc() { printf '%s' "$1" | od -An -tx1 -v | tr -d ' \n' | sed 's/../%&/g'; }
+al_ev() { cli gestio alertes esdeveniment "$1" "$2" "$(al_enc "$3")" >/dev/null; }
+al_ronda() { cli gestio alertes processar >/dev/null; }
+al_log() { cat "$FTG/ftg.log" 2>/dev/null; }
+al_n() { grep -cF -- "$1" "$FTG/ftg.log" 2>/dev/null || true; }
+al_guarda() { local r; r=$(cli gestio alertes guardar "$@"); cli gestio alertes aturar >/dev/null; echo "$r"; }
+al_estat() { cli gestio alertes estat | sed -n "s/^$1|//p"; }
+# Lista de servicios simulada (formato de «config serveis»): el TFTP en el estado $1
+al_srv() { printf 'wan|Internet (WAN)|actiu|Conectado|||/x|panell\ntftp|Servidor TFTP|%s|%s|dvelazquez-tftp||/x|gestio\n' "$1" "$2" > /run/dvelazquez/alertes_serveis_proves; }
+AL_TOK=123456789:AAFprovesDVelazquez_8p-abcdefghijklm
+AL_TOK_MAL=123456789:AAFotroTokenIncorrecto_8p-abcdefghijk
+printf 'URL_API=http://203.0.113.1:8081\nSERVEIS=/run/dvelazquez/alertes_serveis_proves\n' > /run/dvelazquez/alertes_proves
+chmod 644 /run/dvelazquez/alertes_proves
+al_srv error "Caído antes de activar"
+[ "$(cli wan estat | head -n 1)" = ACTIVAT ] || { cli wan iniciar >/dev/null 2>&1; espera_wan; }
+al_ftg
+
+# De fábrica y validación
+M=$(cli gestio alertes mostrar)
+comprova "alertas: de fábrica desactivadas, sin token ni destinatarios" bash -c "grep -qx 'actiu|0' <<< \"\$1\" && grep -qx 'token|0' <<< \"\$1\" && ! grep -q '^desti|' <<< \"\$1\"" _ "$M"
+comprova "alertas: tipos de aviso con su valor de fábrica (equipo nuevo sí, módulos no)" bash -c "grep -q '^ev|equip_nou|1|avis||' <<< \"\$1\" && grep -q '^ev|modul_iniciat|0|info||' <<< \"\$1\" && [ \"\$(grep -c '^ev|' <<< \"\$1\")\" -eq 19 ]" _ "$M"
+comprova "alertas: no se pueden activar sin token ni destinatarios" grep -q '^Error: no se puede activar' <<< "$(cli gestio alertes activar)"
+for a in repeticio=1441 interval=9 interval=301 limit_hora=0 agrupa=601 cua_max=5 silenci_inici=24:00 silenci_fi=7:00 silenci_dies=8 silenci_dies= silenci_mode=mudo resum_hora=8 format_emoji=2 actiu=1 clave=1 ev_equip_nou=2,avis, ev_equip_nou=1,alto, ev_equip_nou=1,avis,1441 ev_noexiste=1,info, "nom=$(al_enc 'a|b')" "nom=$(al_enc 'un nombre de router de más de cuarenta caracteres')" "token=$(al_enc no-es-un-token)"; do
+	comprova "alertas: valor no válido rechazado ($a)" grep -q '^Error' <<< "$(cli gestio alertes guardar "$a")"
+done
+for a in "token $(al_enc '123:corto')" "token $(al_enc "$AL_TOK x")" "destinatari afegir 12a $(al_enc Ana)" "destinatari afegir --5 $(al_enc Ana)" "destinatari afegir 123456789012345678901 $(al_enc Ana)" "destinatari afegir 555 $(al_enc 'a|b')" "destinatari afegir 555 $(al_enc 'una etiqueta demasiado larga de más de cuarenta')" "esdeveniment X info abc" "esdeveniment prova alto abc"; do
+	comprova "alertas: orden no válida rechazada ($a)" grep -q '^Error' <<< "$(cli gestio alertes $a)"
+done
+comprova "alertas: los errores no cambian alertes.conf" cmp -s "$AL_CONF" "$DVELAZQUEZ/scripts/config/fabrica/alertes.conf"
+
+# Token: aparte, solo root, nunca en el registro ni en la lista de procesos
+comprova "alertas: guardar el token del bot" grep -q '^OK Token del bot guardado' <<< "$(cli gestio alertes token "$(al_enc "$AL_TOK")")"
+comprova "alertas: el token solo lo lee root (carpeta 700, archivo 600) y no está en alertes.conf" bash -c "[ \"\$(stat -c '%U %a' $AL_SEC)\" = 'root 700' ] && [ \"\$(stat -c '%U %a' $AL_SEC/token)\" = 'root 600' ] && ! grep -qF '$AL_TOK' '$AL_CONF'"
+comprova "DEBUG-LOG: la orden del token sale como «gestio alertes token ***»" grep -q 'gestio alertes token \*\*\*' /var/log/dvelazquez/debug.log
+comprova "alertas: Comprobar el bot (getMe) dice su @usuario" grep -q '^OK Bot correcto: @proves8p_bot (Router <prueba>)' <<< "$(cli gestio alertes comprovar)"
+B=$(cli gestio alertes buscar)
+comprova "alertas: Buscar mi chat_id (getUpdates) lista los chats sin repetir" bash -c "grep -q '^chat|555000111|private|Ana Núñez|ana' <<< \"\$1\" && grep -q '^chat|-100777000|supergroup|Grupo <SCADA> & co|' <<< \"\$1\" && grep -q '^OK 2 chat(s)' <<< \"\$1\"" _ "$B"
+comprova "DEBUG-LOG: Buscar es una consulta (C)" grep -qE '\|REQ\|[0-9]+\|C\|\|gestio alertes buscar' /var/log/dvelazquez/debug.log
+comprova "alertas: añadir destinatario con etiqueta UTF-8" grep -q '^OK Destinatario añadido: Móvil de Ana ñ (555000111)' <<< "$(cli gestio alertes destinatari afegir 555000111 "$(al_enc 'Móvil de Ana ñ')")"
+cli gestio alertes destinatari afegir -100777000 "$(al_enc 'Grupo SCADA')" >/dev/null
+comprova "alertas: el mismo chat dos veces no" grep -q '^Error: el chat 555000111 ya está' <<< "$(cli gestio alertes destinatari afegir 555000111 "$(al_enc Otra)")"
+r=$(cli gestio alertes provar)
+comprova "alertas: mensaje de prueba a los 2 destinatarios (HTML)" bash -c "grep -q '^OK Mensaje de prueba enviado a 2' <<< \"\$1\" && [ \"\$(grep -c '^sendMessage|\(555000111\|-100777000\)|false|HTML|.*Mensaje de prueba' $FTG/ftg.log)\" -eq 2 ]" _ "$r"
+touch "$FTG/ftg_lento"
+cli gestio alertes provar >/dev/null & AL_BG=$!
+printf '%s\n' "$AL_TOK" > "$FTG/tok"
+sleep 1.5
+comprova "alertas: el token no sale en la lista de procesos mientras se envía (curl -K -)" bash -c "pgrep -x curl >/dev/null && ! ps -eo args | grep -qFf $FTG/tok"
+wait "$AL_BG"; rm -f "$FTG/ftg_lento"
+
+# Activar (temporizador parado: las rondas se fuerzan a mano)
+al_guarda repeticio=0 agrupa=0 "nom=$(al_enc 'Router <8p> & co')" >/dev/null
+comprova "alertas: activar arranca el temporizador" bash -c "grep -q '^OK Alertas por Telegram activadas' <<< \"\$(echo 'gestio alertes activar' | nc 127.0.0.1 1234)\" && systemctl is-active --quiet dvelazquez-alertes.timer"
+cli gestio alertes aturar >/dev/null
+comprova "servicios: activadas pero sin temporizador → Error" grep -q '^alertes|Alertas por Telegram|error|.*temporizador' <<< "$(cli config serveis)"
+: > "$FTG/ftg.log"
+al_ev equips avis "Equipo nuevo en Oficina (br0.2): aa:bb:cc:00:08:01 (Fabricante prueba), IP 10.0.2.50, puerto port2"
+al_ronda
+comprova "alertas: equipo nuevo → mensaje a los 2 chats, con título, texto y nombre del router" bash -c "[ \"\$(grep -c '^sendMessage|[^|]*|false|HTML|.*<b>Equipo nuevo en la red</b>⏎Equipo nuevo en Oficina (br0.2): aa:bb:cc:00:08:01' $FTG/ftg.log)\" -eq 2 ] && grep -q 'Router &lt;8p&gt; &amp; co · ' $FTG/ftg.log"
+comprova "alertas: servicios: la primera foto no avisa (el TFTP ya estaba en Error)" test "$(al_n 'Servidor TFTP')" = 0
+al_ev vigila error "Caído: PLC <1> & co (10.0.1.250): sin respuesta"
+al_ev vigila info "Recuperado: PLC <1> & co (10.0.1.250) tras 2 min"
+al_ronda
+comprova "alertas: vigilancia caído → crítico y con el texto escapado (HTML)" grep -q '^sendMessage|555000111|false|HTML|🚨 <b>Vigilancia: objetivo caído</b>⏎Caído: PLC &lt;1&gt; &amp; co (10.0.1.250)' "$FTG/ftg.log"
+comprova "alertas: los avisos de nivel info van sin sonido" grep -q '^sendMessage|555000111|true|HTML|.*<b>Vigilancia: objetivo recuperado' "$FTG/ftg.log"
+# Avisos desactivados: módulos (los ganchos los apuntan igualmente en el registro)
+al_guarda ev_modul_aturat=1,info, >/dev/null
+AL_FW=$(cli config serveis | grep -c '^firewall|Firewall|actiu|')
+if [ "$AL_FW" = 1 ]; then cli firewall desactivar >/dev/null; cli firewall activar >/dev/null; else cli firewall activar >/dev/null; cli firewall desactivar >/dev/null; fi
+comprova "ganchos: el firewall apunta módulo detenido e iniciado en el registro común" bash -c "grep -q '|moduls|info|Módulo FIREWALL detenido$' $AL_EV && grep -q '|moduls|info|Módulo FIREWALL iniciado$' $AL_EV"
+al_ronda
+comprova "alertas: «módulo detenido» activado se envía y «módulo iniciado» (desactivado) no" bash -c "grep -q 'Módulo FIREWALL detenido' $FTG/ftg.log && ! grep -q 'Módulo FIREWALL iniciado' $FTG/ftg.log"
+al_guarda ev_modul_aturat=0,info, >/dev/null
+
+# Sin repetir (tipo + equipo) y minutos por tipo
+al_guarda repeticio=10 >/dev/null
+al_ev equips avis "Equipo nuevo en Oficina (br0.2): aa:bb:cc:00:08:02 (X), IP 10.0.2.51, puerto port2"; al_ronda
+al_ev equips avis "Equipo nuevo en Oficina (br0.2): aa:bb:cc:00:08:02 (X), IP 10.0.2.51, puerto port2"; al_ronda
+al_ev equips avis "Equipo nuevo en Oficina (br0.2): aa:bb:cc:00:08:03 (X), IP 10.0.2.52, puerto port2"; al_ronda
+comprova "alertas: sin repetir: el mismo equipo no se repite y otro equipo sí" bash -c "[ \"\$(grep -c 'aa:bb:cc:00:08:02' $FTG/ftg.log)\" -eq 2 ] && [ \"\$(grep -c 'aa:bb:cc:00:08:03' $FTG/ftg.log)\" -eq 2 ]"
+al_guarda ev_equip_nou=1,avis,0 >/dev/null
+al_ev equips avis "Equipo nuevo en Oficina (br0.2): aa:bb:cc:00:08:02 (X), IP 10.0.2.51, puerto port2"; al_ronda
+comprova "alertas: minutos del tipo (0 = repetir siempre) ganan al general" test "$(al_n 'aa:bb:cc:00:08:02')" = 4
+al_guarda repeticio=0 ev_equip_nou=1,avis, >/dev/null
+
+# Juntar avisos
+al_guarda agrupa=8 >/dev/null
+al_ev vigila avis "Degradado: J8p-A (10.0.1.241): pérdida 40 %"
+al_ev vigila avis "Degradado: J8p-B (10.0.1.242): pérdida 60 %"
+al_ronda
+comprova "alertas: juntar: los avisos esperan el rato de agrupar" bash -c "[ \"\$1\" = 2 ] && ! grep -q 'J8p' $FTG/ftg.log" _ "$(al_estat pendents)"
+sleep 9; al_ronda
+comprova "alertas: juntar: pasado el rato, un solo mensaje «2 avisos» con los dos" bash -c "grep '^sendMessage|555000111|' $FTG/ftg.log | grep -q '<b>2 avisos</b>⏎• [0-9:]* .*<b>Vigilancia: objetivo degradado</b>: Degradado: J8p-A.*J8p-B' && [ \"\$(grep -c 'J8p-A' $FTG/ftg.log)\" -eq 2 ]"
+al_guarda agrupa=0 >/dev/null
+
+# Máximo por hora: lo que pasa del límite sale en un resumen cuando hay hueco
+AL_H=$(al_estat enviats_hora)
+al_guarda "limit_hora=$((AL_H + 1))" >/dev/null
+for m in 11 12 13; do al_ev equips avis "Equipo nuevo en Taller (br0.3): aa:bb:cc:00:08:$m (X), IP 10.0.3.$m, puerto port3"; done
+al_ronda
+comprova "alertas: límite por hora: sale uno y el resto espera" bash -c "grep -q 'aa:bb:cc:00:08:11' $FTG/ftg.log && ! grep -q 'aa:bb:cc:00:08:12' $FTG/ftg.log && [ \"\$(echo 'gestio alertes estat' | nc 127.0.0.1 1234 | sed -n 's/^excedits|//p')\" = 2 ]"
+al_guarda limit_hora=200 >/dev/null; al_ronda
+comprova "alertas: límite por hora: con hueco, un resumen con los que esperaban" bash -c "grep 'Resumen: 2 aviso(s) por encima del límite' $FTG/ftg.log | grep 'aa:bb:cc:00:08:12' | grep -q 'aa:bb:cc:00:08:13'"
+
+# Horas de silencio (una ventana que incluye ahora), los tres modos
+AL_INI=$(date -d '-1 min' +%H:%M); AL_FI=$(date -d '+3 min' +%H:%M)
+al_guarda silenci_actiu=1 "silenci_inici=$AL_INI" "silenci_fi=$AL_FI" silenci_dies=1234567 silenci_mode=silenci >/dev/null
+comprova "alertas: horas de silencio: el estado dice que es ahora" test "$(al_estat silenci)" = 1
+al_ev vigila avis "Degradado: S8p (10.0.1.243): pérdida 50 %"; al_ronda
+comprova "alertas: silencio «sin sonido»: se envía con disable_notification" bash -c "grep 'Degradado: S8p' $FTG/ftg.log | grep -q '^sendMessage|555000111|true|'"
+al_guarda silenci_mode=guardar >/dev/null
+al_ev vigila error "Caído: G8p (10.0.1.244): sin respuesta"; al_ronda
+comprova "alertas: silencio «guardar»: no se envía, queda retenido" bash -c "! grep -q 'G8p' $FTG/ftg.log && [ \"\$(echo 'gestio alertes estat' | nc 127.0.0.1 1234 | sed -n 's/^retinguts|//p')\" = 1 ]"
+al_guarda silenci_actiu=0 >/dev/null; al_ronda
+comprova "alertas: silencio «guardar»: al acabar sale lo retenido" bash -c "grep -q 'Aviso de las horas de silencio</b>⏎• .*Caído: G8p' $FTG/ftg.log"
+al_guarda silenci_actiu=1 silenci_mode=critics >/dev/null
+al_ev vigila error "Caído: C8p (10.0.1.245): sin respuesta"
+al_ev vigila avis "Degradado: D8p (10.0.1.246): pérdida 30 %"
+al_ronda
+comprova "alertas: silencio «solo críticos»: el crítico sale con sonido y el aviso espera" bash -c "grep 'Caído: C8p' $FTG/ftg.log | grep -q '^sendMessage|555000111|false|' && ! grep -q 'D8p' $FTG/ftg.log"
+al_guarda silenci_actiu=0 >/dev/null; al_ronda
+comprova "alertas: silencio «solo críticos»: al acabar sale el aviso" grep -q 'Degradado: D8p' "$FTG/ftg.log"
+
+# Servicios: cambios de estado (la lista simulada)
+al_srv actiu "En marcha"; al_ronda
+comprova "alertas: servicio que sale de Error → «normal otra vez»" grep -q 'Servicio «Servidor TFTP» normal otra vez (activo)' "$FTG/ftg.log"
+al_srv error "Ha fallado: prueba 8p"; al_ronda
+comprova "alertas: servicio que pasa a Error → aviso con el motivo" grep -q '<b>Servicio en Error</b>⏎Servicio «Servidor TFTP» en Error: Ha fallado: prueba 8p' "$FTG/ftg.log"
+
+# Ganchos: DNS dinámico (falla y vuelve), paquete de configuración rechazado
+printf 'URL_DUCKDNS=http://203.0.113.1:8081/update\nURL_IP=http://203.0.113.1:8081/ip\nESQUEMA=http\n' > /run/dvelazquez/ddns_proves
+rm -rf /var/lib/dvelazquez/ddns
+cli gestio ddns guardar dominis=proves8p "token=$(al_enc 11111111-2222-3333-4444-555555555555)" >/dev/null
+cli gestio ddns actualitzar >/dev/null; cli gestio ddns actualitzar >/dev/null
+comprova "ganchos: DNS dinámico que empieza a fallar → un evento (no uno por intento)" test "$(grep -c '|ddns|error|DNS dinámico: falla la actualización (proves8p.duckdns.org)' "$AL_EV")" = 1
+touch "$FTG/ftg_ddns_ok"; cli gestio ddns actualitzar >/dev/null
+comprova "ganchos: DNS dinámico que vuelve a funcionar → evento info" grep -q '|ddns|info|DNS dinámico: la actualización vuelve a funcionar' "$AL_EV"
+P8=/tmp/proves-alertes.tgz; cli config exportar $P8 >/dev/null
+comprova "paquete: lleva alertes.conf con los destinatarios, pero no el token" bash -c "tar -xzOf $P8 alertes.conf | grep -q '^ALERTES_DESTI=555000111,' && ! tar -xzOf $P8 | grep -qF -e '$AL_TOK' -e 'AAFprovesDVelazquez'"
+comprova "paquete: import comprovar acepta el alertes.conf exportado" grep -q '^OK Paquete válido' <<< "$(cli config importar comprovar $P8)"
+for l in 'ALERTES_NOM=$(reboot)' 'ALERTES_DESTI=abc,Ana' 'ALERTES_INTERVAL=5' 'ALERTES_EV_EQUIP_NOU=1,avis;x' 'ALERTES_TOKEN=1'; do
+	TD=$(mktemp -d); tar -xzf $P8 -C "$TD"; echo "$l" >> "$TD/alertes.conf"; (cd "$TD" && tar -czf /tmp/proves-alertes-mal.tgz -- *)
+	comprova "paquete con alertes.conf manipulado: rechazado ($l)" grep -q 'alertes.conf no válido' <<< "$(cli config importar comprovar /tmp/proves-alertes-mal.tgz)"
+	rm -rf "$TD"
+done
+comprova "ganchos: el paquete rechazado queda en el registro común" grep -q '|config|avis|Paquete de configuración rechazado (comprovar, proves-alertes-mal.tgz): alertes.conf no válido' "$AL_EV"
+al_ronda
+comprova "alertas: DNS dinámico falla / se recupera y paquete rechazado → enviados" bash -c "grep -q '<b>DNS dinámico: falla la actualización</b>' $FTG/ftg.log && grep -q '<b>DNS dinámico: se recupera</b>' $FTG/ftg.log && grep -q '<b>Paquete de configuración rechazado</b>' $FTG/ftg.log"
+comprova "ganchos: DNS local (listas), TFTP, arranque y módulos apuntan eventos" bash -c "grep -q 'fnc_esdeveniment dns avis' '$DVELAZQUEZ/scripts/gestio/gestio_dns' && grep -q 'fnc_esdeveniment tftp avis' '$DVELAZQUEZ/scripts/gestio/gestio_tftp' && grep -q 'fnc_esdeveniment arranque info' '$DVELAZQUEZ/scripts/config/config' && grep -q 'fnc_esdeveniment_modul wan iniciar' '$DVELAZQUEZ/scripts/wan/wan'"
+
+# Sin conexión: cola, descarte por antigüedad y envío junto al volver
+al_ftg_para
+al_ev equips avis "Equipo nuevo en Taller (br0.3): aa:bb:cc:00:08:20 (X), IP 10.0.3.20, puerto port3"; al_ronda
+awk -F'|' -v OFS='|' '{ $2 = $2 - 90000; print }' "$AL_DIR/cua" > "$AL_DIR/cua.tmp" && cat "$AL_DIR/cua.tmp" > "$AL_DIR/cua"; rm -f "$AL_DIR/cua.tmp"
+al_ev equips avis "Equipo nuevo en Taller (br0.3): aa:bb:cc:00:08:21 (X), IP 10.0.3.21, puerto port3"; al_ronda
+al_ev equips avis "Equipo nuevo en Taller (br0.3): aa:bb:cc:00:08:22 (X), IP 10.0.3.22, puerto port3"; al_ronda
+E=$(cli gestio alertes estat)
+comprova "alertas: sin conexión con Telegram → los mensajes esperan en la cola" bash -c "grep -qx 'cua|2' <<< \"\$1\" && grep -qE '^sense_connexio\|[0-9]+$' <<< \"\$1\"" _ "$E"
+comprova "alertas: sin conexión: el historial dice que queda en la cola" grep -q '|error|.*queda en la cola' <<< "$(cli gestio alertes historial)"
+comprova "alertas: sin conexión: los mensajes más viejos que el máximo se descartan" grep -q '|descartat|más de 24 h en la cola' <<< "$(cli gestio alertes historial)"
+al_ftg; al_ronda
+comprova "alertas: al volver la conexión salen juntos, con su hora y cuánto duró el corte" bash -c "grep '^sendMessage|555000111|' $FTG/ftg.log | grep '<b>2 avisos guardados sin conexión</b>' | grep 'Sin conexión con Telegram' | grep 'aa:bb:cc:00:08:21' | grep -q 'aa:bb:cc:00:08:22' && ! grep -q 'aa:bb:cc:00:08:20' $FTG/ftg.log"
+E=$(cli gestio alertes estat)
+comprova "alertas: cola vacía y sin «sin conexión» después" bash -c "grep -qx 'cua|0' <<< \"\$1\" && grep -qx 'sense_connexio|' <<< \"\$1\"" _ "$E"
+
+# 429 (Telegram pide esperar), 401 (token mal), 400 (chat que no existe)
+touch "$FTG/ftg_429"
+al_ev equips avis "Equipo nuevo en Taller (br0.3): aa:bb:cc:00:08:31 (X), IP 10.0.3.31, puerto port3"; al_ronda
+comprova "alertas: 429 retry_after: no se envía y se apunta hasta cuándo esperar" bash -c "! grep -q 'aa:bb:cc:00:08:31' $FTG/ftg.log && [ \"\$1\" -ge \"\$(date -d '-3 sec' +%s)\" ] && grep -q '|error|429 Too Many Requests.*(se reintenta en 2 s)' <<< \"\$(echo 'gestio alertes historial' | nc 127.0.0.1 1234)\"" _ "$(al_estat espera)"
+sleep 3; al_ronda
+comprova "alertas: 429: pasada la espera se envía" grep -q 'aa:bb:cc:00:08:31' "$FTG/ftg.log"
+cli gestio alertes token "$(al_enc "$AL_TOK_MAL")" >/dev/null
+comprova "alertas: token incorrecto → 401 Unauthorized con la pista" grep -q 'Error: .*401 Unauthorized' <<< "$(cli gestio alertes provar)"
+comprova "alertas: estado con el error y Servicios en Error" bash -c "echo 'gestio alertes estat' | nc 127.0.0.1 1234 | grep -q '^error|Telegram rechaza los mensajes: ' && echo 'config serveis' | nc 127.0.0.1 1234 | grep -q '^alertes|Alertas por Telegram|error|Telegram rechaza'"
+cli gestio alertes token "$(al_enc "$AL_TOK")" >/dev/null
+cli gestio alertes destinatari afegir 999000999 "$(al_enc Nadie)" >/dev/null
+comprova "alertas: chat que no existe → 400 chat not found" grep -q 'Error: Nadie (999000999): .*chat not found' <<< "$(cli gestio alertes provar)"
+cli gestio alertes destinatari esborrar 999000999 >/dev/null
+cli gestio alertes provar >/dev/null
+comprova "alertas: con el token bueno el error desaparece" test -z "$(al_estat error)"
+cli gestio alertes diari >/dev/null; al_ronda
+comprova "alertas: resumen diario (enviar uno ahora)" grep -q '<b>Resumen diario</b>' "$FTG/ftg.log"
+H=$(cli gestio alertes historial)
+comprova "alertas: historial con envíos OK, errores y descartes (como mucho 50)" bash -c "grep -q '|ok|' <<< \"\$1\" && grep -q '|error|' <<< \"\$1\" && grep -q '|descartat|' <<< \"\$1\" && [ \"\$(grep -c . <<< \"\$1\")\" -le 50 ]" _ "$H"
+cli gestio alertes aplicar >/dev/null
+comprova "servicios: alertas en marcha → Activo con los destinatarios" grep -q '^alertes|Alertas por Telegram|actiu|2 destinatario(s) · cada 30 s' <<< "$(cli config serveis)"
+
+# Web
+pag=$(web gestio/gestio_alertes.cgi)
+comprova "web: página Alertas con Estado, Bot y destinatarios, Qué avisa, Cuándo e Historial" bash -c "for i in estat bot avisos quan historial; do grep -q \"id=\\\"\$i\\\"\" <<< \"\$1\" || exit 1; done; grep -q 'Móvil de Ana ñ' <<< \"\$1\" && grep -q 'Router &lt;8p&gt; &amp; co' <<< \"\$1\"" _ "$pag"
+comprova "web: el token no sale en la página (solo «guardado»)" bash -c "! grep -qF -e '$AL_TOK' -e 'AAFprovesDVelazquez' <<< \"\$1\" && grep -q 'guardado · déjalo vacío' <<< \"\$1\"" _ "$pag"
+comprova "web: explica pulsar Iniciar antes de buscar el chat_id" conte "$pag" 'pulsa <b>Iniciar</b>'
+comprova "web: sin JavaScript en línea (on...=)" bash -c "! grep -qiE ' on[a-z]+=' <<< \"\$1\"" _ "$pag"
+comprova "web: Comprobar el bot (el nombre escapado)" conte "$(web 'gestio/gestio_alertes.cgi?comprovar=1')" 'Bot correcto: @proves8p_bot (Router &lt;prueba&gt;)'
+pag=$(web 'gestio/gestio_alertes.cgi?buscar=1')
+comprova "web: Buscar mi chat_id: tabla con los chats (escapados) y «ya está»" bash -c "grep -q 'Grupo &lt;SCADA&gt; &amp; co' <<< \"\$1\" && grep -q 'ya está' <<< \"\$1\"" _ "$pag"
+r=$(web_post gestio/gestio_alertes.cgi "accio=afegir&chat_id=-100555&etiqueta=$(al_enc 'Taller <B> & ñ')")
+comprova "web: añadir destinatario (303) y la etiqueta escapada en la página" bash -c "grep -q '^303 .*gestio_alertes.cgi?m=.*#bot' <<< \"\$1\" && grep -q '^ALERTES_DESTI=-100555,' '$AL_CONF' && grep -q 'Taller &lt;B&gt; &amp; ñ' <<< \"\$(curl -s -b \"\$2\" '$WEB/gestio/gestio_alertes.cgi')\"" _ "$r" "$(sessio "$AUTH")"
+web_post gestio/gestio_alertes.cgi "accio=treure&chat_id=-100555" >/dev/null
+comprova "web: quitar destinatario" bash -c "! grep -q '^ALERTES_DESTI=-100555,' '$AL_CONF'"
+AL_POST="accio=avisos&repeticio=5&nom=&format_hora=1&format_nom=1"
+while IFS='|' read -r k t _ niv _; do [ "$k" = ev ] && [ "$t" != equip_nou ] && AL_POST+="&n_$t=$niv&m_$t="; done <<< "$(cli gestio alertes mostrar)"
+r=$(web_post gestio/gestio_alertes.cgi "$AL_POST&e_equip_nou=1&n_equip_nou=critic&m_equip_nou=30")
+comprova "web: Qué avisa: guarda tipos, nivel, minutos y formato (lo no marcado, apagado)" bash -c "grep -q '^303' <<< \"\$1\" && grep -qx 'ALERTES_EV_EQUIP_NOU=1,critic,30' '$AL_CONF' && grep -qx 'ALERTES_EV_VIGILA_CAIGUT=0,critic,' '$AL_CONF' && grep -qx 'ALERTES_REPETICIO=5' '$AL_CONF' && grep -qx 'ALERTES_FORMAT_EMOJI=0' '$AL_CONF' && grep -qx 'ALERTES_NOM=' '$AL_CONF'" _ "$r"
+r=$(web_post gestio/gestio_alertes.cgi "accio=quan&interval=45&agrupa=0&limit_hora=200&silenci_inici=22:30&silenci_fi=06:15&d1=1&d7=1&silenci_mode=critics&resum_hora=08:00&cua_actiu=1&cua_hores=12&cua_max=100")
+comprova "web: Cuándo: guarda intervalo, silencio (días), cola y casillas sin marcar" bash -c "grep -q '^303' <<< \"\$1\" && grep -qx 'ALERTES_INTERVAL=45' '$AL_CONF' && grep -qx 'ALERTES_SILENCI_DIES=17' '$AL_CONF' && grep -qx 'ALERTES_SILENCI_INICI=22:30' '$AL_CONF' && grep -qx 'ALERTES_SILENCI_ACTIU=0' '$AL_CONF' && grep -qx 'ALERTES_INFO_SILENCI=0' '$AL_CONF' && grep -qx 'ALERTES_CUA_HORES=12' '$AL_CONF'" _ "$r"
+r=$(web_post gestio/gestio_alertes.cgi "accio=quan&interval=5&agrupa=0&limit_hora=200&silenci_inici=22:30&silenci_fi=06:15&silenci_mode=critics&resum_hora=08:00&cua_hores=12&cua_max=100")
+comprova "web: Cuándo con un valor fuera de rango → error y no cambia nada" bash -c "grep -qE '^303 .*&e=%' <<< \"\$1\" && grep -qx 'ALERTES_INTERVAL=45' '$AL_CONF'" _ "$r"
+r=$(web_post gestio/gestio_alertes.cgi "accio=token&token=$(al_enc "$AL_TOK")")
+comprova "web: guardar el token desde la página" bash -c "grep -q '^303' <<< \"\$1\" && grep -qF '$AL_TOK' $AL_SEC/token" _ "$r"
+comprova "web: sin el mismo origen se rechaza" bash -c "grep -q 'origen no válido' <<< \"\$(curl -s -b \"\$1\" --data accio=desactivar '$WEB/gestio/gestio_alertes.cgi')\" && grep -qx 'ALERTES_ACTIU=1' '$AL_CONF'" _ "$(sessio "$AUTH")"
+comprova "web: menú de Gestión con Alertas y sus apartados" bash -c "grep -q 'gestio_alertes.cgi\" target=\"body\"><span class=\"ico\">&#128276;</span>Alertas</a>' <<< \"\$1\" && grep -q 'gestio_alertes.cgi#historial' <<< \"\$1\"" _ "$(web gestio/gestio-menu.cgi)"
+comprova "DEBUG-LOG: el token nunca se apunta (ni en claro ni codificado)" bash -c "! grep -qF -e '$AL_TOK' -e '$(al_enc "$AL_TOK")' -e '$AL_TOK_MAL' -e '$(al_enc "$AL_TOK_MAL")' -e 'AAFprovesDVelazquez' /var/log/dvelazquez/debug.log"
+web_post gestio/gestio_alertes.cgi "accio=desactivar" >/dev/null
+comprova "web: Desactivar para el temporizador" bash -c "! systemctl is-active --quiet dvelazquez-alertes.timer && grep -qx 'ALERTES_ACTIU=0' '$AL_CONF'"
+comprova "arranque, importar y fábrica arrancan las alertas; fábrica borra token, cola e historial" bash -c "grep -q 'gestio\" alertes aplicar' '$DVELAZQUEZ/scripts/config/config' && grep -q 'gestio\" alertes aplicar' '$DVELAZQUEZ/scripts/config/config_fabrica' && grep -q 'rm -rf /etc/dvelazquez/alertes /var/lib/dvelazquez/alertes' '$DVELAZQUEZ/scripts/config/config_fabrica'"
+comprova "desinstalación: para el temporizador de las alertas" grep -q 'dvelazquez-alertes.timer' "$DVELAZQUEZ/install/uninstall_dvz"
+comprova "instalador: conserva alertes.conf al reinstalar" grep -q 'scripts/gestio/alertes.conf' "$DVELAZQUEZ/install/install_variables.conf"
+
+# Limpieza: todo como estaba
+al_ftg_para
+cli gestio alertes aturar >/dev/null
+install -m 644 "$AL_COPIA/alertes.conf" "$AL_CONF"
+install -m 644 "$AL_COPIA/ddns.conf" "$DVELAZQUEZ/scripts/gestio/ddns.conf"
+rm -rf "$AL_DIR" "$AL_SEC" /etc/dvelazquez/ddns /var/lib/dvelazquez/ddns
+[ -d "$AL_COPIA/dades" ] && cp -a "$AL_COPIA/dades" "$AL_DIR"
+[ -d "$AL_COPIA/secret" ] && cp -a "$AL_COPIA/secret" "$AL_SEC"
+if [ -f "$AL_COPIA/esdeveniments" ]; then cp -a "$AL_COPIA/esdeveniments" "$AL_EV"; else rm -f "$AL_EV"; fi
+rm -f /run/dvelazquez/alertes_proves /run/dvelazquez/alertes_serveis_proves /run/dvelazquez/ddns_proves "$P8" /tmp/proves-alertes-mal.tgz
+rm -rf "$FTG" "$AL_COPIA"
+cli gestio ddns aplicar >/dev/null
+cli gestio alertes aplicar >/dev/null
+comprova "limpieza: alertes.conf como antes y sin restos de la prueba" bash -c "! grep -q 'proves8p\|555000111' '$AL_CONF' && [ ! -e /run/dvelazquez/alertes_proves ] && [ ! -e $FTG ]"
+
+# Seguridad: el servicio de órdenes (root, sin contraseña) solo en 127.0.0.1
+comprova "seguridad: dvelazquez_srv solo escucha en 127.0.0.1:1234" bash -c "l=\$(ss -ltnH 'sport = :1234' | awk '{print \$4}'); [ -n \"\$l\" ] && ! grep -qv '^127\.0\.0\.1:1234\$' <<< \"\$l\""
+# Interfaces reservadas: la conexión de WSL con Windows nunca es un puerto del router
+RS=$(mktemp -d); mkdir -p "$RS/eth0/device" "$RS/enx001122334455/device" "$RS/wlan0/device" "$RS/wlan0/wireless" "$RS/veth7"
+comprova "puertos: una interfaz reservada no sale ni detectada ni en la lista fija" bash -c "source '$DVELAZQUEZ/scripts/utils/variables.conf'; source '$DVELAZQUEZ/scripts/utils/utils'; SYS_NET='$RS'; INTERFICIES_FISIQUES=''; INTERFICIES_RESERVADES='eth0'; [ \"\$(fnc_interfaces_fisiques | paste -sd' ')\" = 'enx001122334455' ] && INTERFICIES_FISIQUES='wan0 eth0 port1' && [ \"\$(fnc_interfaces_fisiques | paste -sd' ')\" = 'wan0 port1' ]"
+rm -rf "$RS"
+if grep -qi microsoft /proc/sys/kernel/osrelease; then
+	comprova "WSL: el instalador reserva su conexión con Windows (eth0)" grep -qE '^INTERFICIES_RESERVADES="([^"]* )?eth0( [^"]*)?"' "$DVELAZQUEZ/scripts/utils/variables.conf"
+fi
+comprova_no "seguridad: desde la LAN (pc1) no se llega al servicio de órdenes" pc pc1 bash -c "echo prompt | timeout 3 nc -w 2 10.0.1.1 1234 | grep -q ."
+
+######################################################################
 seccio "9. Reiniciar y detener"
 ######################################################################
 cli lan bridge configurar 0 120 >/dev/null
 comprova "LAN reiniciar" test -z "$(cli lan reiniciar | grep -i error)"
 comprova "lan iniciar aplica bridge.conf (memoria 120 s)" grep -qx 'ageing|120' <<< "$(cli lan bridge estat)"
 cli lan bridge configurar 0 300 >/dev/null
+# El bridge recién creado tarda unos segundos en reenviar (estado forwarding)
+for _ in 1 2 3 4 5; do ping_pc pc1 10.0.1.1 >/dev/null 2>&1 && break; sleep 1; done
 comprova "después de reiniciar pc1 vuelve a llegar a 10.0.1.1" ping_pc pc1 10.0.1.1
 cli lan bridge configurar 1 300 >/dev/null; cli lan reiniciar >/dev/null 2>&1
 comprova "con STP, al iniciar la LAN los puertos pasan por listening/learning" grep -qE '^port1\|(listening|learning|blocking)$' <<< "$(cli lan bridge ports)"

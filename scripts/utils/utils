@@ -99,20 +99,21 @@ SYS_NET="${SYS_NET:-/sys/class/net}"
 # Interfaces físicas cableadas. Si INTERFICIES_FISIQUES (variables.conf)
 # tiene valor, se usa esa lista; si no, se detectan las que tienen
 # dispositivo real (/sys/class/net/X/device) y no son Wi-Fi.
+# Las de INTERFICIES_RESERVADES no salen nunca (ni en la lista fija).
 fnc_interfaces_fisiques() {
 	local iface nom
-
-	if [ -n "$INTERFICIES_FISIQUES" ]; then
-		printf '%s\n' $INTERFICIES_FISIQUES
-		return
-	fi
-
-	for iface in "$SYS_NET"/*; do
-		nom=$(basename "$iface")
-		[ -e "$iface/device" ] || continue
-		[ -d "$iface/wireless" ] && continue
-		echo "$nom"
-	done | sort -V
+	{
+		if [ -n "$INTERFICIES_FISIQUES" ]; then
+			printf '%s\n' $INTERFICIES_FISIQUES
+		else
+			for iface in "$SYS_NET"/*; do
+				nom=$(basename "$iface")
+				[ -e "$iface/device" ] || continue
+				[ -d "$iface/wireless" ] && continue
+				echo "$nom"
+			done | sort -V
+		fi
+	} | grep -vxF -f <(printf '%s\n' $INTERFICIES_RESERVADES __cap__)
 }
 
 # Interfaz WAN configurada (vacía si no hay ninguna)

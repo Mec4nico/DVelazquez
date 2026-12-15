@@ -92,7 +92,7 @@ fnc_debug_comanda() {
 
 # Consulta (solo lee) o acción (cambia algo)
 fnc_debug_classe() {
-	local consulta=' (estat|mostrar|prompt|help|pla|concessions|reserves|fitxers|registre|comprovar|taules|regles|diagnosi|clients|requisits|ippublica|vistes|llistes|copies|serveis|ara|serie|top|dades|historial|resum|estadistiques) ' bridge='^(lan bridge (ports|interficies|fdb)|gestio dns (dhcp|vlans|noms))'
+	local consulta=' (estat|mostrar|prompt|help|pla|concessions|reserves|fitxers|registre|comprovar|taules|regles|diagnosi|clients|requisits|ippublica|vistes|llistes|copies|serveis|ara|serie|top|dades|historial|resum|estadistiques|buscar) ' bridge='^(lan bridge (ports|interficies|fdb)|gestio dns (dhcp|vlans|noms))'
 	if [[ "$1" =~ $LOG_SECRET ]]; then
 		echo C
 	# Acciones aunque lleven una palabra de consulta (gestio dns llistes actualitzar,
@@ -131,9 +131,12 @@ fnc_debug_executa() {
 	export LOG_DEBUG LOG_LINIES_SORTIDA DVELAZQUEZ_LOG_ID DVELAZQUEZ_LOG_CLASSE DVELAZQUEZ_LOG_SERR
 
 	# Las contraseñas de la orden (clau=, enable=: copia de un switch; token=:
-	# DNS dinámico) no se registran
-	if [[ "$ordre" =~ ^gestio\ (tftp\ switch|ddns\ guardar)\  ]]; then
+	# DNS dinámico y alertas por Telegram) no se registran
+	if [[ "$ordre" =~ ^gestio\ (tftp\ switch|ddns\ guardar|alertes\ guardar)\  ]]; then
 		fnc_debug_escriu REQ "" "$(sed -E 's/(^| )(clau|enable|token)=[^ ]*/\1\2=***/g' <<< "$ordre")"
+	# Token del bot de Telegram: gestio alertes token <%XX>
+	elif [[ "$ordre" =~ ^gestio\ alertes\ token\  ]]; then
+		fnc_debug_escriu REQ "" "$(sed -E 's/^(gestio alertes token) +[^ ]+/\1 ***/' <<< "$ordre")"
 	else
 		fnc_debug_escriu REQ "" "$ordre"
 	fi

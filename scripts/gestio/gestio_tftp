@@ -40,6 +40,8 @@
 #   switch ...                     copia de la configuración de un switch TP-Link
 #                                  Omada (SG2210MP): ver "Copia de un switch" abajo
 
+source "$DIR_SCRIPTS/utils/esdeveniments"
+
 TFTP_CONF="$DIR_SCRIPTS/gestio/tftp.conf"
 TFTP_UNITAT="dvelazquez-tftp"
 TFTP_UNITAT_AUTO="dvelazquez-tftp-auto"
@@ -553,6 +555,12 @@ fnc_tftp_importar() {
 
 	if grep -q '^OK' <<< "$resposta"; then
 		fnc_tftp_apunta "$mode" ok "$(grep '^OK' <<< "$resposta" | tail -n 1)"
+		# Alertas: configuración cargada por TFTP
+		if [ "$mode" = auto ]; then
+			fnc_esdeveniment tftp avis "Configuración cargada por TFTP (aplicación automática): $(grep '^OK' <<< "$resposta" | tail -n 1 | sed 's/^OK //' | cut -c1-200)"
+		else
+			fnc_esdeveniment tftp info "Configuración cargada desde el archivo subido por TFTP ($([ "$mode" = ara ] && echo "ahora" || echo "como guardada")): $(grep '^OK' <<< "$resposta" | tail -n 1 | sed 's/^OK //' | cut -c1-200)"
+		fi
 		fnc_tftp_arxiva "$tmp" "$mode"
 		rm -f "$origen"
 	else

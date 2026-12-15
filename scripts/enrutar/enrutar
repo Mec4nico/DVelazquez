@@ -2,6 +2,7 @@
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/../utils/variables.conf"
+source "$SCRIPT_DIR/../utils/esdeveniments"
 
 
 ######################################################################
@@ -25,12 +26,21 @@ iniciar)
 	fnc_enrutar_iniciar $@
 	# Monitor → Tráfico por equipo y por VLAN: va con el enrutamiento
 	"$DIR_SCRIPTS/monitor/monitor" trafic aplicar >/dev/null 2>&1
+	# Alertas «módulos» (se conserva el código de salida)
+	rc=$?
+	[ "$(command sysctl -n net.ipv4.ip_forward 2>/dev/null)" = 1 ]
+	fnc_esdeveniment_modul enrutar iniciar $?
+	[ "$rc" = 0 ]
 	;;
 aturar)
 	source "$DIR_ENRUTAR/enrutar_iniciar_aturar"
 	fnc_enrutar_aturar $@
 	# Monitor → Tráfico por equipo y por VLAN: última recogida y se para
 	"$DIR_SCRIPTS/monitor/monitor" trafic aturar >/dev/null 2>&1
+	rc=$?
+	[ "$(command sysctl -n net.ipv4.ip_forward 2>/dev/null)" != 1 ]
+	fnc_esdeveniment_modul enrutar aturar $?
+	[ "$rc" = 0 ]
 	;;
 estat)
 	source "$DIR_ENRUTAR/enrutar_estat"

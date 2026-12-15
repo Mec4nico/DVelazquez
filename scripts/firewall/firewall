@@ -19,6 +19,7 @@
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/../utils/variables.conf"
 source "$SCRIPT_DIR/../utils/utils"
+source "$SCRIPT_DIR/../utils/esdeveniments"
 
 FW_FAMILIA="inet"
 FW_NOM_TAULA="dvelazquez"
@@ -123,8 +124,8 @@ estat) fnc_fw_estat ;;
 taules) fnc_fw_taules ;;
 regles) shift; fnc_fw_regles "$@" ;;
 aplicar) fnc_fw_aplicar ;;
-activar) fnc_fw_activar 1 ;;
-desactivar) fnc_fw_activar 0 ;;
+activar) fnc_fw_activar 1; fnc_esdeveniment_modul firewall iniciar $? ;;
+desactivar) fnc_fw_activar 0; fnc_esdeveniment_modul firewall aturar $? ;;
 aturar) fnc_fw_aturar ;;
 vistes) fnc_fw_vistes ;;
 oblidar) fnc_fw_oblidar ;;

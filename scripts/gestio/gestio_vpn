@@ -37,6 +37,8 @@
 #   requisits                       qué hace falta dentro y fuera de DVelázquez
 #   ippublica                       IP pública con la que sale el router a Internet
 
+source "$DIR_SCRIPTS/utils/esdeveniments"
+
 VPN_CONF="$DIR_SCRIPTS/gestio/vpn.conf"
 VPN_DIR_CLAUS="${VPN_DIR_CLAUS:-/etc/dvelazquez/wireguard}"
 VPN_CLAU_SERVIDOR="$VPN_DIR_CLAUS/servidor.key"
@@ -1205,8 +1207,8 @@ fnc_gestio_vpn() {
 	case "$ordre" in
 	mostrar) fnc_vpn_mostrar ;;
 	guardar) fnc_vpn_guardar "$@" ;;
-	activar) fnc_vpn_activar 1 ;;
-	desactivar) fnc_vpn_activar 0 ;;
+	activar) fnc_vpn_activar 1; fnc_esdeveniment_modul vpn iniciar $? ;;
+	desactivar) fnc_vpn_activar 0; fnc_esdeveniment_modul vpn aturar $? ;;
 	aplicar) fnc_vpn_aplicar ;;
 	aturar) fnc_vpn_aturar ;;
 	estat) fnc_vpn_estat ;;

@@ -465,6 +465,31 @@ Cómo funciona:
 
 Por consola: `gestio dns mostrar | guardar clave=valor... | activar | desactivar | aplicar | estat | vlans | llistes | llistes actualitzar [auto|fons] | url afegir|esborrar <url> | permetre|bloquejar|treure <dominio> | estadistiques [n] | registre esborrar | noms`. Claves de `guardar`: `servidors`, `domini`, `bloqueig` (0/1), `resposta` (nul/nxdomain), `llistes` (ids separados por comas), `registre` (0/1) y `vlans` (excepciones `interfaz:modo`, modo `bloqueig`, `dns` o `no`, p. ej. `vlans=br0.2:dns,br0.6:no`).
 
+### Paso 8c-quinquies — Gestión → Alertas por Telegram (opcional): avisos en el móvil
+
+El router te manda un mensaje de **Telegram** cuando pasa algo importante: un **equipo nuevo** en la red (o uno aprobado que aparece en otra VLAN), un objetivo de la **vigilancia** caído, degradado o recuperado, **sin Internet** y cuando vuelve, un **servicio** de INICIO → Servicios que pasa a Error, el **DNS dinámico** que falla, las **listas** del DNS local que no se pueden bajar, una **IP bloqueada** por el firewall, un **paquete de configuración rechazado** o una **configuración cargada por TFTP**, módulos iniciados o detenidos y el **arranque** del router.
+
+1. **Crear el bot**: en Telegram abre **@BotFather**, escribe `/newbot`, elige un nombre y un usuario acabado en `bot` (p. ej. `mirouter_bot`). Te da un **token** como `123456789:AAH...`.
+2. En **GESTIÓN → Alertas → Bot y destinatarios** pega el token y pulsa **Guardar token** (y **Comprobar el bot**: tiene que salir su `@usuario`).
+3. Abre tu bot en Telegram (`t.me/<usuario>`) y pulsa **Iniciar**: un bot no puede escribir a quien no le ha escrito antes. Para un grupo: añade el bot al grupo y escribe `/start`.
+4. Pulsa **Buscar mi chat_id**: salen los chats que han escrito al bot; pulsa **Añadir** en el tuyo (hasta 5 destinatarios, cada uno con su etiqueta; los grupos tienen el chat_id negativo). También se puede escribir a mano.
+5. **Enviar mensaje de prueba** y **Activar alertas**.
+
+Opciones (todo en la misma página):
+- **Qué avisa**: una fila por tipo de aviso con *avisar sí/no*, el **nivel** (info, aviso, crítico) y los minutos **sin repetir** (el mismo aviso del mismo equipo, objetivo o IP no se repite en ese rato; 10 min por defecto). Módulos iniciados/detenidos y «otros» vienen apagados. El **nombre del router** sale en cada mensaje («DVelázquez» y el nombre del PC por defecto); el formato (hora, nombre, emoji) se elige en *Formato de los mensajes*.
+- **Cuándo**: **juntar avisos** que llegan seguidos en un solo mensaje (30 s), **máximo por hora** (20; por encima se juntan en un resumen), info **sin sonido**, **horas de silencio** (de 23:00 a 07:00, por días) con tres modos: *sin sonido*, *guardar para el final* o *solo los críticos* (el resto sale al acabar), y **resumen diario** (apagado; a las 08:00: eventos por tipo, % del tiempo con Internet, equipos, servicios con error).
+- **Sin conexión**: si no se puede llegar a Telegram (p. ej. se ha caído Internet) los mensajes esperan en una **cola** (como mucho 24 h y 200 mensajes) y al volver salen **juntos**, con su hora y cuánto ha durado el corte.
+- **Historial** de los últimos 50 envíos con el resultado: `401 Unauthorized` (token mal), `400 chat not found` (chat_id mal o no ha pulsado Iniciar), `429` (Telegram pide esperar: se espera lo que dice).
+
+Cómo funciona:
+- Los demás módulos apuntan lo que pasa en el **registro común de eventos** (`/var/lib/dvelazquez/esdeveniments`); el temporizador `dvelazquez-alertes.timer` (cada 30 s, de 10 a 300) lee lo nuevo desde donde lo dejó, decide qué se avisa y lo manda. Además mira los cambios de estado de **INICIO → Servicios** (sin avisar de la primera foto), si hay Internet (según la **vigilancia**) y las IPs que bloquea el firewall.
+- Arranca con el router (`config arrencar`), al importar una configuración y al aplicar la de fábrica, aunque no haya módulos en marcha.
+- El **token** se guarda aparte en `/etc/dvelazquez/alertes/token` (solo root): no sale en la página, ni en el DEBUG-LOG (`token=***`), ni en el paquete de configuración. La URL de Telegram lleva el token, así que a `curl` se le pasa por la entrada estándar (no se ve en la lista de procesos). El texto de los mensajes se escapa (HTML de Telegram).
+- `alertes.conf` (opciones, avisos y destinatarios) va en **Guardar Config** y en el paquete del TFTP, validado línea a línea al importar; los datos (cola, historial) están en `/var/lib/dvelazquez/alertes`. La configuración de fábrica las desactiva y borra token, cola e historial.
+- Sale en **INICIO → Servicios** (Error si Telegram rechaza los mensajes, 401/400, o si la cola crece con Internet).
+
+Por consola: `gestio alertes mostrar | guardar clave=valor... | token <%XX>|esborrar | destinatari afegir <chat_id> <etiqueta%XX> | destinatari esborrar <chat_id> | comprovar | buscar | provar | diari | activar | desactivar | estat | historial [n] | cua buidar | processar | esdeveniment <origen> <nivel> <texto%XX>`. Claves de `guardar`: `nom` (%XX), `repeticio`, `silenci_actiu`, `silenci_inici`, `silenci_fi`, `silenci_dies` (1 = lunes ... 7), `silenci_mode` (`silenci`, `guardar`, `critics`), `limit_hora`, `agrupa`, `info_silenci`, `cua_actiu`, `cua_hores`, `cua_max`, `resum_actiu`, `resum_hora`, `format_hora`, `format_nom`, `format_emoji`, `interval` y `ev_<tipo>=0|1,info|avis|critic,minutos` (p. ej. `ev_equip_nou=1,critic,30`).
+
 ### Paso 8d — Firewall
 
 La pestaña **FIREWALL** (entre LAN y GESTIÓN) muestra el cortafuegos del router, que funciona con **nftables**:
@@ -571,7 +596,7 @@ En **INICIO**, debajo de **Panel General**, está **Servicios**. El menú de la 
 |---|---|
 | Panel General (mismo orden) | Internet (WAN), Enrutamiento, LAN, Firewall, VPN |
 | Red | Cliente DHCP de la WAN (`dhcpcd`), Bloqueo automático del firewall, Servidor DHCP de la LAN (`dvelazquez-dhcp`), DNS local (`dvelazquez-dns`) y sus listas de bloqueo (`dvelazquez-dns-llistes.timer`) |
-| Gestión interna | Servidor TFTP (`dvelazquez-tftp`), aplicación automática (`dvelazquez-tftp-auto.path`), TFTP de la copia de un switch (`dvelazquez-tftp-switch`), DNS dinámico (`dvelazquez-ddns.timer`) |
+| Gestión interna | Servidor TFTP (`dvelazquez-tftp`), aplicación automática (`dvelazquez-tftp-auto.path`), TFTP de la copia de un switch (`dvelazquez-tftp-switch`), DNS dinámico (`dvelazquez-ddns.timer`), alertas por Telegram (`dvelazquez-alertes.timer`) |
 | Monitor | Inventario de equipos (`dvelazquez-equips.timer`), tráfico por equipo y por VLAN (`dvelazquez-trafic.timer`), vigilancia (`dvelazquez-vigila.timer`) |
 | Sistema | `dvelazquez_srv`, arranque al encender (`dvelazquez-arranque`), Apache, NetworkManager y el `tftpd-hpa` del sistema (estos dos deben estar parados mientras el router funciona) |
 

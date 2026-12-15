@@ -2,7 +2,8 @@
 
 # Menú de Gestión interna: servicios del propio router (TFTP para bajar y subir
 # la configuración desde la VLAN Admin, VPN WireGuard para entrar desde Internet,
-# DNS dinámico para tener un nombre fijo y DNS local con bloqueo de publicidad)
+# DNS dinámico para tener un nombre fijo, DNS local con bloqueo de publicidad y
+# alertas por Telegram)
 
 source ../../scripts/utils/web_comu
 
@@ -16,6 +17,7 @@ fnc_web_capcalera "Gestión" sidebar
   <a class="nav-item" href="/dvelazquez/gestio/gestio_vpn.cgi" target="body"><span class="ico">&#128274;</span>VPN</a>
   <a class="nav-item" href="/dvelazquez/gestio/gestio_ddns.cgi" target="body"><span class="ico">&#127760;</span>DNS dinámico</a>
   <a class="nav-item" href="/dvelazquez/gestio/gestio_dns.cgi" target="body"><span class="ico">&#128737;</span>DNS local</a>
+  <a class="nav-item" href="/dvelazquez/gestio/gestio_alertes.cgi" target="body"><span class="ico">&#128276;</span>Alertas</a>
 </div>
 <div class="nav-title">TFTP <span class="nav-nota">· solo VLAN Admin</span></div>
 <a class="nav-item" href="/dvelazquez/gestio/gestio_tftp.cgi#acces" target="body"><span class="ico">&#9000;</span>Cómo acceder</a>
@@ -41,6 +43,12 @@ fnc_web_capcalera "Gestión" sidebar
 <a class="nav-item" href="/dvelazquez/gestio/gestio_dns.cgi#llistes" target="body"><span class="ico">&#128683;</span>Listas de bloqueo</a>
 <a class="nav-item" href="/dvelazquez/gestio/gestio_dns.cgi#propis" target="body"><span class="ico">&#10003;</span>Permitidos / bloqueados</a>
 <a class="nav-item" href="/dvelazquez/gestio/gestio_dns.cgi#estadistiques" target="body"><span class="ico">&#128202;</span>Estadísticas</a>
+<div class="nav-title">Alertas <span class="nav-nota">· Telegram</span></div>
+<a class="nav-item" href="/dvelazquez/gestio/gestio_alertes.cgi#estat" target="body"><span class="ico">&#9673;</span>Estado</a>
+<a class="nav-item" href="/dvelazquez/gestio/gestio_alertes.cgi#bot" target="body"><span class="ico">&#129302;</span>Bot y destinatarios</a>
+<a class="nav-item" href="/dvelazquez/gestio/gestio_alertes.cgi#avisos" target="body"><span class="ico">&#10003;</span>Qué avisa</a>
+<a class="nav-item" href="/dvelazquez/gestio/gestio_alertes.cgi#quan" target="body"><span class="ico">&#128339;</span>Cuándo</a>
+<a class="nav-item" href="/dvelazquez/gestio/gestio_alertes.cgi#historial" target="body"><span class="ico">&#9776;</span>Historial</a>
 EOM
 
 fnc_web_peu

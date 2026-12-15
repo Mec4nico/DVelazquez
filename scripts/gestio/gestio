@@ -7,6 +7,7 @@
 ###    gestio vpn ...    VPN WireGuard para entrar a la red desde Internet
 ###    gestio ddns ...   DNS dinámico (DuckDNS o dyndns2) para el nombre del router
 ###    gestio dns ...    DNS local de la LAN con bloqueo de publicidad y malware
+###    gestio alertes ... alertas por Telegram (lee el registro común de eventos)
 ###    gestio estat      resumen (clave|valor)
 ######################################################################
 
@@ -14,7 +15,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/../utils/variables.conf"
 source "$SCRIPT_DIR/../utils/utils"
 
-MSG="Error: opción desconocida, falta [ tftp | vpn | ddns | dns | estat ]"
+MSG="Error: opción desconocida, falta [ tftp | vpn | ddns | dns | alertes | estat ]"
 
 case "$1" in
 tftp)
@@ -37,6 +38,11 @@ dns)
 	source "$DIR_GESTIO/gestio_dns"
 	fnc_gestio_dns "$@"
 	;;
+alertes)
+	shift
+	source "$DIR_GESTIO/gestio_alertes"
+	fnc_gestio_alertes "$@"
+	;;
 estat)
 	source "$DIR_GESTIO/gestio_tftp"
 	fnc_tftp_estat | sed 's/^/tftp_/'
@@ -46,6 +52,8 @@ estat)
 	fnc_ddns_estat | sed 's/^/ddns_/'
 	source "$DIR_GESTIO/gestio_dns"
 	fnc_dns_estat | sed 's/^/dns_/'
+	source "$DIR_GESTIO/gestio_alertes"
+	fnc_alertes_estat | sed 's/^/alertes_/'
 	;;
 *)
 	echo "$MSG"
