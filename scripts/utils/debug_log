@@ -125,9 +125,10 @@ fnc_debug_executa() {
 	export -f fnc_debug_comanda fnc_debug_escriu fnc_debug_fitxer
 	export LOG_DEBUG LOG_LINIES_SORTIDA DVELAZQUEZ_LOG_ID DVELAZQUEZ_LOG_CLASSE DVELAZQUEZ_LOG_SERR
 
-	# Las contraseñas de la orden (clau=, enable=: copia de un switch) no se registran
-	if [[ "$ordre" =~ ^gestio\ tftp\ switch\  ]]; then
-		fnc_debug_escriu REQ "" "$(sed -E 's/(^| )(clau|enable)=[^ ]*/\1\2=***/g' <<< "$ordre")"
+	# Las contraseñas de la orden (clau=, enable=: copia de un switch; token=:
+	# DNS dinámico) no se registran
+	if [[ "$ordre" =~ ^gestio\ (tftp\ switch|ddns\ guardar)\  ]]; then
+		fnc_debug_escriu REQ "" "$(sed -E 's/(^| )(clau|enable|token)=[^ ]*/\1\2=***/g' <<< "$ordre")"
 	else
 		fnc_debug_escriu REQ "" "$ordre"
 	fi

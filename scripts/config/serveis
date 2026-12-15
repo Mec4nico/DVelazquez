@@ -12,7 +12,7 @@
 ###            error   ha fallado, o debería estar en marcha y no lo está
 ###    unidad  unidad de systemd (vacía si no es una)
 ###    desde   epoch desde que está en el estado actual (vacío si no se sabe)
-###    grupo   panel (las tarjetas del Panel General) | red | tftp | sistema
+###    grupo   panel (las tarjetas del Panel General) | red | gestio | sistema
 ###
 ###  Primero, en el mismo orden, lo que sale en el Panel General (WAN,
 ###  Enrutamiento, LAN, Firewall y VPN); después el resto.
@@ -167,35 +167,57 @@ fnc_serveis() {
 	while IFS='|' read -r k v; do [ -n "$k" ] && TF[$k]=$v; done < <("$DIR_GESTIO/gestio" tftp estat 2>/dev/null; "$DIR_GESTIO/gestio" tftp mostrar 2>/dev/null | sed 's/^/c_/')
 	IFS='|' read -r st res desde hab <<< "$(fnc_srv_unitat dvelazquez-tftp)"
 	if [ "$st" = active ]; then
-		fnc_srv_linia tftp "Servidor TFTP" actiu "${TF[ip]}:${TF[port]} · clientes ${TF[clients]}" dvelazquez-tftp "$desde" /dvelazquez/gestio/gestio_tftp.cgi tftp
+		fnc_srv_linia tftp "Servidor TFTP" actiu "${TF[ip]}:${TF[port]} · clientes ${TF[clients]}" dvelazquez-tftp "$desde" /dvelazquez/gestio/gestio_tftp.cgi gestio
 	elif [ "$st" = failed ]; then
-		fnc_srv_linia tftp "Servidor TFTP" error "Ha fallado: $(fnc_srv_journal dvelazquez-tftp)" dvelazquez-tftp "$desde" /dvelazquez/gestio/gestio_tftp.cgi#registre tftp
+		fnc_srv_linia tftp "Servidor TFTP" error "Ha fallado: $(fnc_srv_journal dvelazquez-tftp)" dvelazquez-tftp "$desde" /dvelazquez/gestio/gestio_tftp.cgi#registre gestio
 	elif [ "${TF[configurat]}" = 1 ] && [ "${TF[admin]}" = 1 ]; then
-		fnc_srv_linia tftp "Servidor TFTP" error "Activado y con la LAN en marcha, pero no está en marcha: pulsa Reiniciar servidor" dvelazquez-tftp "" /dvelazquez/gestio/gestio_tftp.cgi#registre tftp
+		fnc_srv_linia tftp "Servidor TFTP" error "Activado y con la LAN en marcha, pero no está en marcha: pulsa Reiniciar servidor" dvelazquez-tftp "" /dvelazquez/gestio/gestio_tftp.cgi#registre gestio
 	elif [ "${TF[configurat]}" = 1 ]; then
-		fnc_srv_linia tftp "Servidor TFTP" inactiu "Activado: arrancará al iniciar la LAN" dvelazquez-tftp "" /dvelazquez/gestio/gestio_tftp.cgi tftp
+		fnc_srv_linia tftp "Servidor TFTP" inactiu "Activado: arrancará al iniciar la LAN" dvelazquez-tftp "" /dvelazquez/gestio/gestio_tftp.cgi gestio
 	else
-		fnc_srv_linia tftp "Servidor TFTP" inactiu "Desactivado" dvelazquez-tftp "" /dvelazquez/gestio/gestio_tftp.cgi tftp
+		fnc_srv_linia tftp "Servidor TFTP" inactiu "Desactivado" dvelazquez-tftp "" /dvelazquez/gestio/gestio_tftp.cgi gestio
 	fi
 
 	IFS='|' read -r st res desde hab <<< "$(fnc_srv_unitat dvelazquez-tftp-auto.path)"
 	if [ "$st" = active ]; then
-		fnc_srv_linia tftp_auto "TFTP: aplicación automática" actiu "Vigila ${TF[c_fitxer_pujada]}: al recibirlo lo comprueba y lo carga" dvelazquez-tftp-auto.path "$desde" /dvelazquez/gestio/gestio_tftp.cgi#configuracio tftp
+		fnc_srv_linia tftp_auto "TFTP: aplicación automática" actiu "Vigila ${TF[c_fitxer_pujada]}: al recibirlo lo comprueba y lo carga" dvelazquez-tftp-auto.path "$desde" /dvelazquez/gestio/gestio_tftp.cgi#configuracio gestio
 	elif [ "$st" = failed ]; then
-		fnc_srv_linia tftp_auto "TFTP: aplicación automática" error "Ha fallado: $(fnc_srv_journal dvelazquez-tftp-auto.path)" dvelazquez-tftp-auto.path "$desde" /dvelazquez/gestio/gestio_tftp.cgi#registre tftp
+		fnc_srv_linia tftp_auto "TFTP: aplicación automática" error "Ha fallado: $(fnc_srv_journal dvelazquez-tftp-auto.path)" dvelazquez-tftp-auto.path "$desde" /dvelazquez/gestio/gestio_tftp.cgi#registre gestio
 	elif [ "${TF[c_pujada]}" = 1 ] && [ "${TF[c_autoaplica]}" = 1 ] && [ "${TF[actiu]}" = 1 ]; then
-		fnc_srv_linia tftp_auto "TFTP: aplicación automática" error "Activada y el TFTP en marcha, pero no vigila el archivo: pulsa Reiniciar servidor" dvelazquez-tftp-auto.path "" /dvelazquez/gestio/gestio_tftp.cgi#configuracio tftp
+		fnc_srv_linia tftp_auto "TFTP: aplicación automática" error "Activada y el TFTP en marcha, pero no vigila el archivo: pulsa Reiniciar servidor" dvelazquez-tftp-auto.path "" /dvelazquez/gestio/gestio_tftp.cgi#configuracio gestio
 	else
-		fnc_srv_linia tftp_auto "TFTP: aplicación automática" inactiu "$([ "${TF[c_autoaplica]}" = 1 ] && echo "Arranca con el servidor TFTP" || echo "Desactivada")" dvelazquez-tftp-auto.path "" /dvelazquez/gestio/gestio_tftp.cgi#configuracio tftp
+		fnc_srv_linia tftp_auto "TFTP: aplicación automática" inactiu "$([ "${TF[c_autoaplica]}" = 1 ] && echo "Arranca con el servidor TFTP" || echo "Desactivada")" dvelazquez-tftp-auto.path "" /dvelazquez/gestio/gestio_tftp.cgi#configuracio gestio
 	fi
 
 	IFS='|' read -r st res desde hab <<< "$(fnc_srv_unitat dvelazquez-tftp-switch)"
 	if [ "$st" = active ]; then
-		fnc_srv_linia tftp_switch "TFTP: copia de un switch" actiu "Copia en curso: recibe la configuración de un switch" dvelazquez-tftp-switch "$desde" /dvelazquez/gestio/gestio_tftp.cgi#switch tftp
+		fnc_srv_linia tftp_switch "TFTP: copia de un switch" actiu "Copia en curso: recibe la configuración de un switch" dvelazquez-tftp-switch "$desde" /dvelazquez/gestio/gestio_tftp.cgi#switch gestio
 	elif [ "$st" = failed ]; then
-		fnc_srv_linia tftp_switch "TFTP: copia de un switch" error "Ha fallado: $(fnc_srv_journal dvelazquez-tftp-switch)" dvelazquez-tftp-switch "$desde" /dvelazquez/gestio/gestio_tftp.cgi#switch tftp
+		fnc_srv_linia tftp_switch "TFTP: copia de un switch" error "Ha fallado: $(fnc_srv_journal dvelazquez-tftp-switch)" dvelazquez-tftp-switch "$desde" /dvelazquez/gestio/gestio_tftp.cgi#switch gestio
 	else
-		fnc_srv_linia tftp_switch "TFTP: copia de un switch" inactiu "Solo está en marcha mientras se copia un switch" dvelazquez-tftp-switch "" /dvelazquez/gestio/gestio_tftp.cgi#switch tftp
+		fnc_srv_linia tftp_switch "TFTP: copia de un switch" inactiu "Solo está en marcha mientras se copia un switch" dvelazquez-tftp-switch "" /dvelazquez/gestio/gestio_tftp.cgi#switch gestio
+	fi
+
+	# DNS dinámico
+	declare -A DD=() DC=()
+	while IFS='|' read -r k v; do [ -n "$k" ] && DD[$k]=$v; done < <("$DIR_GESTIO/gestio" ddns estat 2>/dev/null)
+	local dt dres dip dmsg
+	IFS='|' read -r dt dres dip dmsg <<< "${DD[darrera]}"
+	IFS='|' read -r st res desde hab <<< "$(fnc_srv_unitat dvelazquez-ddns.timer)"
+	if [ "${DD[configurat]}" = 1 ] && [ -n "${DD[falta]}" ]; then
+		fnc_srv_linia ddns "DNS dinámico" error "Activado pero no puede funcionar: ${DD[falta]}" dvelazquez-ddns.timer "" /dvelazquez/gestio/gestio_ddns.cgi#configuracio gestio
+	elif [ "$st" = active ] && [ "$dres" = error ]; then
+		fnc_srv_linia ddns "DNS dinámico" error "${DD[noms]//,/, }: la última actualización falló: $dmsg" dvelazquez-ddns.timer "$dt" /dvelazquez/gestio/gestio_ddns.cgi#registre gestio
+	elif [ "$st" = active ]; then
+		fnc_srv_linia ddns "DNS dinámico" actiu "${DD[noms]//,/, } → ${dip:-comprobando...}" dvelazquez-ddns.timer "$desde" /dvelazquez/gestio/gestio_ddns.cgi#estat gestio
+	elif [ "$st" = failed ]; then
+		fnc_srv_linia ddns "DNS dinámico" error "Ha fallado: $(fnc_srv_journal dvelazquez-ddns.service)" dvelazquez-ddns.timer "$desde" /dvelazquez/gestio/gestio_ddns.cgi#estat gestio
+	elif [ "${DD[configurat]}" = 1 ] && [ "${DD[wan]}" = 1 ]; then
+		fnc_srv_linia ddns "DNS dinámico" error "Activado y con la WAN iniciada, pero el temporizador no está en marcha: guarda la configuración otra vez" dvelazquez-ddns.timer "" /dvelazquez/gestio/gestio_ddns.cgi#estat gestio
+	elif [ "${DD[configurat]}" = 1 ]; then
+		fnc_srv_linia ddns "DNS dinámico" inactiu "Activado: arrancará al iniciar la WAN" dvelazquez-ddns.timer "" /dvelazquez/gestio/gestio_ddns.cgi#estat gestio
+	else
+		fnc_srv_linia ddns "DNS dinámico" inactiu "Desactivado" dvelazquez-ddns.timer "" /dvelazquez/gestio/gestio_ddns.cgi#estat gestio
 	fi
 
 	# ---- Sistema

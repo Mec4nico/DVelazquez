@@ -1,0 +1,478 @@
+#!/bin/bash
+
+######################################################################
+###  Gestión interna: DNS dinámico (DDNS)
+######################################################################
+#
+# Mantiene un nombre (p. ej. mirouter.duckdns.org) apuntando a la IP pública
+# del router, aunque el operador la cambie. Sirve para entrar desde Internet
+# (VPN) sin saberse la IP.
+#
+# Proveedores:
+#   duckdns  DuckDNS (recomendado): gratis, sin caducidad ni confirmaciones,
+#            hasta 5 subdominios .duckdns.org, solo pide un token
+#   dyndns2  cualquier proveedor con el protocolo dyndns2 (/nic/update):
+#            Dynu (api.dynu.com), No-IP (dynupdate.no-ip.com; el gratis pide
+#            confirmar el nombre cada 30 días), deSEC (update.dedyn.io)...
+#
+# Va con la WAN: al iniciarla arranca un temporizador (unidad
+# dvelazquez-ddns.timer) que cada INTERVAL minutos mira la IP pública y solo
+# avisa al proveedor si ha cambiado (o una vez al día). Al parar la WAN se para.
+#
+# La configuración está en ddns.conf (se lee sin ejecutarlo; Guardar Config y
+# paquete del TFTP). El token / contraseña se guarda aparte en
+# /etc/dvelazquez/ddns/token (solo root): no va en el paquete ni en el DEBUG-LOG.
+#
+# Órdenes (gestio ddns ...):
+#   mostrar                        clave|valor (token|1 si hay token, nunca el valor)
+#   guardar <clave=valor>...       cambia parámetros; token=<%XX> cambia el token
+#                                  (vacío = no lo cambia). Se aplican al momento
+#   activar | desactivar           enciende / apaga (se guarda en ddns.conf)
+#   aplicar                        arranca o para el temporizador según la configuración
+#   aturar                         para el temporizador sin cambiar la configuración (wan aturar)
+#   actualitzar [auto]             avisa al proveedor ahora (auto: solo si la IP ha cambiado)
+#   estat                          clave|valor del estado
+#   registre                       últimas actualizaciones: fecha|ok/error|IP|mensaje
+
+DDNS_CONF="$DIR_SCRIPTS/gestio/ddns.conf"
+DDNS_DIR_SECRET="${DDNS_DIR_SECRET:-/etc/dvelazquez/ddns}"
+DDNS_TOKEN="$DDNS_DIR_SECRET/token"
+DDNS_DIR_DADES="/var/lib/dvelazquez/ddns"
+DDNS_DARRERA="$DDNS_DIR_DADES/darrera"          # fecha|ok/error|IP|mensaje
+DDNS_DARRERA_OK="$DDNS_DIR_DADES/darrera_ok"    # fecha|IP de la última actualización correcta
+DDNS_HISTORIAL="$DDNS_DIR_DADES/historial"
+DDNS_UNITAT="dvelazquez-ddns"
+DDNS_BLOQUEIG="/run/dvelazquez/ddns.lock"
+DDNS_URL_DUCKDNS="https://www.duckdns.org/update"
+DDNS_ESQUEMA="https"                             # dyndns2: siempre HTTPS
+DDNS_URL_IP="https://api.ipify.org"              # IP pública (texto)
+DDNS_REFRESC=86400                               # se vuelve a avisar una vez al día aunque no cambie
+# Pruebas del laboratorio: un archivo de root en /run puede apuntar a un
+# proveedor simulado (solo estas tres claves; no se ejecuta)
+DDNS_PROVES="/run/dvelazquez/ddns_proves"
+if [ -f "$DDNS_PROVES" ] && [ "$(stat -c %u "$DDNS_PROVES")" = 0 ]; then
+	while IFS='=' read -r _k _v; do
+		case "$_k" in
+		URL_DUCKDNS) [[ "$_v" =~ ^https?://[A-Za-z0-9.:/_-]+$ ]] && DDNS_URL_DUCKDNS=$_v ;;
+		URL_IP) [[ "$_v" =~ ^https?://[A-Za-z0-9.:/_-]+$ ]] && DDNS_URL_IP=$_v ;;
+		ESQUEMA) [[ "$_v" =~ ^https?$ ]] && DDNS_ESQUEMA=$_v ;;
+		esac
+	done < "$DDNS_PROVES"
+	unset _k _v
+fi
+
+DDNS_CLAUS="ACTIU PROVEIDOR DOMINIS SERVIDOR USUARI IP INTERVAL"
+declare -A DDNS_DEFECTE=(
+	[ACTIU]=0 [PROVEIDOR]=duckdns [DOMINIS]="" [SERVIDOR]="" [USUARI]="" [IP]=auto [INTERVAL]=5
+)
+
+######################################################################
+###  Validaciones
+######################################################################
+
+fnc_ddns_valida() {
+	local clau="$1" v="$2" d
+	case "$clau" in
+	ACTIU) [[ "$v" =~ ^[01]$ ]] ;;
+	PROVEIDOR) [[ "$v" =~ ^(duckdns|dyndns2)$ ]] ;;
+	DOMINIS)
+		# duckdns: subdominios (sin .duckdns.org) separados por comas, hasta 5
+		# dyndns2: nombres completos separados por comas, hasta 5
+		[ -z "$v" ] && return 0
+		[ "${#v}" -le 300 ] || return 1
+		[ "$(tr ',' '\n' <<< "$v" | grep -c .)" -le 5 ] || return 1
+		for d in ${v//,/ }; do
+			[[ "$d" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$ ]] || return 1
+		done
+		[[ "$v" != *,,* && "$v" != ,* && "$v" != *, ]] ;;
+	SERVIDOR) [ -z "$v" ] || [[ "$v" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$ ]] ;;
+	USUARI) [ -z "$v" ] || [[ "$v" =~ ^[A-Za-z0-9._@+-]{1,64}$ ]] ;;
+	IP) [[ "$v" =~ ^(auto|wan)$ ]] ;;
+	INTERVAL) [[ "$v" =~ ^[1-9][0-9]?$ ]] && [ "$v" -le 60 ] ;;
+	*) return 1 ;;
+	esac
+}
+
+fnc_ddns_text_error() {
+	case "$1" in
+	ACTIU) echo "debe ser 0 o 1" ;;
+	PROVEIDOR) echo "proveedor no válido (duckdns o dyndns2)" ;;
+	DOMINIS) echo "nombre no válido: minúsculas, cifras y guiones (p. ej. mirouter), como máximo 5 separados por comas" ;;
+	SERVIDOR) echo "servidor no válido (un nombre, p. ej. api.dynu.com)" ;;
+	USUARI) echo "usuario no válido (letras, cifras y . _ @ + -, hasta 64)" ;;
+	IP) echo "debe ser auto o wan" ;;
+	INTERVAL) echo "el intervalo debe ser de 1 a 60 minutos" ;;
+	*) echo "clave desconocida" ;;
+	esac
+}
+
+######################################################################
+###  Configuración (ddns.conf) y token
+######################################################################
+
+fnc_ddns_llegir_conf() {
+	local fitxer="${1:-$DDNS_CONF}" clau linia v
+	declare -gA DDNS=()
+	for clau in $DDNS_CLAUS; do DDNS[$clau]="${DDNS_DEFECTE[$clau]}"; done
+	[ -f "$fitxer" ] || return 0
+	while IFS= read -r linia; do
+		[[ "$linia" =~ ^DDNS_([A-Z_]+)=(.*)$ ]] || continue
+		clau=${BASH_REMATCH[1]}; v=${BASH_REMATCH[2]%"${BASH_REMATCH[2]##*[![:space:]]}"}
+		[[ " $DDNS_CLAUS " == *" $clau "* ]] || continue
+		fnc_ddns_valida "$clau" "$v" && DDNS[$clau]="$v"
+	done < "$fitxer"
+	return 0
+}
+
+# Comprueba un ddns.conf de fuera (paquete importado)
+fnc_ddns_conf_valida() {
+	local linia clau v
+	while IFS= read -r linia || [ -n "$linia" ]; do
+		[[ "$linia" =~ ^[[:space:]]*(#.*)?$ ]] && continue
+		[[ "$linia" =~ ^DDNS_([A-Z_]+)=([A-Za-z0-9.,@+_-]*)$ ]] || { echo "línea no válida: ${linia:0:60}"; return 1; }
+		clau=${BASH_REMATCH[1]}; v=${BASH_REMATCH[2]}
+		[[ " $DDNS_CLAUS " == *" $clau "* ]] || { echo "clave desconocida: DDNS_$clau"; return 1; }
+		fnc_ddns_valida "$clau" "$v" || { echo "DDNS_$clau: $(fnc_ddns_text_error "$clau")"; return 1; }
+	done < "$1"
+}
+
+fnc_ddns_escriure_conf() {
+	local clau tmp
+	tmp=$(mktemp "$DDNS_CONF.XXXXXX")
+	{
+		echo "# Gestión interna → DNS dinámico (se guarda desde la web; se lee sin ejecutarlo)"
+		echo "# PROVEIDOR: duckdns | dyndns2 · DOMINIS: duckdns = subdominios sin .duckdns.org; dyndns2 = nombres completos"
+		echo "# SERVIDOR/USUARI: solo dyndns2 · IP: auto (la que vea el proveedor) | wan (la de la interfaz WAN)"
+		echo "# INTERVAL: minutos entre comprobaciones. El token está aparte (/etc/dvelazquez/ddns/token)"
+		for clau in $DDNS_CLAUS; do
+			echo "DDNS_$clau=${DDNS[$clau]}"
+		done
+	} > "$tmp"
+	chmod 644 "$tmp"
+	mv "$tmp" "$DDNS_CONF"
+}
+
+fnc_ddns_te_token() {
+	[ -s "$DDNS_TOKEN" ]
+}
+
+# Texto sin codificar de un valor %XX
+fnc_ddns_decodifica() {
+	printf '%b' "${1//%/\\x}"
+}
+
+# Valor entre comillas para un archivo de configuración de curl (-K)
+fnc_ddns_k() {
+	local s=${1//\\/\\\\}
+	printf '%s' "${s//\"/\\\"}"
+}
+
+# Nombres completos (duckdns: <sub>.duckdns.org)
+fnc_ddns_noms() {
+	local d
+	for d in ${DDNS[DOMINIS]//,/ }; do
+		if [ "${DDNS[PROVEIDOR]}" = duckdns ]; then echo "${d%.duckdns.org}.duckdns.org"; else echo "$d"; fi
+	done
+}
+
+######################################################################
+###  Mostrar / guardar
+######################################################################
+
+fnc_ddns_mostrar() {
+	local clau
+	fnc_ddns_llegir_conf
+	for clau in $DDNS_CLAUS; do echo "${clau,,}|${DDNS[$clau]}"; done
+	fnc_ddns_te_token && echo "token|1" || echo "token|0"
+	echo "noms|$(fnc_ddns_noms | paste -sd, -)"
+}
+
+# Lo que falta para poder actualizar (vacío si nada)
+fnc_ddns_falta() {
+	[ -n "${DDNS[DOMINIS]}" ] || { echo "falta el nombre (subdominio)"; return; }
+	fnc_ddns_te_token || { [ "${DDNS[PROVEIDOR]}" = duckdns ] && echo "falta el token de DuckDNS" || echo "falta la contraseña"; return; }
+	if [ "${DDNS[PROVEIDOR]}" = dyndns2 ]; then
+		[ -n "${DDNS[SERVIDOR]}" ] || { echo "falta el servidor del proveedor"; return; }
+		[ -n "${DDNS[USUARI]}" ] || { echo "falta el usuario"; return; }
+	fi
+}
+
+fnc_ddns_guardar() {
+	local parell clau v token="" nou_token=0 d
+	[ $# -gt 0 ] || { echo "Error: falta clave=valor (claves: ${DDNS_CLAUS,,} token)"; return 1; }
+	fnc_ddns_llegir_conf
+	for parell in "$@"; do
+		[[ "$parell" == *=* ]] || { echo "Error: '$parell' no es clave=valor"; return 1; }
+		clau=${parell%%=*}; v=${parell#*=}
+		if [ "$clau" = token ]; then
+			[ -z "$v" ] && continue
+			token=$(fnc_ddns_decodifica "$v")
+			if [ "${#token}" -gt 128 ] || [[ "$token" =~ [[:cntrl:]] ]] || [[ "$token" == *[[:space:]]* ]]; then
+				echo "Error: token no válido (sin espacios, como máximo 128 caracteres)"
+				return 1
+			fi
+			nou_token=1
+			continue
+		fi
+		clau=${clau^^}
+		[[ " $DDNS_CLAUS " == *" $clau "* ]] || { echo "Error: clave desconocida: ${clau,,}"; return 1; }
+		# Subdominios de DuckDNS: se acepta también con .duckdns.org
+		if [ "$clau" = DOMINIS ]; then
+			v=${v,,}
+			[ "${DDNS[PROVEIDOR]}" = duckdns ] || [[ " $* " == *" proveidor=duckdns "* ]] && v=$(sed 's/\.duckdns\.org//g' <<< "$v")
+		fi
+		fnc_ddns_valida "$clau" "$v" || { echo "Error: ${clau,,}: $(fnc_ddns_text_error "$clau")"; return 1; }
+		DDNS[$clau]="$v"
+	done
+	if [ "${DDNS[PROVEIDOR]}" = duckdns ]; then
+		for d in ${DDNS[DOMINIS]//,/ }; do
+			[[ "$d" == *.* ]] && { echo "Error: dominis: en DuckDNS solo el subdominio (p. ej. mirouter, sin puntos)"; return 1; }
+		done
+		[ "$nou_token" = 1 ] && ! [[ "$token" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] && {
+			echo "Error: el token de DuckDNS tiene este formato: xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx (lo ves arriba en duckdns.org)"
+			return 1
+		}
+	fi
+	if [ "$nou_token" = 1 ]; then
+		(umask 077 && mkdir -p "$DDNS_DIR_SECRET" && printf '%s\n' "$token" > "$DDNS_TOKEN.tmp" && mv -f "$DDNS_TOKEN.tmp" "$DDNS_TOKEN")
+		chmod 700 "$DDNS_DIR_SECRET"; chmod 600 "$DDNS_TOKEN"
+	fi
+	token=""
+	fnc_ddns_escriure_conf
+	# Con otra configuración (proveedor, nombre, token...) hay que avisar otra
+	# vez aunque la IP no haya cambiado: la primera comprobación lo hará
+	rm -f "$DDNS_DARRERA_OK"
+	echo "OK Configuración del DNS dinámico guardada$([ "$nou_token" = 1 ] && echo " (token cambiado)")"
+	fnc_ddns_aplicar
+}
+
+fnc_ddns_activar() {
+	local falta
+	fnc_ddns_llegir_conf
+	if [ "$1" = 1 ]; then
+		falta=$(fnc_ddns_falta)
+		[ -n "$falta" ] && { echo "Error: no se puede activar: $falta"; return 1; }
+	fi
+	DDNS[ACTIU]=$1
+	fnc_ddns_escriure_conf
+	[ "$1" = 1 ] && echo "OK DNS dinámico activado" || echo "OK DNS dinámico desactivado"
+	fnc_ddns_aplicar
+}
+
+######################################################################
+###  Temporizador
+######################################################################
+
+fnc_ddns_wan_iniciada() {
+	# "wan iniciar" desactiva el IPv6 y "wan aturar" lo vuelve a activar
+	[ "$(cat /proc/sys/net/ipv6/conf/all/disable_ipv6 2>/dev/null)" = 1 ]
+}
+
+fnc_ddns_aturar() {
+	systemctl stop "$DDNS_UNITAT.timer" "$DDNS_UNITAT.service" 2>/dev/null
+	systemctl reset-failed "$DDNS_UNITAT.timer" "$DDNS_UNITAT.service" 2>/dev/null
+	return 0
+}
+
+fnc_ddns_aplicar() {
+	local falta
+	fnc_ddns_llegir_conf
+	fnc_ddns_aturar
+	if [ "${DDNS[ACTIU]}" != 1 ]; then
+		echo "DNS dinámico desactivado"
+		return 0
+	fi
+	falta=$(fnc_ddns_falta)
+	[ -n "$falta" ] && { echo "Error: DNS dinámico sin arrancar: $falta"; return 1; }
+	if ! fnc_ddns_wan_iniciada; then
+		echo "DNS dinámico: arrancará al iniciar la WAN"
+		return 0
+	fi
+	command -v curl >/dev/null || { echo "Error: falta curl (sudo apt install curl)"; return 1; }
+	mkdir -p "$DDNS_DIR_DADES"
+	# La primera comprobación a los 3 s; después, cada INTERVAL minutos
+	systemd-run --quiet --unit="$DDNS_UNITAT" \
+		--description="DVelázquez: DNS dinámico (comprueba la IP pública)" \
+		--on-active=3s --on-unit-active="${DDNS[INTERVAL]}min" --timer-property=AccuracySec=10s \
+		/bin/bash "$DIR_SCRIPTS/gestio/gestio" ddns actualitzar auto
+	if systemctl is-active --quiet "$DDNS_UNITAT.timer"; then
+		echo "DNS dinámico activo: $(fnc_ddns_noms | paste -sd, - | sed 's/,/, /g') (cada ${DDNS[INTERVAL]} min)"
+	else
+		echo "Error: no ha arrancado el temporizador del DNS dinámico"
+		return 1
+	fi
+}
+
+######################################################################
+###  Actualizar
+######################################################################
+
+# IP que se va a publicar: escribe la IP (vacía = que la detecte el proveedor)
+fnc_ddns_ip_wan() {
+	local wan_int
+	wan_int=$(source "$DIR_WAN/wan.conf" 2>/dev/null; echo "$WAN_INT")
+	command ip -4 -o addr show dev "$wan_int" scope global 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -n 1
+}
+
+fnc_ddns_ip_publica() {
+	local ip
+	ip=$(curl -4 -s --max-time 8 "$DDNS_URL_IP" 2>/dev/null | head -c 64 | tr -d '[:space:]')
+	fnc_valida_ip "$ip" && echo "$ip"
+}
+
+# Apunta el resultado: fecha|ok/error|IP|mensaje (y el historial, 50 líneas)
+fnc_ddns_apunta() {
+	local l
+	mkdir -p "$DDNS_DIR_DADES"
+	l="$(date +%s)|$1|$2|$(tr '\n|' '  ' <<< "$3" | cut -c1-200)"
+	echo "$l" > "$DDNS_DARRERA"
+	echo "$l" >> "$DDNS_HISTORIAL"
+	tail -n 50 "$DDNS_HISTORIAL" > "$DDNS_HISTORIAL.tmp" && mv -f "$DDNS_HISTORIAL.tmp" "$DDNS_HISTORIAL"
+	[ "$1" = ok ] && echo "$(date +%s)|$2" > "$DDNS_DARRERA_OK"
+}
+
+# Explicación de las respuestas de dyndns2
+fnc_ddns_text_dyndns2() {
+	case "$1" in
+	badauth) echo "usuario o contraseña incorrectos" ;;
+	nohost) echo "el nombre no existe en tu cuenta" ;;
+	notfqdn) echo "el nombre no es un nombre completo (p. ej. mirouter.dynu.net)" ;;
+	numhost) echo "demasiados nombres a la vez" ;;
+	abuse) echo "el proveedor ha bloqueado el nombre por abuso (demasiadas actualizaciones)" ;;
+	badagent) echo "el proveedor rechaza el cliente" ;;
+	"!donator") echo "esa opción solo es para cuentas de pago" ;;
+	911 | dnserr) echo "error del proveedor: vuelve a intentarlo más tarde" ;;
+	*) echo "respuesta desconocida: ${1:0:60}" ;;
+	esac
+}
+
+# actualitzar [auto]
+fnc_ddns_actualitzar() {
+	local mode="$1" falta ip ip_pub ant_t="" ant_ip="" ara url resp rc linia ok=1 msg codi
+	fnc_ddns_llegir_conf
+	falta=$(fnc_ddns_falta)
+	[ -n "$falta" ] && { echo "Error: $falta"; return 1; }
+	mkdir -p "$DDNS_DIR_DADES" /run/dvelazquez
+	exec 8> "$DDNS_BLOQUEIG"
+	flock -w 30 8 || { echo "Error: ya hay una actualización en curso"; return 1; }
+
+	if [ "${DDNS[IP]}" = wan ]; then
+		ip=$(fnc_ddns_ip_wan)
+		[ -n "$ip" ] || { fnc_ddns_apunta error "" "la WAN no tiene IP"; echo "Error: la WAN no tiene IP"; return 1; }
+		ip_pub=$ip
+	else
+		# auto: la IP la pone el proveedor (la que ve llegar); aquí solo se
+		# averigua para saber si ha cambiado
+		ip=""
+		ip_pub=$(fnc_ddns_ip_publica)
+	fi
+
+	ara=$(date +%s)
+	[ -f "$DDNS_DARRERA_OK" ] && IFS='|' read -r ant_t ant_ip < "$DDNS_DARRERA_OK"
+	if [ "$mode" = auto ] && [ -n "$ant_t" ]; then
+		if [ -n "$ip_pub" ] && [ "$ip_pub" = "$ant_ip" ] && [ $((ara - ant_t)) -lt "$DDNS_REFRESC" ]; then
+			return 0     # sin cambios: no se avisa (ni se apunta)
+		fi
+		# Sin poder averiguar la IP pública: como mucho una vez por hora
+		if [ -z "$ip_pub" ] && [ $((ara - ant_t)) -lt 3600 ]; then
+			return 0
+		fi
+	fi
+
+	# La URL (con el token) va por stdin a curl: no se ve en la lista de procesos
+	if [ "${DDNS[PROVEIDOR]}" = duckdns ]; then
+		url="$DDNS_URL_DUCKDNS?domains=${DDNS[DOMINIS]}&token=$(head -n 1 "$DDNS_TOKEN")&ip=$ip&verbose=true"
+		resp=$(printf 'url = "%s"\n' "$url" | curl -s --max-time 20 -A "DVelazquez/$VERSIO" -K - 2>&1)
+		rc=$?
+		url=""
+		if [ "$rc" != 0 ]; then
+			ok=0; msg="no se ha podido conectar con DuckDNS (curl $rc)"
+		elif [ "$(head -n 1 <<< "$resp")" = OK ]; then
+			ip_pub=$(sed -n 2p <<< "$resp" | tr -d '[:space:]')
+			[ "$(sed -n 4p <<< "$resp")" = NOCHANGE ] && msg="DuckDNS: sin cambios ($ip_pub)" || msg="DuckDNS: actualizado a $ip_pub"
+		else
+			ok=0; msg="DuckDNS rechaza la actualización (KO): revisa el subdominio y el token"
+		fi
+	else
+		url="$DDNS_ESQUEMA://${DDNS[SERVIDOR]}/nic/update?hostname=${DDNS[DOMINIS]}${ip:+&myip=$ip}"
+		resp=$(printf 'url = "%s"\nuser = "%s:%s"\n' "$url" "${DDNS[USUARI]}" "$(fnc_ddns_k "$(head -n 1 "$DDNS_TOKEN")")" |
+			curl -s --max-time 20 -A "DVelazquez/$VERSIO router" -K - 2>&1)
+		rc=$?
+		if [ "$rc" != 0 ]; then
+			ok=0; msg="no se ha podido conectar con ${DDNS[SERVIDOR]} (curl $rc)"
+		else
+			# Una línea por nombre: good IP | nochg IP | error
+			while read -r codi linia; do
+				[ -n "$codi" ] || continue
+				case "$codi" in
+				good) msg+="${msg:+; }actualizado a $linia"; ip_pub=$linia ;;
+				nochg) msg+="${msg:+; }sin cambios ($linia)"; ip_pub=$linia ;;
+				*) ok=0; msg+="${msg:+; }$(fnc_ddns_text_dyndns2 "$codi")" ;;
+				esac
+			done <<< "$(tr -d '\r' <<< "$resp" | head -n 5)"
+			[ -n "$msg" ] || { ok=0; msg="el proveedor no ha contestado nada"; }
+			msg="${DDNS[SERVIDOR]}: $msg"
+		fi
+	fi
+	fnc_valida_ip "$ip_pub" || ip_pub=""
+
+	if [ "$ok" = 1 ]; then
+		fnc_ddns_apunta ok "$ip_pub" "$msg"
+		echo "OK $msg"
+	else
+		fnc_ddns_apunta error "$ip_pub" "$msg"
+		echo "Error: $msg"
+		return 1
+	fi
+}
+
+######################################################################
+###  Estado
+######################################################################
+
+fnc_ddns_estat() {
+	local seg ip_wan nom resolta
+	fnc_ddns_llegir_conf
+	systemctl is-active --quiet "$DDNS_UNITAT.timer" && echo "actiu|1" || echo "actiu|0"
+	echo "configurat|${DDNS[ACTIU]}"
+	fnc_ddns_wan_iniciada && echo "wan|1" || echo "wan|0"
+	echo "falta|$(fnc_ddns_falta)"
+	echo "noms|$(fnc_ddns_noms | paste -sd, -)"
+	[ -f "$DDNS_DARRERA" ] && echo "darrera|$(cat "$DDNS_DARRERA")" || echo "darrera|"
+	[ -f "$DDNS_DARRERA_OK" ] && echo "darrera_ok|$(cat "$DDNS_DARRERA_OK")" || echo "darrera_ok|"
+	# Próxima comprobación (columna NEXT de list-timers: "Tue 2026-12-15 11:30:00 CET")
+	seg=$(systemctl list-timers --all --no-legend "$DDNS_UNITAT.timer" 2>/dev/null | awk 'NR == 1 && $1 != "-" {print $1, $2, $3, $4}')
+	[ -n "$seg" ] && echo "proper|$(date -d "$seg" +%s 2>/dev/null)" || echo "proper|"
+	ip_wan=$(fnc_ddns_ip_wan)
+	echo "ip_wan|$ip_wan"
+	# Qué dice ahora el DNS del primer nombre
+	nom=$(fnc_ddns_noms | head -n 1)
+	resolta=""
+	[ -n "$nom" ] && resolta=$(timeout 4 getent ahostsv4 "$nom" 2>/dev/null | awk 'NR == 1 {print $1}')
+	echo "resolta|$resolta"
+}
+
+fnc_ddns_registre() {
+	[ -f "$DDNS_HISTORIAL" ] && tail -n "${1:-20}" "$DDNS_HISTORIAL" | tac
+}
+
+######################################################################
+###  Órdenes
+######################################################################
+
+fnc_gestio_ddns() {
+	local ordre="$1"
+	shift
+	case "$ordre" in
+	mostrar) fnc_ddns_mostrar ;;
+	guardar) fnc_ddns_guardar "$@" ;;
+	activar) fnc_ddns_activar 1 ;;
+	desactivar) fnc_ddns_activar 0 ;;
+	aplicar) fnc_ddns_aplicar ;;
+	aturar) fnc_ddns_aturar ;;
+	actualitzar) fnc_ddns_actualitzar "$@" ;;
+	estat) fnc_ddns_estat ;;
+	registre) fnc_ddns_registre "$@" ;;
+	*) echo "Error: opción desconocida, falta [ mostrar | guardar | activar | desactivar | aplicar | aturar | actualitzar | estat | registre ]" ;;
+	esac
+}

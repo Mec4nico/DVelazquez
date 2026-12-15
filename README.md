@@ -141,7 +141,7 @@ DVelázquez convierte un PC con Ubuntu 24.04 y varias tarjetas de red en un rout
 - **Enrutar**: reenvío IPv4 y NAT de las VLANs hacia la WAN.
 - **Web** de administración por **HTTPS** con página de login y usuarios.
 - **Firewall**: cortafuegos con **nftables**: consulta del motor, las tablas y las reglas cargadas, y **Conexiones**, un mapa de las IPs que hacen peticiones al router con listas para bloquearlas o marcarlas de confianza y bloqueo automático de escaneos.
-- **Gestión**: servicios del propio router: el **TFTP** para bajar y subir la configuración (solo desde la VLAN Admin) y copiar la de un switch TP-Link Omada, y una **VPN WireGuard** para entrar a la red desde Internet.
+- **Gestión**: servicios del propio router: el **TFTP** para bajar y subir la configuración (solo desde la VLAN Admin) y copiar la de un switch TP-Link Omada, una **VPN WireGuard** para entrar a la red desde Internet y **DNS dinámico** (DuckDNS) para tener un nombre fijo.
 - **DEBUG-LOG**: terminal en la web con todos los comandos que ejecuta el router.
 - **Modo oscuro**: interruptor sol / luna en la barra superior.
 
@@ -411,6 +411,24 @@ En el **Panel General**, la tarjeta **VPN** (después de la del Firewall) dice s
 
 Por consola: `gestio vpn mostrar | guardar clave=valor... | activar | desactivar | estat | clients | requisits | ippublica | claus` y `gestio vpn client afegir|modificar nom=... | esborrar|activar|desactivar|claus|oblida|config|qr <nombre> | clau <nombre> <clave_pública>`.
 
+### Paso 8c-ter — Gestión → DNS dinámico (opcional): un nombre fijo para el router
+
+El operador puede cambiar la IP pública del router. Con DNS dinámico tienes un nombre (p. ej. `mirouter.duckdns.org`) que el router mantiene apuntando siempre a su IP: útil como **Dirección pública** de la VPN.
+
+**Proveedor recomendado: DuckDNS.** Es gratis, no caduca y no hay que confirmar nada (el plan gratuito de No-IP obliga a confirmar el nombre cada 30 días), da hasta 5 subdominios `.duckdns.org` y solo pide un token. También vale cualquier proveedor con el protocolo **dyndns2**: Dynu (`api.dynu.com`, gratis), deSEC (`update.dedyn.io`) o No-IP (`dynupdate.no-ip.com`).
+
+1. Entra en [duckdns.org](https://www.duckdns.org) (con GitHub, Google, Reddit o X), crea un subdominio y copia el **token**.
+2. En **GESTIÓN → DNS dinámico → Configuración**: escribe el subdominio y el token y pulsa **Guardar**.
+3. Pulsa **Activar**. El estado dice la IP publicada, qué contesta ahora el DNS y la última actualización.
+
+Cómo funciona:
+- Va con la **WAN**: al iniciarla arranca un temporizador (`dvelazquez-ddns.timer`) que cada pocos minutos (5 por defecto) mira la IP pública y **solo avisa al proveedor si ha cambiado** (y una vez al día). Al parar la WAN se para.
+- **IP que se publica**: «la que vea el proveedor» (recomendado; funciona aunque el router esté detrás del router del operador) o «la de la interfaz WAN». Si la WAN tiene IP privada o CGNAT, la página lo avisa: hay que abrir puertos en el router del operador o pedir una IP pública.
+- La configuración (`ddns.conf`) va en **Guardar Config** y en el paquete del TFTP. El **token** se guarda aparte en `/etc/dvelazquez/ddns/token` (solo root): no sale en el paquete, ni en la página, ni en el DEBUG-LOG (`token=***`), y a `curl` se le pasa por la entrada estándar (no se ve en la lista de procesos).
+- Sale en **INICIO → Servicios** (Activo / Inactivo / Error si la última actualización falló).
+
+Por consola: `gestio ddns mostrar | guardar clave=valor... (token=<%XX>) | activar | desactivar | actualitzar | estat | registre`.
+
 ### Paso 8d — Firewall
 
 La pestaña **FIREWALL** (entre LAN y GESTIÓN) muestra el cortafuegos del router, que funciona con **nftables**:
@@ -464,7 +482,7 @@ En **INICIO**, debajo de **Panel General**, está **Servicios**. El menú de la 
 |---|---|
 | Panel General (mismo orden) | Internet (WAN), Enrutamiento, LAN, Firewall, VPN |
 | Red | Cliente DHCP de la WAN (`dhcpcd`), Bloqueo automático del firewall, Servidor DHCP de la LAN (`dvelazquez-dhcp`) |
-| Gestión interna · TFTP | Servidor TFTP (`dvelazquez-tftp`), aplicación automática (`dvelazquez-tftp-auto.path`), TFTP de la copia de un switch (`dvelazquez-tftp-switch`) |
+| Gestión interna | Servidor TFTP (`dvelazquez-tftp`), aplicación automática (`dvelazquez-tftp-auto.path`), TFTP de la copia de un switch (`dvelazquez-tftp-switch`), DNS dinámico (`dvelazquez-ddns.timer`) |
 | Sistema | `dvelazquez_srv`, arranque al encender (`dvelazquez-arranque`), Apache, NetworkManager y el `tftpd-hpa` del sistema (estos dos deben estar parados mientras el router funciona) |
 
 **Error** quiere decir que ha fallado o que debería estar en marcha y no lo está (por ejemplo, el TFTP activado con la LAN en marcha pero sin servidor, la WAN iniciada sin conexión, o NetworkManager en marcha con la WAN iniciada); el motivo sale debajo, con las últimas líneas del registro si es una unidad de systemd. **Inactivo** es que está parado porque no hace falta. Por consola: `config serveis` (`id|nombre|estado|detalle|unidad|desde|enlace|grupo`).

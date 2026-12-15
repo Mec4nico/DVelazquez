@@ -89,6 +89,8 @@ fnc_fabrica_escriu() {
 	rm -rf "${VPN_DIR_CLAUS:-/etc/dvelazquez/wireguard}/clients"
 	# Firewall de fábrica: sin bloqueos temporales
 	rm -f /run/dvelazquez/fw_temporals
+	# DNS dinámico de fábrica: sin token ni historial
+	rm -rf /etc/dvelazquez/ddns /var/lib/dvelazquez/ddns
 	sed -i "s/^WAN_INT=.*/WAN_INT=$(grep '^wan|' <<< "$pla" | cut -d'|' -f2)/" "$DIR_WAN/wan.conf"
 	grep '^port|' <<< "$pla" | while IFS='|' read -r _ port vid _; do
 		sqlite3 "$DIR_BD/$BD" "INSERT INTO bridge_ports (interface, vlan_untag, vlans_tag, bridge) VALUES ('$port', $vid, '0', 'br0');"

@@ -682,6 +682,9 @@ input.fw-cerca { width: 260px; max-width: 100%; }
 tr.fw-off td { opacity: .55; }
 .fw-num { width: 110px !important; }
 .form-inline { display: inline; margin: 0; }
+/* Gestión → DNS dinámico */
+.passos { margin: 4px 0 12px 20px; padding: 0; }
+.passos li { margin: 6px 0; line-height: 1.5; }
 /* Inicio → Servicios */
 .srv-punt { width: 9px; height: 9px; border-radius: 50%; flex: none; background: var(--text-3, #8a94a6); box-shadow: 0 0 0 3px var(--chip); }
 .srv-punt.srv-actiu, .srv-item.srv-actiu > .srv-punt { background: var(--ok); box-shadow: 0 0 0 3px var(--ok-soft); }

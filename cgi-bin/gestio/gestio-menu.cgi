@@ -1,7 +1,8 @@
 #!/bin/bash
 
 # Menú de Gestión interna: servicios del propio router (TFTP para bajar y subir
-# la configuración desde la VLAN Admin, y VPN WireGuard para entrar desde Internet)
+# la configuración desde la VLAN Admin, VPN WireGuard para entrar desde Internet
+# y DNS dinámico para tener un nombre fijo)
 
 source ../../scripts/utils/web_comu
 
@@ -13,6 +14,7 @@ fnc_web_capcalera "Gestión" sidebar
   <div class="nav-sub">Servicios del propio router</div>
   <a class="nav-item actiu" href="/dvelazquez/gestio/gestio_tftp.cgi" target="body"><span class="ico">&#8645;</span>TFTP</a>
   <a class="nav-item" href="/dvelazquez/gestio/gestio_vpn.cgi" target="body"><span class="ico">&#128274;</span>VPN</a>
+  <a class="nav-item" href="/dvelazquez/gestio/gestio_ddns.cgi" target="body"><span class="ico">&#127760;</span>DNS dinámico</a>
 </div>
 <div class="nav-title">TFTP <span class="nav-nota">· solo VLAN Admin</span></div>
 <a class="nav-item" href="/dvelazquez/gestio/gestio_tftp.cgi#acces" target="body"><span class="ico">&#9000;</span>Cómo acceder</a>
@@ -26,6 +28,11 @@ fnc_web_capcalera "Gestión" sidebar
 <a class="nav-item" href="/dvelazquez/gestio/gestio_vpn.cgi#clients" target="body"><span class="ico">&#128101;</span>Clientes</a>
 <a class="nav-item" href="/dvelazquez/gestio/gestio_vpn.cgi?nou=1#form-client" target="body"><span class="ico">+</span>Añadir cliente</a>
 <a class="nav-item" href="/dvelazquez/gestio/gestio_vpn.cgi#configuracio" target="body"><span class="ico">&#9881;</span>Configuración</a>
+<div class="nav-title">DNS dinámico <span class="nav-nota">· DuckDNS</span></div>
+<a class="nav-item" href="/dvelazquez/gestio/gestio_ddns.cgi#estat" target="body"><span class="ico">&#9673;</span>Estado</a>
+<a class="nav-item" href="/dvelazquez/gestio/gestio_ddns.cgi#duckdns" target="body"><span class="ico">?</span>Conseguir un nombre</a>
+<a class="nav-item" href="/dvelazquez/gestio/gestio_ddns.cgi#configuracio" target="body"><span class="ico">&#9881;</span>Configuración</a>
+<a class="nav-item" href="/dvelazquez/gestio/gestio_ddns.cgi#registre" target="body"><span class="ico">&#9776;</span>Registro</a>
 EOM
 
 fnc_web_peu

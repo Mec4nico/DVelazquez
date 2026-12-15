@@ -66,7 +66,7 @@ for s in "${SERVEIS[@]}"; do
 		case "$grup" in
 		panel) t="Panel General" ; st="Los mismos que en las tarjetas del Panel General" ;;
 		red) t="Red" ; st="Lo que reparte direcciones y protege la red" ;;
-		tftp) t="Gestión interna · TFTP" ; st="Servidor TFTP y sus ayudantes" ;;
+		gestio) t="Gestión interna" ; st="TFTP y sus ayudantes, y el DNS dinámico" ;;
 		sistema) t="Sistema" ; st="Servicios de Ubuntu de los que depende el router (o que pueden molestar)" ;;
 		*) t="$grup" ; st="" ;;
 		esac

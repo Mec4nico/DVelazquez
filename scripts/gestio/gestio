@@ -5,6 +5,7 @@
 ###
 ###    gestio tftp ...   servidor TFTP para bajar y subir la configuración (VLAN Admin)
 ###    gestio vpn ...    VPN WireGuard para entrar a la red desde Internet
+###    gestio ddns ...   DNS dinámico (DuckDNS o dyndns2) para el nombre del router
 ###    gestio estat      resumen (clave|valor)
 ######################################################################
 
@@ -12,7 +13,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/../utils/variables.conf"
 source "$SCRIPT_DIR/../utils/utils"
 
-MSG="Error: opción desconocida, falta [ tftp | vpn | estat ]"
+MSG="Error: opción desconocida, falta [ tftp | vpn | ddns | estat ]"
 
 case "$1" in
 tftp)
@@ -25,11 +26,18 @@ vpn)
 	source "$DIR_GESTIO/gestio_vpn"
 	fnc_gestio_vpn "$@"
 	;;
+ddns)
+	shift
+	source "$DIR_GESTIO/gestio_ddns"
+	fnc_gestio_ddns "$@"
+	;;
 estat)
 	source "$DIR_GESTIO/gestio_tftp"
 	fnc_tftp_estat | sed 's/^/tftp_/'
 	source "$DIR_GESTIO/gestio_vpn"
 	fnc_vpn_estat | sed 's/^/vpn_/'
+	source "$DIR_GESTIO/gestio_ddns"
+	fnc_ddns_estat | sed 's/^/ddns_/'
 	;;
 *)
 	echo "$MSG"

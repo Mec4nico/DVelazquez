@@ -13,6 +13,15 @@ Cada versión tiene su etiqueta git `v<versión>`. Las versiones publicadas ante
 
 ---
 
+## 0.19.0 — 2026-12-15
+
+- **GESTIÓN → DNS dinámico**: un nombre (p. ej. `mirouter.duckdns.org`) que apunta siempre a la IP pública del router. Proveedor recomendado **DuckDNS** (gratis, sin caducidad ni confirmaciones, hasta 5 subdominios, solo token); también cualquier proveedor **dyndns2** (Dynu, deSEC, No-IP...).
+- Va con la WAN: temporizador `dvelazquez-ddns.timer` que cada N minutos (1-60, 5 por defecto) mira la IP pública y solo avisa al proveedor si ha cambiado (o una vez al día); al cambiar la configuración avisa en la primera comprobación. **Actualizar ahora** a mano.
+- Página con el estado (IP publicada, qué dice el DNS, última y próxima actualización, aviso si la WAN tiene IP privada o CGNAT), guía para sacar el nombre en DuckDNS, configuración y registro de las últimas actualizaciones. Errores claros del proveedor (token, `badauth`, `nohost`, `abuse`...).
+- `ddns.conf` en Guardar Config y en el paquete del TFTP (validado al importar). El token va aparte (`/etc/dvelazquez/ddns/token`, solo root): no sale en el paquete, la página ni el DEBUG-LOG (`token=***`), y `curl` lo recibe por la entrada estándar.
+- INICIO → Servicios: nuevo servicio **DNS dinámico** (grupo «Gestión interna»).
+- Pruebas: sección 8k con un proveedor simulado (DuckDNS y dyndns2).
+
 ## 0.18.0 — 2026-12-15
 
 - **INICIO → Servicios** (nuevo, debajo del Panel, que pasa a llamarse **Panel General**): un acceso por servicio en el menú de la izquierda con un punto de color (verde activo, gris inactivo, rojo error) y una página con todos: estado, motivo, unidad de systemd, desde cuándo y botón **Abrir**. Resumen Activos / Inactivos / Con error (filtra al pulsarlo), aviso arriba de los que tienen error y **Actualizar cada 15 s**.

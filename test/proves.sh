@@ -499,7 +499,13 @@ comprova "pc1 (VLAN 1) llega a Internet con NAT" ping_pc pc1 203.0.113.1
 comprova "pc4 (VLAN 10) llega a Internet con NAT" ping_pc pc4 203.0.113.1
 comprova "pc1 → pc2 entre VLANs (enrutado)" ping_pc pc1 10.0.2.20
 comprova "regla MASQUERADE en wan0" iptables -t nat -C POSTROUTING -o wan0 -m comment --comment dvelazquez-nat -j MASQUERADE
-comprova "el NAT traduce el origen a la IP de la WAN" bash -c "grep -q 'src=10.0.1.10 dst=203.0.113.1 .*dst=203.0.113.1[0-9][0-9]' /proc/net/nf_conntrack"
+# La respuesta vuelve a la IP de la WAN: se leen las IPs reales de pc1 y de wan0
+ip_pc1=$(pc pc1 ip -4 -o addr show dev eth0 | awk '{print $4}' | cut -d/ -f1 | head -n 1)
+ip_wan0=$(ip -4 -o addr show dev wan0 | awk '{print $4}' | cut -d/ -f1 | head -n 1)
+ping_pc pc1 203.0.113.1 >/dev/null 2>&1
+comprova "el NAT traduce el origen a la IP de la WAN ($ip_pc1 → $ip_wan0)" grep -qF "src=$ip_pc1 dst=203.0.113.1 " /proc/net/nf_conntrack
+grep "dst=203.0.113.1 " /proc/net/nf_conntrack | grep -qF "src=203.0.113.1 dst=$ip_wan0 " || { echo "pc1=$ip_pc1 wan0=$ip_wan0"; grep "203.0.113" /proc/net/nf_conntrack; } > /tmp/proves-nat.txt
+comprova "conntrack: la respuesta vuelve a la IP de la WAN ($ip_wan0)" bash -c "grep -F 'src=$ip_pc1 dst=203.0.113.1 ' /proc/net/nf_conntrack | grep -qF 'src=203.0.113.1 dst=$ip_wan0 '"
 comprova "enrutar estado detalle: nat|1" grep -qx 'nat|1' <<< "$(cli enrutar estat detall)"
 comprova "la página Enrutar muestra MASQUERADE activo" grep -q 'MASQUERADE</span><span class="badge badge-ok"' <<< "$(web enrutar/enrutar.cgi)"
 comprova "enrutar iniciar dos veces: 'Ya está activo'" grep -q "Ya está activo" <<< "$(cli enrutar iniciar)"
@@ -711,7 +717,7 @@ comprova "web: activar sin origen rechazado (CSRF)" bash -c "test '$r' = 200 && 
 # Exportar e importar: un paquete subido por TFTP no es de fiar
 P=$(mktemp -d)
 comprova "config exportar: paquete .tgz" grep -q "^OK" <<< "$(cli config exportar $P/ok.tgz)"
-comprova "el paquete tiene la base de datos y los .conf (sin la huella)" test "$(tar -tzf $P/ok.tgz | sort | tr '\n' ' ')" = "bridge.conf data dvelazquez.db firewall.conf moduls tftp.conf versio vpn.conf wan.conf "
+comprova "el paquete tiene la base de datos y los .conf (sin la huella)" test "$(tar -tzf $P/ok.tgz | sort | tr '\n' ' ')" = "bridge.conf data ddns.conf dvelazquez.db firewall.conf moduls tftp.conf versio vpn.conf wan.conf "
 comprova "config importar comprovar: paquete válido" grep -q "^OK Paquete válido" <<< "$(cli config importar comprovar $P/ok.tgz)"
 # Paquete para modificar: $1 (por defecto el exportado al principio)
 mal() { rm -rf $P/x; mkdir $P/x; tar -xzf "${1:-$P/ok.tgz}" -C $P/x; }
@@ -798,8 +804,11 @@ if [ -x /usr/sbin/in.tftpd ] && id tftp >/dev/null 2>&1; then
 	for i in $(seq 1 10); do systemctl is-active --quiet dvelazquez-tftp-auto.path && break; sleep 1; done
 	comprova "aplicación automática: sigue vigilando después" systemctl is-active --quiet dvelazquez-tftp-auto.path
 	mal; sed -i 's/^WAN_INT=.*/WAN_INT=wan0;touch \/tmp\/proves-pwn/' $P/x/wan.conf; tar -czf $P/mal.tgz -C $P/x .
-	tftp_put pc1 $P/mal.tgz 10.0.1.1/dvelazquez-subida.tgz
-	for i in $(seq 1 15); do cli gestio tftp estat | grep -q '^darrera|[0-9]*|auto|error|' && break; sleep 1; done
+	# Si la subida llega justo cuando el TFTP se reinicia (tras la carga anterior), se repite
+	for intent in 1 2; do
+		tftp_put pc1 $P/mal.tgz 10.0.1.1/dvelazquez-subida.tgz
+		for i in $(seq 1 15); do cli gestio tftp estat | grep -q '^darrera|[0-9]*|auto|error|' && break 2; sleep 1; done
+	done
 	comprova "aplicación automática: un paquete malicioso no se carga" bash -c "echo 'gestio tftp estat' | nc 127.0.0.1 1234 | grep -q '^darrera|[0-9]*|auto|error|.*wan.conf' && test ! -e /tmp/proves-pwn"
 	comprova "aplicación automática: el paquete rechazado se borra" test ! -e /var/lib/dvelazquez/tftp/rebut.tgz
 
@@ -1376,9 +1385,9 @@ rm -f /var/lib/dvelazquez/tftp/switch_ultim
 seccio "8j. Inicio → Panel General y Servicios"
 ######################################################################
 SRV=$(cli config serveis)
-comprova "servicios: una línea por servicio (16), cada una activa, inactiva o con error" bash -c "[ \"\$(grep -c . <<< \"\$1\")\" -eq 16 ] && ! awk -F'|' 'NF != 8 || \$3 !~ /^(actiu|inactiu|error)\$/' <<< \"\$1\" | grep -q ." _ "$SRV"
+comprova "servicios: una línea por servicio (17), cada una activa, inactiva o con error" bash -c "[ \"\$(grep -c . <<< \"\$1\")\" -eq 17 ] && ! awk -F'|' 'NF != 8 || \$3 !~ /^(actiu|inactiu|error)\$/' <<< \"\$1\" | grep -q ." _ "$SRV"
 comprova "servicios: primero los del Panel General, en el mismo orden" test "$(cut -d'|' -f1 <<< "$SRV" | head -5 | paste -sd' ')" = "wan enrutar lan firewall vpn"
-comprova "servicios: después el resto (DHCP, TFTP, dvelazquez_srv, Apache, arranque, NetworkManager...)" bash -c "for i in dhcpcd auto dhcp tftp tftp_auto tftp_switch srv arranque apache nm tftpd; do grep -q \"^\$i|\" <<< \"\$1\" || exit 1; done" _ "$SRV"
+comprova "servicios: después el resto (DHCP, TFTP, dvelazquez_srv, Apache, arranque, NetworkManager...)" bash -c "for i in dhcpcd auto dhcp tftp tftp_auto tftp_switch ddns srv arranque apache nm tftpd; do grep -q \"^\$i|\" <<< \"\$1\" || exit 1; done" _ "$SRV"
 comprova "servicios: WAN, Enrutamiento, LAN y dvelazquez_srv activos" bash -c "for i in wan enrutar lan srv apache; do grep -q \"^\$i|[^|]*|actiu|\" <<< \"\$1\" || exit 1; done" _ "$SRV"
 comprova "servicios: es una consulta (C) en el DEBUG-LOG" grep -qE '\|REQ\|[0-9]+\|C\|\|config serveis' /var/log/dvelazquez/debug.log
 cli firewall desactivar >/dev/null
@@ -1397,12 +1406,135 @@ comprova "web: menú de Inicio con el punto rojo del TFTP" grep -q 'id="nav-srv-
 install -m 600 "$SRV_TFTP" "$DVELAZQUEZ/scripts/gestio/tftp.conf"; rm -f "$SRV_TFTP"; cli gestio tftp aplicar >/dev/null
 comprova "servicios: TFTP desactivado otra vez → Inactivo" grep -q '^tftp|Servidor TFTP|inactiu|' <<< "$(cli config serveis)"
 pag=$(web main/serveis.cgi)
-comprova "web: Servicios con una tarjeta por servicio (16) y sus grupos" bash -c "[ \"\$(grep -o 'class=\"srv-item ' <<< \"\$1\" | wc -l)\" -eq 16 ] && grep -q '<h3>Panel General</h3>' <<< \"\$1\" && grep -q '<h3>Sistema</h3>' <<< \"\$1\"" _ "$pag"
+comprova "web: Servicios con una tarjeta por servicio (17) y sus grupos" bash -c "[ \"\$(grep -o 'class=\"srv-item ' <<< \"\$1\" | wc -l)\" -eq 17 ] && grep -q '<h3>Panel General</h3>' <<< \"\$1\" && grep -q '<h3>Sistema</h3>' <<< \"\$1\"" _ "$pag"
 comprova "web: Servicios en el mismo orden que el Panel General" bash -c "tr -d '\n' <<< \"\$1\" | grep -qE 'id=\"srv-wan\".*id=\"srv-enrutar\".*id=\"srv-lan\".*id=\"srv-firewall\".*id=\"srv-vpn\".*id=\"srv-dhcpcd\"'" _ "$pag"
 comprova "web: resumen Activos / Inactivos / Con error y Actualizar cada 15 s" bash -c "grep -q 'data-filtre=\"error\"' <<< \"\$1\" && grep -q 'id=\"srv-auto\"' <<< \"\$1\"" _ "$pag"
 menu=$(web main/blanc.cgi)
-comprova "web: menú de Inicio: Panel General, Servicios y un acceso por servicio" bash -c "grep -q '>Panel General</a>' <<< \"\$1\" && grep -q 'main/serveis.cgi\" target=\"body\"><span class=\"ico\">&#9776;</span>Servicios</a>' <<< \"\$1\" && [ \"\$(grep -c 'class=\"nav-item nav-srv\"' <<< \"\$1\")\" -eq 16 ] && grep -q 'serveis.cgi#srv-dhcp' <<< \"\$1\"" _ "$menu"
+comprova "web: menú de Inicio: Panel General, Servicios y un acceso por servicio" bash -c "grep -q '>Panel General</a>' <<< \"\$1\" && grep -q 'main/serveis.cgi\" target=\"body\"><span class=\"ico\">&#9776;</span>Servicios</a>' <<< \"\$1\" && [ \"\$(grep -c 'class=\"nav-item nav-srv\"' <<< \"\$1\")\" -eq 17 ] && grep -q 'serveis.cgi#srv-dhcp' <<< \"\$1\"" _ "$menu"
 comprova "web: el Panel se llama Panel General" grep -q '<h2>Panel General' <<< "$(web main/estat.cgi)"
+
+######################################################################
+seccio "8k. Gestión interna → DNS dinámico (DuckDNS / dyndns2, proveedor simulado)"
+######################################################################
+# Proveedor simulado en el «ISP» del laboratorio (203.0.113.1:80): DuckDNS
+# (/update), dyndns2 (/nic/update) y la IP pública (/ip)
+cat > /tmp/proves-ddns.py <<'PYDDNS'
+#!/usr/bin/env python3
+"""Proveedor de DNS dinámico simulado (DuckDNS + dyndns2 + /ip) para las pruebas.
+Archivos: /tmp/fddns.log (peticiones), /tmp/fddns_ip (IP que devuelve /ip; si no, la del cliente)"""
+import base64, http.server, sys, urllib.parse
+TOKEN = "11111111-2222-3333-4444-555555555555"
+USER, PASS = "usu", 'pa"s\\w'
+state = {}
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def out(self, t):
+        b = t.encode(); self.send_response(200); self.send_header("Content-Type", "text/plain")
+        self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+    def do_GET(self):
+        u = urllib.parse.urlparse(self.path); q = urllib.parse.parse_qs(u.query, keep_blank_values=True)
+        g = lambda k: q.get(k, [""])[0]
+        cli = self.client_address[0]
+        try: ipf = open("/tmp/fddns_ip").read().strip()
+        except OSError: ipf = ""
+        with open("/tmp/fddns.log", "a") as f: f.write(f"{u.path} {u.query} UA={self.headers.get('User-Agent')} AUTH={self.headers.get('Authorization','')}\n")
+        if u.path == "/ip":
+            return self.out(ipf or cli)
+        if u.path == "/update":
+            if g("token") != TOKEN or g("domains") != "proves8k":
+                return self.out("KO")
+            ip = g("ip") or ipf or cli
+            st = "NOCHANGE" if state.get("duck") == ip else "UPDATED"; state["duck"] = ip
+            return self.out(f"OK\n{ip}\n\n{st}")
+        if u.path == "/nic/update":
+            a = self.headers.get("Authorization", "")
+            if a != "Basic " + base64.b64encode(f"{USER}:{PASS}".encode()).decode():
+                return self.out("badauth")
+            if g("hostname") != "proves8k.example.net":
+                return self.out("nohost")
+            ip = g("myip") or ipf or cli
+            r = "nochg" if state.get("dyn") == ip else "good"; state["dyn"] = ip
+            return self.out(f"{r} {ip}")
+        self.send_response(404); self.end_headers()
+http.server.HTTPServer((sys.argv[1], int(sys.argv[2])), H).serve_forever()
+PYDDNS
+DD_CONF=$(mktemp); cp -a "$DVELAZQUEZ/scripts/gestio/ddns.conf" "$DD_CONF"
+rm -f /tmp/fddns.log /tmp/fddns_ip
+pc isp python3 /tmp/proves-ddns.py 203.0.113.1 80 >/dev/null 2>&1 &
+DD_PID=$!
+printf 'URL_DUCKDNS=http://203.0.113.1/update\nURL_IP=http://203.0.113.1/ip\nESQUEMA=http\n' > /run/dvelazquez/ddns_proves
+sleep 1
+enc() { printf '%s' "$1" | od -An -tx1 | tr -d ' \n' | sed 's/../%&/g'; }
+DD_TOK=11111111-2222-3333-4444-555555555555
+comprova "DDNS: de fábrica desactivado, DuckDNS, sin token" bash -c "grep -q '^actiu|0' <<< \"\$1\" && grep -q '^proveidor|duckdns' <<< \"\$1\" && grep -q '^token|0' <<< \"\$1\"" _ "$(cli gestio ddns mostrar)"
+comprova "DDNS: no se puede activar sin nombre ni token" grep -q '^Error: no se puede activar: falta' <<< "$(cli gestio ddns activar)"
+for a in "dominis=mi.router" "dominis=MAL_nombre" "dominis=a,b,c,d,e,f" "interval=0" "interval=61" "proveidor=noip" "ip=lan" "token=$(enc no-es-un-token)" "token=$(enc 'con espacio')"; do
+	comprova "DDNS: valor no válido rechazado ($a)" grep -q '^Error' <<< "$(cli gestio ddns guardar "$a")"
+done
+r=$(cli gestio ddns guardar dominis=proves8k.duckdns.org "token=$(enc $DD_TOK)")
+comprova "DDNS: guardar nombre (se acepta con .duckdns.org) y token" bash -c "grep -q '^OK .*token cambiado' <<< \"\$1\" && grep -q '^DDNS_DOMINIS=proves8k$' '$DVELAZQUEZ/scripts/gestio/ddns.conf'" _ "$r"
+comprova "DDNS: el token solo lo lee root y no está en ddns.conf" bash -c "[ \"\$(stat -c '%U %a' /etc/dvelazquez/ddns/token)\" = 'root 600' ] && ! grep -q '$DD_TOK' '$DVELAZQUEZ/scripts/gestio/ddns.conf'"
+comprova "DEBUG-LOG: el token sale como ***" bash -c "grep -q 'gestio ddns guardar dominis=proves8k.duckdns.org token=\*\*\*' /var/log/dvelazquez/debug.log && ! grep -qF -e '$DD_TOK' -e '$(enc $DD_TOK)' /var/log/dvelazquez/debug.log"
+r=$(cli gestio ddns actualitzar)
+comprova "DDNS DuckDNS: Actualizar ahora publica la IP (la que ve el proveedor)" grep -q '^OK DuckDNS: actualizado a 203\.0\.113\.' <<< "$r"
+comprova "DDNS DuckDNS: petición con el subdominio, el token, ip vacía y User-Agent propio" grep -q "^/update domains=proves8k&token=$DD_TOK&ip=&verbose=true UA=DVelazquez/" /tmp/fddns.log
+comprova_no "DDNS: el token no va en los argumentos de curl (va por stdin con -K -)" grep -E 'curl [^|]*token=' "$DVELAZQUEZ/scripts/gestio/gestio_ddns"
+cli gestio ddns activar >/dev/null
+comprova "DDNS: activado arranca el temporizador (va con la WAN)" systemctl is-active --quiet dvelazquez-ddns.timer
+E=$(cli gestio ddns estat)
+comprova "DDNS: estado con la IP publicada y la próxima comprobación" bash -c "grep -q '^actiu|1' <<< \"\$1\" && grep -qE '^darrera_ok\|[0-9]+\|203\.0\.113\.' <<< \"\$1\" && grep -qE '^proper\|[0-9]+' <<< \"\$1\"" _ "$E"
+sleep 5
+n0=$(grep -c '^/update' /tmp/fddns.log)
+comprova "DDNS: la primera comprobación del temporizador no avisa si la IP no ha cambiado" test "$n0" = 1
+cli gestio ddns guardar interval=5 >/dev/null; sleep 6
+n=$(grep -c '^/update' /tmp/fddns.log)
+comprova "DDNS: al cambiar la configuración, la primera comprobación avisa (aunque la IP sea la misma)" test "$n" = "$((n0 + 1))"
+cli gestio ddns actualitzar auto >/dev/null
+comprova "DDNS: comprobación sin cambio de IP → no avisa al proveedor" test "$(grep -c '^/update' /tmp/fddns.log)" = "$n"
+echo 198.51.100.200 > /tmp/fddns_ip
+cli gestio ddns actualitzar auto >/dev/null
+comprova "DDNS: la IP pública cambia → avisa al proveedor" test "$(grep -c '^/update' /tmp/fddns.log)" = "$((n + 1))"
+rm -f /tmp/fddns_ip
+comprova "servicios: DNS dinámico Activo" grep -q '^ddns|DNS dinámico|actiu|proves8k.duckdns.org' <<< "$(cli config serveis)"
+cli gestio ddns guardar "token=$(enc 99999999-2222-3333-4444-555555555555)" >/dev/null
+r=$(cli gestio ddns actualitzar)
+comprova "DDNS DuckDNS: token incorrecto (KO) → error claro" grep -q 'DuckDNS rechaza la actualización' <<< "$r"
+comprova "servicios: la última actualización falló → Error" grep -q '^ddns|DNS dinámico|error|.*falló' <<< "$(cli config serveis)"
+comprova "DDNS: el registro apunta el OK y el error" bash -c "grep -q '|ok|' <<< \"\$1\" && grep -q '|error|' <<< \"\$1\"" _ "$(cli gestio ddns registre)"
+r=$(cli gestio ddns guardar proveidor=dyndns2 dominis=proves8k.example.net servidor=203.0.113.1 usuari=usu "token=$(enc 'pa"s\w')")
+r=$(cli gestio ddns actualitzar)
+comprova "DDNS dyndns2: actualizado (contraseña con comillas y barra)" grep -q '^OK 203.0.113.1: actualizado a 203\.0\.113\.' <<< "$r"
+cli gestio ddns guardar ip=wan >/dev/null
+r=$(cli gestio ddns actualitzar)
+comprova "DDNS dyndns2: IP de la WAN → manda myip con la IP de la WAN" bash -c "grep -q '^OK .*sin cambios' <<< \"\$1\" && tail -n 1 /tmp/fddns.log | grep -qE 'myip=203\.0\.113\.[0-9]+ '" _ "$r"
+cli gestio ddns guardar "token=$(enc malo)" >/dev/null
+comprova "DDNS dyndns2: badauth → usuario o contraseña incorrectos" grep -q 'usuario o contraseña incorrectos' <<< "$(cli gestio ddns actualitzar)"
+cli gestio ddns guardar ip=auto proveidor=duckdns dominis=proves8k "token=$(enc $DD_TOK)" >/dev/null
+# Paquete de configuración: lleva ddns.conf pero no el token
+P8=/tmp/proves-ddns.tgz; cli config exportar $P8 >/dev/null
+comprova "paquete: lleva ddns.conf pero no el token" bash -c "tar -xzOf $P8 ddns.conf | grep -q '^DDNS_DOMINIS=proves8k' && ! tar -xzOf $P8 | grep -q '$DD_TOK'"
+TD=$(mktemp -d); tar -xzf $P8 -C "$TD"; echo 'DDNS_DOMINIS=a;reboot' >> "$TD/ddns.conf"; (cd "$TD" && tar -czf /tmp/proves-ddns-mal.tgz -- *)
+comprova "paquete con ddns.conf manipulado: rechazado" grep -q 'ddns.conf no válido' <<< "$(cli config importar comprovar /tmp/proves-ddns-mal.tgz)"
+rm -rf "$TD" $P8 /tmp/proves-ddns-mal.tgz
+# Web
+pag=$(web gestio/gestio_ddns.cgi)
+comprova "web: página DNS dinámico con estado, guía de DuckDNS, configuración y registro" bash -c "grep -q 'id=\"estat\"' <<< \"\$1\" && grep -q 'id=\"duckdns\"' <<< \"\$1\" && grep -q 'id=\"form-ddns\"' <<< \"\$1\" && grep -q 'id=\"registre\"' <<< \"\$1\" && grep -q 'proves8k.duckdns.org' <<< \"\$1\"" _ "$pag"
+comprova "web: el token no sale en la página (solo «guardado»)" bash -c "! grep -q '$DD_TOK' <<< \"\$1\" && grep -q 'guardado · déjalo vacío' <<< \"\$1\"" _ "$pag"
+comprova "web: menú de Gestión con DNS dinámico" grep -q 'gestio_ddns.cgi#configuracio' <<< "$(web gestio/gestio-menu.cgi)"
+r=$(web_post gestio/gestio_ddns.cgi "accio=desar&proveidor=duckdns&dominis=proves8k&ip=auto&interval=7&token=")
+comprova "web: Guardar sin token conserva el token y cambia el intervalo" bash -c "grep -q '^303' <<< \"\$1\" && grep -q '^DDNS_INTERVAL=7' '$DVELAZQUEZ/scripts/gestio/ddns.conf' && grep -q '$DD_TOK' /etc/dvelazquez/ddns/token" _ "$r"
+comprova "web: sin el mismo origen se rechaza" grep -q 'origen no válido' <<< "$(curl -s -b "$(sessio "$AUTH")" --data accio=desactivar "$WEB/gestio/gestio_ddns.cgi")"
+web_post gestio/gestio_ddns.cgi "accio=desactivar" >/dev/null
+comprova "web: Desactivar para el temporizador" bash -c "! systemctl is-active --quiet dvelazquez-ddns.timer && grep -q '^DDNS_ACTIU=0' '$DVELAZQUEZ/scripts/gestio/ddns.conf'"
+comprova "WAN: iniciarla arranca el DNS dinámico y pararla lo para" bash -c "grep -q 'gestio\" ddns aplicar' '$DVELAZQUEZ/scripts/wan/wan' && grep -q 'gestio\" ddns aturar' '$DVELAZQUEZ/scripts/wan/wan'"
+comprova "desinstalación: para el temporizador del DNS dinámico" grep -q 'dvelazquez-ddns.timer' "$DVELAZQUEZ/install/uninstall_dvz"
+comprova "instalador: conserva ddns.conf al reinstalar" grep -q 'scripts/gestio/ddns.conf' "$DVELAZQUEZ/install/install_variables.conf"
+# Limpieza
+kill "$DD_PID" 2>/dev/null; wait "$DD_PID" 2>/dev/null
+cli gestio ddns aturar >/dev/null
+install -m 644 "$DD_CONF" "$DVELAZQUEZ/scripts/gestio/ddns.conf"; rm -f "$DD_CONF"
+rm -rf /etc/dvelazquez/ddns /var/lib/dvelazquez/ddns
+rm -f /run/dvelazquez/ddns_proves /tmp/proves-ddns.py /tmp/fddns.log /tmp/fddns_ip
 
 ######################################################################
 seccio "9. Reiniciar y detener"
