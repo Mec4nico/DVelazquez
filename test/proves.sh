@@ -1373,6 +1373,38 @@ find /var/lib/dvelazquez/tftp/switch -name "sw-$SW_IP-*" -delete 2>/dev/null
 rm -f /var/lib/dvelazquez/tftp/switch_ultim
 
 ######################################################################
+seccio "8j. Inicio → Panel General y Servicios"
+######################################################################
+SRV=$(cli config serveis)
+comprova "servicios: una línea por servicio (16), cada una activa, inactiva o con error" bash -c "[ \"\$(grep -c . <<< \"\$1\")\" -eq 16 ] && ! awk -F'|' 'NF != 8 || \$3 !~ /^(actiu|inactiu|error)\$/' <<< \"\$1\" | grep -q ." _ "$SRV"
+comprova "servicios: primero los del Panel General, en el mismo orden" test "$(cut -d'|' -f1 <<< "$SRV" | head -5 | paste -sd' ')" = "wan enrutar lan firewall vpn"
+comprova "servicios: después el resto (DHCP, TFTP, dvelazquez_srv, Apache, arranque, NetworkManager...)" bash -c "for i in dhcpcd auto dhcp tftp tftp_auto tftp_switch srv arranque apache nm tftpd; do grep -q \"^\$i|\" <<< \"\$1\" || exit 1; done" _ "$SRV"
+comprova "servicios: WAN, Enrutamiento, LAN y dvelazquez_srv activos" bash -c "for i in wan enrutar lan srv apache; do grep -q \"^\$i|[^|]*|actiu|\" <<< \"\$1\" || exit 1; done" _ "$SRV"
+comprova "servicios: es una consulta (C) en el DEBUG-LOG" grep -qE '\|REQ\|[0-9]+\|C\|\|config serveis' /var/log/dvelazquez/debug.log
+cli firewall desactivar >/dev/null
+comprova "servicios: firewall desactivado → Inactivo" grep -q '^firewall|Firewall|inactiu|' <<< "$(cli config serveis)"
+cli firewall activar >/dev/null
+comprova "servicios: firewall activado → Activo" grep -q '^firewall|Firewall|actiu|' <<< "$(cli config serveis)"
+SRV_TFTP=$(mktemp); cp -a "$DVELAZQUEZ/scripts/gestio/tftp.conf" "$SRV_TFTP"
+cli gestio tftp activar >/dev/null
+comprova "servicios: TFTP activado y en marcha → Activo con su unidad" grep -q '^tftp|Servidor TFTP|actiu|.*|dvelazquez-tftp|[0-9]\+|' <<< "$(cli config serveis)"
+systemctl stop dvelazquez-tftp
+SRV=$(cli config serveis)
+comprova "servicios: TFTP activado pero parado (caído) → Error" grep -q '^tftp|Servidor TFTP|error|' <<< "$SRV"
+pag=$(web main/serveis.cgi)
+comprova "web: Servicios avisa arriba del servicio con error" bash -c "grep -q 'servicio(s) con error' <<< \"\$1\" && grep -q 'href=\"#srv-tftp\"' <<< \"\$1\"" _ "$pag"
+comprova "web: menú de Inicio con el punto rojo del TFTP" grep -q 'id="nav-srv-tftp"[^>]*><span class="srv-punt srv-error">' <<< "$(web main/blanc.cgi)"
+install -m 600 "$SRV_TFTP" "$DVELAZQUEZ/scripts/gestio/tftp.conf"; rm -f "$SRV_TFTP"; cli gestio tftp aplicar >/dev/null
+comprova "servicios: TFTP desactivado otra vez → Inactivo" grep -q '^tftp|Servidor TFTP|inactiu|' <<< "$(cli config serveis)"
+pag=$(web main/serveis.cgi)
+comprova "web: Servicios con una tarjeta por servicio (16) y sus grupos" bash -c "[ \"\$(grep -o 'class=\"srv-item ' <<< \"\$1\" | wc -l)\" -eq 16 ] && grep -q '<h3>Panel General</h3>' <<< \"\$1\" && grep -q '<h3>Sistema</h3>' <<< \"\$1\"" _ "$pag"
+comprova "web: Servicios en el mismo orden que el Panel General" bash -c "tr -d '\n' <<< \"\$1\" | grep -qE 'id=\"srv-wan\".*id=\"srv-enrutar\".*id=\"srv-lan\".*id=\"srv-firewall\".*id=\"srv-vpn\".*id=\"srv-dhcpcd\"'" _ "$pag"
+comprova "web: resumen Activos / Inactivos / Con error y Actualizar cada 15 s" bash -c "grep -q 'data-filtre=\"error\"' <<< \"\$1\" && grep -q 'id=\"srv-auto\"' <<< \"\$1\"" _ "$pag"
+menu=$(web main/blanc.cgi)
+comprova "web: menú de Inicio: Panel General, Servicios y un acceso por servicio" bash -c "grep -q '>Panel General</a>' <<< \"\$1\" && grep -q 'main/serveis.cgi\" target=\"body\"><span class=\"ico\">&#9776;</span>Servicios</a>' <<< \"\$1\" && [ \"\$(grep -c 'class=\"nav-item nav-srv\"' <<< \"\$1\")\" -eq 16 ] && grep -q 'serveis.cgi#srv-dhcp' <<< \"\$1\"" _ "$menu"
+comprova "web: el Panel se llama Panel General" grep -q '<h2>Panel General' <<< "$(web main/estat.cgi)"
+
+######################################################################
 seccio "9. Reiniciar y detener"
 ######################################################################
 cli lan bridge configurar 0 120 >/dev/null

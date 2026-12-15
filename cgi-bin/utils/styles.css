@@ -682,6 +682,29 @@ input.fw-cerca { width: 260px; max-width: 100%; }
 tr.fw-off td { opacity: .55; }
 .fw-num { width: 110px !important; }
 .form-inline { display: inline; margin: 0; }
+/* Inicio → Servicios */
+.srv-punt { width: 9px; height: 9px; border-radius: 50%; flex: none; background: var(--text-3, #8a94a6); box-shadow: 0 0 0 3px var(--chip); }
+.srv-punt.srv-actiu, .srv-item.srv-actiu > .srv-punt { background: var(--ok); box-shadow: 0 0 0 3px var(--ok-soft); }
+.srv-punt.srv-error, .srv-item.srv-error > .srv-punt { background: var(--danger); box-shadow: 0 0 0 3px var(--danger-soft); }
+.nav-srv { height: 30px; font-size: 13px; padding-left: 14px; }
+.srv-resum { display: flex; flex-wrap: wrap; gap: 12px; align-items: stretch; margin-bottom: 16px; }
+.srv-tile { display: flex; flex-direction: column; justify-content: center; min-width: 130px; padding: 12px 16px; border: 1px solid var(--border); border-left: 4px solid var(--border); border-radius: var(--radius); background: var(--card, var(--surface)); color: var(--text-2); text-decoration: none; font-size: 13px; }
+.srv-tile .srv-n { font-size: 26px; font-weight: 700; color: var(--text); line-height: 1.1; }
+.srv-tile-ok { border-left-color: var(--ok); }
+.srv-tile-err { border-left-color: var(--danger); }
+.srv-tile-sel { outline: 2px solid var(--primary); }
+.srv-accions { margin-left: auto; display: flex; align-items: center; gap: 12px; }
+.srv-auto { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text-2); }
+.srv-grup .card-head .muted { font-size: 13px; }
+.srv-llista { display: flex; flex-direction: column; }
+.srv-item { display: flex; align-items: center; gap: 14px; padding: 12px 4px; border-top: 1px solid var(--border); scroll-margin-top: 16px; }
+.srv-item:first-child { border-top: 0; }
+.srv-item:target { background: var(--primary-soft); border-radius: var(--radius-sm); }
+.srv-cos { flex: 1; min-width: 0; }
+.srv-nom { font-weight: 600; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.srv-detall { font-size: 13px; color: var(--text-2); margin-top: 2px; overflow-wrap: anywhere; }
+.srv-error .srv-detall { color: var(--danger); }
+.srv-meta { font-size: 12px; margin-top: 2px; }
 /* TFTP → copia de un switch */
 .sw-opcions { margin: 4px 0 8px; }
 .sw-opcions summary { cursor: pointer; color: var(--text-2); font-size: 13px; padding: 6px 0; }

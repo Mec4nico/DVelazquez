@@ -1,6 +1,6 @@
 #!/bin/bash
 
-# Panel de inicio: resumen de todos los módulos
+# Panel General (inicio): resumen de todos los módulos
 
 source ../../scripts/utils/web_lan
 
@@ -21,10 +21,10 @@ else
 	DIAGNOSI=$(fnc_dvelazquez config diagnosi)
 fi
 
-fnc_web_capcalera "Panel"
+fnc_web_capcalera "Panel General"
 fnc_lan_carregar
 
-fnc_web_titol "Panel" "Resumen del estado del router"
+fnc_web_titol "Panel General" "Resumen del estado del router (el estado de cada servicio está en Inicio → Servicios)"
 [ -n "$ERROR_POST" ] && fnc_web_error "$ERROR_POST"
 
 # Diagnóstico

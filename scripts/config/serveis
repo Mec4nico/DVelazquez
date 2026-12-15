@@ -1,0 +1,245 @@
+#!/bin/bash
+
+######################################################################
+###  Servicios: estado de todo lo que puede estar en marcha en el router
+###
+###  config serveis  ->  una línea por servicio:
+###
+###    id|nombre|estado|detalle|unidad|desde|enlace|grupo
+###
+###    estado  actiu   en marcha (o preparado, si es de arranque)
+###            inactiu parado sin que haga falta (desactivado o sin configurar)
+###            error   ha fallado, o debería estar en marcha y no lo está
+###    unidad  unidad de systemd (vacía si no es una)
+###    desde   epoch desde que está en el estado actual (vacío si no se sabe)
+###    grupo   panel (las tarjetas del Panel General) | red | tftp | sistema
+###
+###  Primero, en el mismo orden, lo que sale en el Panel General (WAN,
+###  Enrutamiento, LAN, Firewall y VPN); después el resto.
+###  Las lecturas usan "command" (no pasan por el DEBUG-LOG) siempre que se puede
+######################################################################
+
+fnc_srv_linia() {
+	# id nombre estado detalle unidad desde enlace grupo (sin | ni saltos de línea)
+	local camps=() c
+	for c in "$@"; do
+		c=${c//|/ }
+		camps+=("${c//$'\n'/ · }")
+	done
+	(IFS='|'; echo "${camps[*]}")
+}
+
+# Estado de una unidad de systemd: escribe "ActiveState|Result|epoch|enabled"
+fnc_srv_unitat() {
+	local estat res desde ts habilitat
+	estat=$(command systemctl show -p ActiveState --value "$1" 2>/dev/null)
+	res=$(command systemctl show -p Result --value "$1" 2>/dev/null)
+	ts=$(command systemctl show -p StateChangeTimestamp --value "$1" 2>/dev/null)
+	desde=""
+	[ -n "$ts" ] && desde=$(date -d "$ts" +%s 2>/dev/null)
+	habilitat=$(command systemctl is-enabled "$1" 2>/dev/null)
+	echo "${estat:-inactive}|$res|$desde|$habilitat"
+}
+
+# Últimas líneas del registro de una unidad (para explicar un error)
+fnc_srv_journal() {
+	journalctl -u "$1" -n "${2:-2}" -o cat --no-pager 2>/dev/null | tr '\n' ' ' | cut -c1-240
+}
+
+fnc_serveis() {
+	local l e d desde u st res hab k v
+	local wan_mode="" wan_int="" wan_ip
+
+	source "$DIR_WAN/wan.conf" 2>/dev/null
+	wan_mode=${WAN_MODE:-dhcp}; wan_int=$WAN_INT
+	wan_ip=$(command ip -4 -br addr show dev "$wan_int" 2>/dev/null | awk '{print $3}')
+
+	# ---- 1. WAN
+	l=$("$DIR_WAN/wan" estat 2>/dev/null)
+	if [ "$(head -n 1 <<< "$l")" = "$ACTIVAT" ]; then
+		fnc_srv_linia wan "Internet (WAN)" actiu "$wan_int · ${wan_mode^^} · ${wan_ip:-sin IP}" "" "" /dvelazquez/wan/wan.cgi panel
+	elif [ "$(cat /proc/sys/net/ipv6/conf/all/disable_ipv6 2>/dev/null)" = 1 ]; then
+		# Iniciada (el IPv6 se desactiva al iniciarla) pero sin funcionar
+		fnc_srv_linia wan "Internet (WAN)" error "Iniciada pero sin conexión: $(sed -n 2p <<< "$l") ($wan_int, ${wan_ip:-sin IP})" "" "" /dvelazquez/wan/wan.cgi panel
+	else
+		fnc_srv_linia wan "Internet (WAN)" inactiu "Detenida ($wan_int, ${wan_mode^^})" "" "" /dvelazquez/wan/wan.cgi panel
+	fi
+
+	# ---- 2. Enrutamiento
+	declare -A EN=()
+	while IFS='|' read -r k v; do [ -n "$k" ] && [ -n "$v" ] && EN[$k]=$v; done < <("$DIR_ENRUTAR/enrutar" estat detall 2>/dev/null)
+	if [ "${EN[forward]}" = 1 ] && [ "${EN[nat]}" = 1 ]; then
+		fnc_srv_linia enrutar "Enrutamiento" actiu "Reenvío IPv4 y NAT por ${EN[wan]} (${EN[paquets]:-0} paquetes)" "" "" /dvelazquez/enrutar/enrutar.cgi?comand=estat panel
+	elif [ "${EN[forward]}" = 1 ] || [ "${EN[nat]}" = 1 ]; then
+		fnc_srv_linia enrutar "Enrutamiento" error "A medias: reenvío IPv4 $([ "${EN[forward]}" = 1 ] && echo sí || echo no), NAT $([ "${EN[nat]}" = 1 ] && echo sí || echo no). Vuelve a iniciarlo" "" "" /dvelazquez/enrutar/enrutar.cgi?comand=estat panel
+	else
+		fnc_srv_linia enrutar "Enrutamiento" inactiu "Detenido: sin reenvío IPv4 ni NAT" "" "" /dvelazquez/enrutar/enrutar.cgi?comand=estat panel
+	fi
+
+	# ---- 3. LAN: interfaces bridge de la base de datos
+	local ifs falten=() total=0 bridges
+	ifs=$(sqlite3 "$DIR_BD/$BD" "SELECT if_lan FROM lan;" 2>/dev/null)
+	bridges=$(sqlite3 "$DIR_BD/$BD" "SELECT COUNT(DISTINCT bridge) FROM vlan;" 2>/dev/null)
+	if [ "$("$DIR_LAN/lan" estat 2>/dev/null | head -n 1)" = "$ACTIVAT" ]; then
+		for u in $ifs; do
+			total=$((total + 1))
+			command ip link show "$u" 2>/dev/null | grep -q 'state UP\|,UP' || falten+=("$u")
+		done
+		if [ ${#falten[@]} -gt 0 ]; then
+			fnc_srv_linia lan "LAN" error "Falta o está caída: ${falten[*]}. Reinicia la LAN" "" "" /dvelazquez/lan/lan.cgi?comand=estat panel
+		else
+			fnc_srv_linia lan "LAN" actiu "$total VLAN(s) en ${bridges:-1} bridge(s)" "" "" /dvelazquez/lan/lan.cgi?comand=estat panel
+		fi
+	else
+		fnc_srv_linia lan "LAN" inactiu "Detenida: sin bridges ni VLANs" "" "" /dvelazquez/lan/lan.cgi?comand=estat panel
+	fi
+	local lan_on=0
+	command ip link show br0 &>/dev/null && lan_on=1
+
+	# ---- 4. Firewall
+	declare -A FW=() AU=()
+	while IFS='|' read -r k v; do [ -n "$k" ] && FW[$k]=$v; done < <("$DIR_FIREWALL/firewall" estat 2>/dev/null)
+	while IFS='|' read -r k v; do [ -n "$k" ] && AU[$k]=$v; done < <("$DIR_FIREWALL/firewall" auto mostrar 2>/dev/null)
+	local bloq conf
+	IFS='|' read -r bloq conf <<< "${FW[llista]}"
+	if [ "${FW[instalat]}" != 1 ]; then
+		fnc_srv_linia firewall "Firewall" error "Falta nftables (sudo apt install nftables)" "" "" /dvelazquez/firewall/firewall.cgi#estat panel
+	elif [ "${FW[actiu]}" = 1 ] && [ "${FW[taula]}" = 1 ]; then
+		fnc_srv_linia firewall "Firewall" actiu "Tabla inet dvelazquez cargada · ${bloq:-0} bloqueada(s), ${conf:-0} de confianza · ${FW[vistes]:-0} IPs vistas (1 h)" "" "" /dvelazquez/firewall/firewall.cgi#estat panel
+	elif [ "${FW[actiu]}" = 1 ]; then
+		fnc_srv_linia firewall "Firewall" error "Activado pero la tabla no está cargada: pulsa Cargar ahora" "" "" /dvelazquez/firewall/firewall.cgi#estat panel
+	else
+		fnc_srv_linia firewall "Firewall" inactiu "Desactivado: el router no filtra (como Linux por defecto)" "" "" /dvelazquez/firewall/firewall.cgi#estat panel
+	fi
+
+	# ---- 5. VPN
+	declare -A VP=()
+	while IFS='|' read -r k v; do [ -n "$k" ] && VP[$k]=$v; done < <("$DIR_GESTIO/gestio" vpn estat 2>/dev/null)
+	if [ "${VP[actiu]}" = 1 ]; then
+		fnc_srv_linia vpn "VPN (WireGuard)" actiu "${VP[interficie]} · UDP ${VP[port]} · ${VP[connectats]:-0} de ${VP[actius]:-0} cliente(s) conectados" "" "" /dvelazquez/gestio/gestio_vpn.cgi#estat panel
+	elif [ "${VP[configurat]}" = 1 ] && [ "${VP[instalat]}" != 1 ]; then
+		fnc_srv_linia vpn "VPN (WireGuard)" error "Activada pero falta WireGuard (wireguard-tools)" "" "" /dvelazquez/gestio/gestio_vpn.cgi#estat panel
+	elif [ "${VP[configurat]}" = 1 ]; then
+		fnc_srv_linia vpn "VPN (WireGuard)" error "Activada pero sin arrancar: mira «Qué hace falta» en la VPN" "" "" /dvelazquez/gestio/gestio_vpn.cgi#requisits panel
+	else
+		fnc_srv_linia vpn "VPN (WireGuard)" inactiu "Desactivada" "" "" /dvelazquez/gestio/gestio_vpn.cgi#estat panel
+	fi
+
+	# ---- Red
+	# Cliente DHCP de la WAN (dhcpcd)
+	if [ "$wan_mode" != dhcp ]; then
+		fnc_srv_linia dhcpcd "Cliente DHCP de la WAN (dhcpcd)" inactiu "No hace falta: la WAN tiene IP fija" "" "" /dvelazquez/wan/wan.cgi red
+	elif command pgrep -f "^dhcpcd: $wan_int( |$)" >/dev/null; then
+		fnc_srv_linia dhcpcd "Cliente DHCP de la WAN (dhcpcd)" actiu "Pide la IP de $wan_int al operador: ${wan_ip:-todavía sin IP}" "" "" /dvelazquez/wan/wan.cgi red
+	elif [ "$(cat /proc/sys/net/ipv6/conf/all/disable_ipv6 2>/dev/null)" = 1 ]; then
+		fnc_srv_linia dhcpcd "Cliente DHCP de la WAN (dhcpcd)" error "La WAN está iniciada por DHCP pero dhcpcd no está en marcha en $wan_int: reinicia la WAN" "" "" /dvelazquez/wan/wan.cgi red
+	else
+		fnc_srv_linia dhcpcd "Cliente DHCP de la WAN (dhcpcd)" inactiu "Arranca al iniciar la WAN" "" "" /dvelazquez/wan/wan.cgi red
+	fi
+
+	# Bloqueo automático del firewall
+	if [ "${AU[actiu]}" != 1 ]; then
+		fnc_srv_linia auto "Bloqueo automático (firewall)" inactiu "Desactivado" "" "" /dvelazquez/firewall/firewall_ips.cgi#auto red
+	elif [ "${FW[actiu]}" = 1 ] && [ "${FW[taula]}" = 1 ]; then
+		fnc_srv_linia auto "Bloqueo automático (firewall)" actiu "Más de ${AU[limit]} conexiones/min desde ${AU[wan]:-la WAN} → bloqueo $((AU[temps] / 60)) min · ${AU[bloquejades]:-0} bloqueada(s) ahora" "" "" /dvelazquez/firewall/firewall_ips.cgi#auto red
+	else
+		fnc_srv_linia auto "Bloqueo automático (firewall)" error "Activado pero el firewall no está cargado" "" "" /dvelazquez/firewall/firewall_ips.cgi#auto red
+	fi
+
+	# Servidor DHCP de la LAN (dnsmasq)
+	declare -A DH=()
+	while IFS='|' read -r k v; do [ -n "$k" ] && DH[$k]=$v; done < <("$DIR_LAN/lan" dhcp estat 2>/dev/null)
+	IFS='|' read -r st res desde hab <<< "$(fnc_srv_unitat dvelazquez-dhcp)"
+	if [ "$st" = active ]; then
+		fnc_srv_linia dhcp "Servidor DHCP de la LAN (dnsmasq)" actiu "VLAN(s) ${DH[vlans]:-—} · ${DH[concessions]:-0} equipo(s) con IP" dvelazquez-dhcp "$desde" /dvelazquez/lan/lan_dhcp.cgi red
+	elif [ "$st" = failed ]; then
+		fnc_srv_linia dhcp "Servidor DHCP de la LAN (dnsmasq)" error "Ha fallado: $(fnc_srv_journal dvelazquez-dhcp)" dvelazquez-dhcp "$desde" /dvelazquez/lan/lan_dhcp.cgi red
+	elif [ -n "${DH[vlans]}" ] && [ "$lan_on" = 1 ]; then
+		fnc_srv_linia dhcp "Servidor DHCP de la LAN (dnsmasq)" error "Hay VLANs con DHCP (${DH[vlans]}) y la LAN está en marcha, pero el servidor no: $(fnc_srv_journal dvelazquez-dhcp)" dvelazquez-dhcp "" /dvelazquez/lan/lan_dhcp.cgi red
+	elif [ -n "${DH[vlans]}" ]; then
+		fnc_srv_linia dhcp "Servidor DHCP de la LAN (dnsmasq)" inactiu "Arrancará al iniciar la LAN (VLANs ${DH[vlans]})" dvelazquez-dhcp "" /dvelazquez/lan/lan_dhcp.cgi red
+	else
+		fnc_srv_linia dhcp "Servidor DHCP de la LAN (dnsmasq)" inactiu "Ninguna VLAN tiene el DHCP activado" dvelazquez-dhcp "" /dvelazquez/lan/lan_dhcp.cgi red
+	fi
+
+	# ---- Gestión interna
+	declare -A TF=()
+	while IFS='|' read -r k v; do [ -n "$k" ] && TF[$k]=$v; done < <("$DIR_GESTIO/gestio" tftp estat 2>/dev/null; "$DIR_GESTIO/gestio" tftp mostrar 2>/dev/null | sed 's/^/c_/')
+	IFS='|' read -r st res desde hab <<< "$(fnc_srv_unitat dvelazquez-tftp)"
+	if [ "$st" = active ]; then
+		fnc_srv_linia tftp "Servidor TFTP" actiu "${TF[ip]}:${TF[port]} · clientes ${TF[clients]}" dvelazquez-tftp "$desde" /dvelazquez/gestio/gestio_tftp.cgi tftp
+	elif [ "$st" = failed ]; then
+		fnc_srv_linia tftp "Servidor TFTP" error "Ha fallado: $(fnc_srv_journal dvelazquez-tftp)" dvelazquez-tftp "$desde" /dvelazquez/gestio/gestio_tftp.cgi#registre tftp
+	elif [ "${TF[configurat]}" = 1 ] && [ "${TF[admin]}" = 1 ]; then
+		fnc_srv_linia tftp "Servidor TFTP" error "Activado y con la LAN en marcha, pero no está en marcha: pulsa Reiniciar servidor" dvelazquez-tftp "" /dvelazquez/gestio/gestio_tftp.cgi#registre tftp
+	elif [ "${TF[configurat]}" = 1 ]; then
+		fnc_srv_linia tftp "Servidor TFTP" inactiu "Activado: arrancará al iniciar la LAN" dvelazquez-tftp "" /dvelazquez/gestio/gestio_tftp.cgi tftp
+	else
+		fnc_srv_linia tftp "Servidor TFTP" inactiu "Desactivado" dvelazquez-tftp "" /dvelazquez/gestio/gestio_tftp.cgi tftp
+	fi
+
+	IFS='|' read -r st res desde hab <<< "$(fnc_srv_unitat dvelazquez-tftp-auto.path)"
+	if [ "$st" = active ]; then
+		fnc_srv_linia tftp_auto "TFTP: aplicación automática" actiu "Vigila ${TF[c_fitxer_pujada]}: al recibirlo lo comprueba y lo carga" dvelazquez-tftp-auto.path "$desde" /dvelazquez/gestio/gestio_tftp.cgi#configuracio tftp
+	elif [ "$st" = failed ]; then
+		fnc_srv_linia tftp_auto "TFTP: aplicación automática" error "Ha fallado: $(fnc_srv_journal dvelazquez-tftp-auto.path)" dvelazquez-tftp-auto.path "$desde" /dvelazquez/gestio/gestio_tftp.cgi#registre tftp
+	elif [ "${TF[c_pujada]}" = 1 ] && [ "${TF[c_autoaplica]}" = 1 ] && [ "${TF[actiu]}" = 1 ]; then
+		fnc_srv_linia tftp_auto "TFTP: aplicación automática" error "Activada y el TFTP en marcha, pero no vigila el archivo: pulsa Reiniciar servidor" dvelazquez-tftp-auto.path "" /dvelazquez/gestio/gestio_tftp.cgi#configuracio tftp
+	else
+		fnc_srv_linia tftp_auto "TFTP: aplicación automática" inactiu "$([ "${TF[c_autoaplica]}" = 1 ] && echo "Arranca con el servidor TFTP" || echo "Desactivada")" dvelazquez-tftp-auto.path "" /dvelazquez/gestio/gestio_tftp.cgi#configuracio tftp
+	fi
+
+	IFS='|' read -r st res desde hab <<< "$(fnc_srv_unitat dvelazquez-tftp-switch)"
+	if [ "$st" = active ]; then
+		fnc_srv_linia tftp_switch "TFTP: copia de un switch" actiu "Copia en curso: recibe la configuración de un switch" dvelazquez-tftp-switch "$desde" /dvelazquez/gestio/gestio_tftp.cgi#switch tftp
+	elif [ "$st" = failed ]; then
+		fnc_srv_linia tftp_switch "TFTP: copia de un switch" error "Ha fallado: $(fnc_srv_journal dvelazquez-tftp-switch)" dvelazquez-tftp-switch "$desde" /dvelazquez/gestio/gestio_tftp.cgi#switch tftp
+	else
+		fnc_srv_linia tftp_switch "TFTP: copia de un switch" inactiu "Solo está en marcha mientras se copia un switch" dvelazquez-tftp-switch "" /dvelazquez/gestio/gestio_tftp.cgi#switch tftp
+	fi
+
+	# ---- Sistema
+	IFS='|' read -r st res desde hab <<< "$(fnc_srv_unitat dvelazquez_srv)"
+	case "$st" in
+	active) fnc_srv_linia srv "Servicio dvelazquez_srv" actiu "Recibe las órdenes de la web y del CLI (puerto 1234)" dvelazquez_srv "$desde" /dvelazquez/debug/debug.cgi sistema ;;
+	failed) fnc_srv_linia srv "Servicio dvelazquez_srv" error "Ha fallado: $(fnc_srv_journal dvelazquez_srv)" dvelazquez_srv "$desde" /dvelazquez/debug/debug.cgi sistema ;;
+	*) fnc_srv_linia srv "Servicio dvelazquez_srv" error "Parado: sin él la web no puede cambiar nada (sudo systemctl start dvelazquez_srv)" dvelazquez_srv "$desde" /dvelazquez/debug/debug.cgi sistema ;;
+	esac
+
+	IFS='|' read -r st res desde hab <<< "$(fnc_srv_unitat dvelazquez-arranque)"
+	if [ "$st" = failed ] || { [ -n "$res" ] && [ "$res" != success ]; }; then
+		fnc_srv_linia arranque "Arranque al encender (dvelazquez-arranque)" error "El último arranque falló: $(fnc_srv_journal dvelazquez-arranque 3)" dvelazquez-arranque "$desde" /dvelazquez/debug/debug.cgi sistema
+	elif [ "$hab" = enabled ]; then
+		fnc_srv_linia arranque "Arranque al encender (dvelazquez-arranque)" actiu "Habilitado: al encender el PC carga la configuración guardada y arranca el router$([ "$st" = active ] && echo " (último arranque correcto)")" dvelazquez-arranque "$desde" /dvelazquez/debug/debug.cgi sistema
+	else
+		fnc_srv_linia arranque "Arranque al encender (dvelazquez-arranque)" error "No está habilitado: al encender el PC el router no arrancará solo (sudo bash install/install_dvz -s)" dvelazquez-arranque "" /dvelazquez/debug/debug.cgi sistema
+	fi
+
+	IFS='|' read -r st res desde hab <<< "$(fnc_srv_unitat apache2)"
+	case "$st" in
+	active) fnc_srv_linia apache "Web de administración (Apache)" actiu "HTTPS · $([ "$hab" = enabled ] && echo "arranca al encender" || echo "no arranca al encender")" apache2 "$desde" "" sistema ;;
+	failed) fnc_srv_linia apache "Web de administración (Apache)" error "Ha fallado: $(fnc_srv_journal apache2)" apache2 "$desde" "" sistema ;;
+	*) fnc_srv_linia apache "Web de administración (Apache)" error "Parado" apache2 "$desde" "" sistema ;;
+	esac
+
+	# Programas que pueden interferir: lo correcto es que estén parados mientras el router funciona
+	IFS='|' read -r st res desde hab <<< "$(fnc_srv_unitat NetworkManager)"
+	if [ "$st" = active ] && [ "$(cat /proc/sys/net/ipv6/conf/all/disable_ipv6 2>/dev/null)" = 1 ]; then
+		fnc_srv_linia nm "NetworkManager" error "En marcha con la WAN iniciada: puede cambiar las interfaces del router. Reinicia la WAN (lo para)" NetworkManager "$desde" /dvelazquez/wan/wan.cgi sistema
+	elif [ "$st" = active ]; then
+		fnc_srv_linia nm "NetworkManager" actiu "En marcha: DVelázquez lo para al iniciar la WAN" NetworkManager "$desde" /dvelazquez/wan/wan.cgi sistema
+	elif [ "$st" = failed ]; then
+		fnc_srv_linia nm "NetworkManager" error "Ha fallado: $(fnc_srv_journal NetworkManager)" NetworkManager "$desde" /dvelazquez/wan/wan.cgi sistema
+	else
+		fnc_srv_linia nm "NetworkManager" inactiu "Parado (correcto: la red la lleva DVelázquez)" NetworkManager "$desde" /dvelazquez/wan/wan.cgi sistema
+	fi
+
+	IFS='|' read -r st res desde hab <<< "$(fnc_srv_unitat tftpd-hpa)"
+	if [ "$st" = active ]; then
+		fnc_srv_linia tftpd "TFTP del sistema (tftpd-hpa)" error "En marcha: ocupa el puerto 69 que usa DVelázquez (sudo systemctl disable --now tftpd-hpa)" tftpd-hpa "$desde" /dvelazquez/gestio/gestio_tftp.cgi sistema
+	elif [ "$st" = failed ]; then
+		fnc_srv_linia tftpd "TFTP del sistema (tftpd-hpa)" error "Ha fallado (debería estar desactivado): $(fnc_srv_journal tftpd-hpa)" tftpd-hpa "$desde" /dvelazquez/gestio/gestio_tftp.cgi sistema
+	else
+		fnc_srv_linia tftpd "TFTP del sistema (tftpd-hpa)" inactiu "Desactivado (correcto: DVelázquez arranca el suyo)" tftpd-hpa "$desde" /dvelazquez/gestio/gestio_tftp.cgi sistema
+	fi
+}

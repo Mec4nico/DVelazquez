@@ -522,7 +522,7 @@ fnc_config_importar() {
 ###  MAIN
 ######################################################################
 
-MSG="Error: opción desconocida, falta [ guardar | estat | arrencar | exportar | importar | fabrica | diagnosi ]"
+MSG="Error: opción desconocida, falta [ guardar | estat | arrencar | exportar | importar | fabrica | diagnosi | serveis ]"
 
 # Configuración de fábrica y diagnóstico
 source "$DIR_CONFIG/config_fabrica"
@@ -549,6 +549,11 @@ fabrica)
 diagnosi)
 	# diagnosi [reparar | auto]: nivel|código|reparable|texto (y reparat|código|texto)
 	fnc_diagnosi "$2"
+	;;
+serveis)
+	# Estado de cada servicio (página Inicio → Servicios)
+	source "$DIR_CONFIG/serveis"
+	fnc_serveis
 	;;
 *)
 	echo "$MSG"

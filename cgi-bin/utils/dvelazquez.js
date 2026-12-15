@@ -41,6 +41,44 @@
     });
   }
 
+  /* ---------- Inicio → Servicios: filtro, actualización y puntos del menú ---------- */
+  function initServeis() {
+    var items = $all(".srv-item");
+    if (!items.length) return;
+    // Puntos de color del menú de la izquierda (otro marco de la misma web)
+    try {
+      var menu = window.top.frames["menu"] && window.top.frames["menu"].document;
+      if (menu) {
+        items.forEach(function (it) {
+          var p = menu.querySelector("#nav-" + it.id + " .srv-punt");
+          if (p) p.className = "srv-punt srv-" + it.getAttribute("data-estat");
+        });
+      }
+    } catch (e) { /* sin marcos */ }
+    // Filtro: clic en Activos / Inactivos / Con error (otra vez: todos)
+    var filtre = "";
+    $all(".srv-tile[data-filtre]").forEach(function (t) {
+      t.addEventListener("click", function (e) {
+        e.preventDefault();
+        var f = t.getAttribute("data-filtre");
+        filtre = filtre === f ? "" : f;
+        $all(".srv-tile").forEach(function (x) { x.classList.toggle("srv-tile-sel", x.getAttribute("data-filtre") === filtre); });
+        items.forEach(function (it) { it.hidden = !!filtre && it.getAttribute("data-estat") !== filtre; });
+        $all(".srv-grup").forEach(function (g) { g.hidden = !g.querySelector(".srv-item:not([hidden])"); });
+      });
+    });
+    // Actualizar cada 15 s (se recuerda mientras dure la sesión)
+    var auto = document.getElementById("srv-auto");
+    if (auto) {
+      auto.checked = sessionStorage.getItem("srv-auto") === "1";
+      auto.addEventListener("change", function () {
+        sessionStorage.setItem("srv-auto", auto.checked ? "1" : "0");
+        if (auto.checked) setTimeout(function () { location.reload(); }, 15000);
+      });
+      if (auto.checked) setTimeout(function () { if (auto.checked) location.reload(); }, 15000);
+    }
+  }
+
   /* ---------- Formularios que tardan (data-espera): el botón dice qué pasa ---------- */
   function initEspera() {
     $all("form[data-espera]").forEach(function (f) {
@@ -716,5 +754,6 @@
     initTerminal();
     initFw();
     initEspera();
+    initServeis();
   });
 })();

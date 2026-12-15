@@ -74,7 +74,7 @@ Para volver a ella: **☰ → Configuración de fábrica** (solo `admin`, enseñ
 
 #### Diagnóstico
 
-El **Panel** (INICIO) muestra el diagnóstico arriba del todo: **todo correcto** o una lista de errores y avisos, con el botón **Reparar automáticamente** si alguno se puede arreglar solo. Lo que comprueba:
+El **Panel General** (INICIO) muestra el diagnóstico arriba del todo: **todo correcto** o una lista de errores y avisos, con el botón **Reparar automáticamente** si alguno se puede arreglar solo. Lo que comprueba:
 
 | Problema | ¿Se repara solo? |
 |---|---|
@@ -407,7 +407,7 @@ Detalles:
 - `scripts/gestio/vpn.conf` (opciones y clientes, sin claves privadas) entra en **Guardar Config** y en el paquete del TFTP. Las **claves privadas** están en `/etc/dvelazquez/wireguard` (solo root): no salen en el paquete ni en el DEBUG-LOG (la orden que da el archivo o el QR de un cliente se registra, su respuesta no).
 - Si la red de la VPN pisa una VLAN, el **Diagnóstico** del Panel lo dice.
 
-En el **Panel**, la tarjeta **VPN** (después de la del Firewall) dice si está activa, en qué puerto escucha y cuántos clientes hay activos y conectados.
+En el **Panel General**, la tarjeta **VPN** (después de la del Firewall) dice si está activa, en qué puerto escucha y cuántos clientes hay activos y conectados.
 
 Por consola: `gestio vpn mostrar | guardar clave=valor... | activar | desactivar | estat | clients | requisits | ippublica | claus` y `gestio vpn client afegir|modificar nom=... | esborrar|activar|desactivar|claus|oblida|config|qr <nombre> | clau <nombre> <clave_pública>`.
 
@@ -419,7 +419,7 @@ La pestaña **FIREWALL** (entre LAN y GESTIÓN) muestra el cortafuegos del route
 - **Tablas cargadas**: cada tabla con sus cadenas y reglas y quién la gestiona (la NAT de **Enrutar** y la del **TFTP** las pone iptables; la de la **VPN**, `inet dvelazquez_vpn`, DVelázquez).
 - **Reglas activas**: lo que hay cargado en el kernel (`nft list ruleset`), entero o tabla a tabla.
 
-Arriba del todo está el **estado del firewall** con su botón **Activar / Desactivar**. Desactivado, el router deja pasar todo, como un Linux sin cortafuegos: no se aplican las listas ni el bloqueo automático y no se apunta quién se conecta (las listas se guardan y vuelven al activarlo). Solo afecta al firewall de DVelázquez: la NAT de Enrutar y los cortafuegos de la VPN y del TFTP siguen. El estado se guarda con Guardar Config y se ve también en el **Panel**, en la tarjeta **Firewall** junto a la de LAN. El resto de la página solo consulta. Desde el CLI: `firewall estat`, `firewall activar | desactivar`, `firewall taules`, `firewall regles [familia tabla]`.
+Arriba del todo está el **estado del firewall** con su botón **Activar / Desactivar**. Desactivado, el router deja pasar todo, como un Linux sin cortafuegos: no se aplican las listas ni el bloqueo automático y no se apunta quién se conecta (las listas se guardan y vuelven al activarlo). Solo afecta al firewall de DVelázquez: la NAT de Enrutar y los cortafuegos de la VPN y del TFTP siguen. El estado se guarda con Guardar Config y se ve también en el **Panel General**, en la tarjeta **Firewall** junto a la de LAN. El resto de la página solo consulta. Desde el CLI: `firewall estat`, `firewall activar | desactivar`, `firewall taules`, `firewall regles [familia tabla]`.
 
 **Firewall → Conexiones** (en el menú de la izquierda) enseña quién está haciendo peticiones y deja bloquearlo:
 
@@ -455,6 +455,20 @@ Comprueba con `ping 10.0.1.1` (router) y `ping 8.8.8.8` (Internet).
 | Línea de comandos | `bash /usr/local/DVelazquez/system/client_dvelazquez` → `wan estat`, `lan estat`, `help`… |
 | Ver el log desde la consola | `sudo tail -f /var/log/dvelazquez/debug.log` |
 | Actualizar | `cd DVelazquez && git pull && sudo bash install/install_dvz` (si lo clonaste antes con el nombre antiguo, la carpeta se llama `JSBach`). Se conservan la configuración en uso y la guardada (VLANs, puertos, WAN, bridge, DHCP) y los usuarios. Al actualizar desde una versión sin **Guardar Config**, la configuración actual queda guardada automáticamente. Si estaba instalado con el nombre anterior (**JSBach**, `/usr/local/JSBach`), el instalador lo migra: para el router, quita los servicios `jsbach_*` y el sitio web antiguo, pasa los datos a `/usr/local/DVelazquez`, `/etc/dvelazquez`, `/var/log/dvelazquez` y `/var/lib/dvelazquez` (configuración en uso y guardada, usuarios, certificado y registro de la instalación) y vuelve a arrancar el router como estaba. La web pasa a `https://<router>/dvelazquez/` (la raíz redirige sola). |
+
+### Servicios: qué está en marcha y qué ha fallado
+
+En **INICIO**, debajo de **Panel General**, está **Servicios**. El menú de la izquierda tiene un acceso por servicio con un punto de color (verde **activo**, gris **inactivo**, rojo **error**), y la página los enseña todos con su estado, el motivo, la unidad de systemd y desde cuándo, y un botón **Abrir** que lleva a su página. Arriba, el resumen (Activos / Inactivos / Con error: al pulsarlo filtra) y **Actualizar cada 15 s** para tenerlo vigilado.
+
+| Grupo | Servicios |
+|---|---|
+| Panel General (mismo orden) | Internet (WAN), Enrutamiento, LAN, Firewall, VPN |
+| Red | Cliente DHCP de la WAN (`dhcpcd`), Bloqueo automático del firewall, Servidor DHCP de la LAN (`dvelazquez-dhcp`) |
+| Gestión interna · TFTP | Servidor TFTP (`dvelazquez-tftp`), aplicación automática (`dvelazquez-tftp-auto.path`), TFTP de la copia de un switch (`dvelazquez-tftp-switch`) |
+| Sistema | `dvelazquez_srv`, arranque al encender (`dvelazquez-arranque`), Apache, NetworkManager y el `tftpd-hpa` del sistema (estos dos deben estar parados mientras el router funciona) |
+
+**Error** quiere decir que ha fallado o que debería estar en marcha y no lo está (por ejemplo, el TFTP activado con la LAN en marcha pero sin servidor, la WAN iniciada sin conexión, o NetworkManager en marcha con la WAN iniciada); el motivo sale debajo, con las últimas líneas del registro si es una unidad de systemd. **Inactivo** es que está parado porque no hace falta. Por consola: `config serveis` (`id|nombre|estado|detalle|unidad|desde|enlace|grupo`).
+
 
 ### Administrar desde otro equipo
 

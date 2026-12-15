@@ -13,6 +13,14 @@ Cada versión tiene su etiqueta git `v<versión>`. Las versiones publicadas ante
 
 ---
 
+## 0.18.0 — 2026-12-15
+
+- **INICIO → Servicios** (nuevo, debajo del Panel, que pasa a llamarse **Panel General**): un acceso por servicio en el menú de la izquierda con un punto de color (verde activo, gris inactivo, rojo error) y una página con todos: estado, motivo, unidad de systemd, desde cuándo y botón **Abrir**. Resumen Activos / Inactivos / Con error (filtra al pulsarlo), aviso arriba de los que tienen error y **Actualizar cada 15 s**.
+- Servicios: primero los del Panel General en el mismo orden (WAN, Enrutamiento, LAN, Firewall, VPN) y después el cliente DHCP de la WAN, el bloqueo automático, el servidor DHCP de la LAN, el servidor TFTP, su aplicación automática, el TFTP de la copia de un switch, `dvelazquez_srv`, el arranque al encender, Apache, NetworkManager y el `tftpd-hpa` del sistema.
+- **Error** detecta lo que ha fallado (unidad *failed*, con las últimas líneas de su registro) y lo que debería estar en marcha y no lo está (TFTP o DHCP activados con la LAN en marcha, WAN iniciada sin conexión o sin `dhcpcd`, LAN a medias, enrutamiento a medias, firewall sin cargar, VPN activada sin arrancar, NetworkManager o `tftpd-hpa` molestando).
+- CLI: `config serveis` (consulta).
+- Pruebas: sección 8j.
+
 ## 0.17.0 — 2026-12-15
 
 - **Gestión → TFTP → Copia de un switch TP-Link Omada (SG2210MP)**: formulario con la IP, el usuario y la contraseña del switch (SSH o Telnet; puerto y contraseña de enable opcionales). El router entra en el CLI del switch, le ordena `copy startup-config tftp` (y antes, si se marca, `copy running-config startup-config`) y guarda la copia; la lista **Copias guardadas en el router** permite **descargarla** al equipo o borrarla (se guardan las 30 últimas).
