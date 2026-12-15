@@ -29,6 +29,9 @@ LOG_LINIES_SORTIDA=40           # líneas de salida que se guardan por comando
 # Órdenes cuya respuesta lleva claves (configuración y QR de un cliente de la
 # VPN, copia de la configuración de un switch): la orden se registra, la respuesta no
 LOG_SECRET='^gestio (vpn client (config|qr)|tftp switch veure) '
+# Monitor → Tráfico: respuestas grandes que la web pide cada pocos segundos
+# (velocidad ahora y series de las gráficas): la orden se registra, la respuesta no
+LOG_DADES='^monitor trafic (ara|serie|top|dades)( |$)'
 
 # Comandos de Linux que se registran
 DVELAZQUEZ_COMANDES_LOG="ip bridge iptables sysctl sqlite3 dhcpcd nmcli resolvectl systemctl systemd-run ping"
@@ -89,7 +92,7 @@ fnc_debug_comanda() {
 
 # Consulta (solo lee) o acción (cambia algo)
 fnc_debug_classe() {
-	local consulta=' (estat|mostrar|prompt|help|pla|concessions|reserves|fitxers|registre|comprovar|taules|regles|diagnosi|clients|requisits|ippublica|vistes|llistes|copies|serveis) ' bridge='^lan bridge (ports|interficies|fdb)'
+	local consulta=' (estat|mostrar|prompt|help|pla|concessions|reserves|fitxers|registre|comprovar|taules|regles|diagnosi|clients|requisits|ippublica|vistes|llistes|copies|serveis|ara|serie|top|dades) ' bridge='^lan bridge (ports|interficies|fdb)'
 	if [[ "$1" =~ $LOG_SECRET ]]; then
 		echo C
 	elif [[ " $1 " =~ \ (reparar|auto)\  ]]; then
@@ -140,6 +143,8 @@ fnc_debug_executa() {
 	cat "$out"
 	if [[ "$ordre" =~ $LOG_SECRET ]]; then
 		fnc_debug_escriu RES "" "[respuesta no registrada: contiene claves ($(wc -l < "$out") líneas)]"
+	elif [[ "$ordre" =~ $LOG_DADES ]]; then
+		fnc_debug_escriu RES "" "[respuesta no registrada: datos de las gráficas ($(wc -l < "$out") líneas)]"
 	else
 		fnc_debug_fitxer RES "" "$out"
 	fi

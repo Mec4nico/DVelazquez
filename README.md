@@ -142,7 +142,7 @@ DVelázquez convierte un PC con Ubuntu 24.04 y varias tarjetas de red en un rout
 - **Web** de administración por **HTTPS** con página de login y usuarios.
 - **Firewall**: cortafuegos con **nftables**: consulta del motor, las tablas y las reglas cargadas, y **Conexiones**, un mapa de las IPs que hacen peticiones al router con listas para bloquearlas o marcarlas de confianza y bloqueo automático de escaneos.
 - **Gestión**: servicios del propio router: el **TFTP** para bajar y subir la configuración (solo desde la VLAN Admin) y copiar la de un switch TP-Link Omada, una **VPN WireGuard** para entrar a la red desde Internet y **DNS dinámico** (DuckDNS) para tener un nombre fijo.
-- **Monitor**: lo que pasa en la red: **inventario de equipos** (todos los equipos vistos en la LAN, con su VLAN, puerto, IP, nombre y fabricante) y aviso de los **equipos nuevos**.
+- **Monitor**: lo que pasa en la red: **inventario de equipos** (todos los equipos vistos en la LAN, con su VLAN, puerto, IP, nombre y fabricante), aviso de los **equipos nuevos** y gráficas de **tráfico por equipo y por VLAN** (ahora, 24 horas y 7 días).
 - **DEBUG-LOG**: terminal en la web con todos los comandos que ejecuta el router.
 - **Modo oscuro**: interruptor sol / luna en la barra superior.
 
@@ -467,6 +467,24 @@ Cómo funciona:
 - Sale en **INICIO → Servicios** (grupo Monitor).
 
 Por consola: `monitor equips mostrar [nous] | recollir | aprovar <mac|tots> | oblidar <mac> | etiqueta <mac> [<texto %XX>] | estat | aplicar | aturar`.
+### Paso 8f — Monitor → Tráfico por equipo y por VLAN
+
+La pestaña **MONITOR** (antes de DEBUG-LOG) enseña **quién está usando la conexión**, como el *Torch* de MikroTik o el *Traffic Graph* de pfSense. No hay que configurar nada: arranca sola con **Enrutar**.
+
+- **Ahora**: velocidad de Internet (bajada y subida), cuántos equipos están usando la red, cada VLAN con dos barras (bajada / subida) y los equipos que más usan en este momento, con su nombre si lo sabe el DHCP. Se actualiza cada 5 s (**En vivo**; se para con la pestaña escondida).
+- **Internet y VLANs** (periodo: última hora, 24 horas o 7 días): una gráfica de Internet (bajada y subida) y dos de las VLANs (lo que va hacia cada VLAN y lo que sale de ella). Al pasar el ratón (o con el teclado: flechas) se ven todos los valores de esa hora; **Ver los datos en una tabla** da lo mismo sin gráfica. Las horas en las que no se recogió nada salen como un hueco, no como cero.
+- **Equipos que más usan**: los 10 que más han movido en el periodo, con VLAN, total bajado y subido y una mini gráfica; con un clic se abre la gráfica de ese equipo.
+- **Estado y datos**: última recogida, desde cuándo hay datos, tamaño de la base de datos, **Activar / Desactivar**, **Recoger ahora** y **Borrar los datos guardados**.
+
+Velocidades en bits por segundo (kbit/s, Mbit/s) y totales en bytes (MB, GB). Bajada = lo que recibe el equipo o la VLAN; subida = lo que envía. El tráfico entre dos VLANs cuenta como subida de una y bajada de la otra; el que va al propio router (la web, el DNS) no cuenta.
+
+Cómo funciona:
+- Cuenta con **nftables** en una tabla propia, `inet dvelazquez_trafic`, que no toca la del firewall (`inet dvelazquez`) ni la NAT de iptables: una cadena en el gancho *forward* (prioridad 50, después del firewall: solo cuenta lo que de verdad pasa) apunta cada paquete en conjuntos dinámicos con contador por interfaz (VLANs y WAN) y por IP de la LAN (interfaces `br*` y la de la VPN). Las IPs aún son las de la LAN: la NAT se hace después.
+- Un temporizador (`dvelazquez-trafic.timer`) lee los contadores **cada 60 s** y guarda la diferencia en SQLite (`/var/lib/dvelazquez/trafic/trafic.db`): puntos de **1 minuto durante 24 h** y de **15 minutos durante 7 días** (lo más antiguo se borra solo; unos pocos MB). Si los contadores vuelven a cero (al reiniciar Enrutar) lo detecta y no salen picos falsos.
+- **Iniciar Enrutar** lo arranca y **detenerlo** lo para (hace una última recogida y borra la tabla; los datos guardados se quedan). Desactivarlo se apunta en `/var/lib/dvelazquez/trafic/desactivat`: no es configuración del router (no va en Guardar Config ni en el paquete del TFTP).
+- Sale en **INICIO → Servicios** (grupo Monitor).
+
+Por consola: `monitor trafic estat | activar | desactivar | recollir | ara | serie <total|interfaz|VID|IP> <1h|24h|7d> | top <n> <1h|24h|7d> | buidar`.
 
 ### Paso 9 — Conectar equipos
 
@@ -501,7 +519,7 @@ En **INICIO**, debajo de **Panel General**, está **Servicios**. El menú de la 
 | Panel General (mismo orden) | Internet (WAN), Enrutamiento, LAN, Firewall, VPN |
 | Red | Cliente DHCP de la WAN (`dhcpcd`), Bloqueo automático del firewall, Servidor DHCP de la LAN (`dvelazquez-dhcp`) |
 | Gestión interna | Servidor TFTP (`dvelazquez-tftp`), aplicación automática (`dvelazquez-tftp-auto.path`), TFTP de la copia de un switch (`dvelazquez-tftp-switch`), DNS dinámico (`dvelazquez-ddns.timer`) |
-| Monitor | Inventario de equipos (`dvelazquez-equips.timer`) |
+| Monitor | Inventario de equipos (`dvelazquez-equips.timer`), tráfico por equipo y por VLAN (`dvelazquez-trafic.timer`) |
 | Sistema | `dvelazquez_srv`, arranque al encender (`dvelazquez-arranque`), Apache, NetworkManager y el `tftpd-hpa` del sistema (estos dos deben estar parados mientras el router funciona) |
 
 **Error** quiere decir que ha fallado o que debería estar en marcha y no lo está (por ejemplo, el TFTP activado con la LAN en marcha pero sin servidor, la WAN iniciada sin conexión, o NetworkManager en marcha con la WAN iniciada); el motivo sale debajo, con las últimas líneas del registro si es una unidad de systemd. **Inactivo** es que está parado porque no hace falta. Por consola: `config serveis` (`id|nombre|estado|detalle|unidad|desde|enlace|grupo`).

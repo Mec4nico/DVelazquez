@@ -1,0 +1,301 @@
+#!/bin/bash
+
+######################################################################
+###  Monitor → Tráfico por equipo y por VLAN
+######################################################################
+#
+# Quién está usando la conexión ahora y en las últimas 24 h / 7 días: por
+# equipo de la LAN (IP) y por VLAN (interfaz bridge), subida y bajada por
+# separado. Como el Torch de MikroTik o el Traffic Graph de pfSense.
+#
+# Cómo cuenta: tabla nftables propia "inet dvelazquez_trafic" (no toca la del
+# firewall, "inet dvelazquez", ni la NAT de iptables de Enrutar). Una cadena en
+# el gancho forward con prioridad 50 (después del firewall, que descarta en
+# -10: solo se cuenta lo que de verdad pasa) que apunta cada paquete en cuatro
+# conjuntos dinámicos con contador (bytes):
+#   if_entra  interfaz por la que entra      if_surt   interfaz por la que sale
+#   ip_puja   IP de origen . interfaz        ip_baixa  IP de destino . interfaz
+#             (solo las de la LAN: br* y la VPN)
+# El origen y el destino aún son las IPs de la LAN: la NAT se hace después, en
+# postrouting. Lo que entra y sale por la WAN es el total de Internet.
+#
+# Recogida: temporizador dvelazquez-trafic (systemd-run, cada 60 s) que lee los
+# contadores (nft -j), calcula lo que ha pasado desde la lectura anterior
+# (aguanta que los contadores vuelvan a cero) y lo guarda en SQLite
+# (/var/lib/dvelazquez/trafic/trafic.db): puntos de 1 minuto durante 24 h y de
+# 15 minutos durante 7 días. Lo hace monitor_trafic.py (Python 3).
+#
+# Va con el Enrutamiento: sin reenvío no pasa tráfico por el router.
+# "enrutar iniciar" lo arranca y "enrutar aturar" lo para (y borra la tabla;
+# los datos guardados se quedan). Se puede desactivar: queda apuntado en
+# /var/lib/dvelazquez/trafic/desactivat (no es configuración del router: no va
+# en Guardar Config ni en el paquete del TFTP).
+#
+# Órdenes (monitor trafic ...):
+#   estat                         clave|valor del estado
+#   activar | desactivar          enciende / apaga la recogida
+#   aplicar                       arranca o para según si está activado y el enrutamiento
+#   aturar                        última recogida, para el temporizador y borra la tabla
+#   recollir                      recoge ahora (lo hace el temporizador cada minuto)
+#   ara                           velocidad ahora (desde la consulta anterior):
+#                                   t|epoch  dt|segundos  tot|subida_bps|bajada_bps
+#                                   if|interfaz|subida_bps|bajada_bps
+#                                   ip|ip|interfaz|subida_bps|bajada_bps|nombre
+#   serie <clau> <periode>        bytes por punto: pas|, des|, fins|, t|segundos_con_datos|subida|bajada, suma|
+#                                 clau: total | <interfaz> (br0.10, wg0) | <VID> (= br0.<VID>) | <IP>
+#                                 periode: 1h (puntos de 1 min) | 24h (5 min) | 7d (30 min)
+#   top <n> <periode>             equipos que más han movido: ip|interfaz|subida|bajada|nombre
+#   dades <periode> [n]           todo lo que pinta la web (series de Internet, de cada
+#                                 interfaz y de los n equipos que más han movido)
+#   buidar                        borra los datos guardados
+
+TRAFIC_TAULA="inet dvelazquez_trafic"
+TRAFIC_UNITAT="dvelazquez-trafic"
+TRAFIC_INTERVAL=60
+TRAFIC_DIR_DADES="${TRAFIC_DIR_DADES:-/var/lib/dvelazquez/trafic}"
+TRAFIC_BD="$TRAFIC_DIR_DADES/trafic.db"
+TRAFIC_DESACTIVAT="$TRAFIC_DIR_DADES/desactivat"
+TRAFIC_DIR_RUN="/run/dvelazquez/trafic"
+TRAFIC_ESTAT="$TRAFIC_DIR_RUN/estat.json"
+TRAFIC_ARA="$TRAFIC_DIR_RUN/ara.json"
+TRAFIC_PY="$DIR_SCRIPTS/monitor/monitor_trafic.py"
+TRAFIC_LEASES="/var/lib/dvelazquez/dhcp.leases"
+TRAFIC_MIDA_IPS=4096             # equipos que caben en cada conjunto de nftables
+TRAFIC_RE_IFC='^[A-Za-z0-9_.-]{1,15}$'
+
+######################################################################
+###  Ayudantes
+######################################################################
+
+fnc_trafic_wan() {
+	local w
+	w=$(sed -n 's/^WAN_INT=["]\{0,1\}\([^"]*\)["]\{0,1\}$/\1/p' "$DIR_WAN/wan.conf" 2>/dev/null | tail -n 1)
+	[[ "$w" =~ $TRAFIC_RE_IFC ]] && echo "$w"
+}
+
+# Interfaz de la VPN (si la hay): sus clientes también son equipos de la red
+fnc_trafic_vpn_if() {
+	local v
+	v=$(cat /run/dvelazquez/vpn_if 2>/dev/null)
+	[ -n "$v" ] || v=$(sed -n 's/^VPN_INTERFICIE=//p' "$DIR_SCRIPTS/gestio/vpn.conf" 2>/dev/null | tail -n 1)
+	[[ "$v" =~ $TRAFIC_RE_IFC ]] && [[ "$v" != br* ]] && echo "$v"
+}
+
+fnc_trafic_py() {
+	TRAFIC_WAN="$(fnc_trafic_wan)" TRAFIC_VPN_CONF="$DIR_SCRIPTS/gestio/vpn.conf" \
+		python3 -I "$TRAFIC_PY" "$@"
+}
+
+fnc_trafic_carregada() {
+	command nft list table $TRAFIC_TAULA >/dev/null 2>&1
+}
+
+fnc_trafic_configurat() {
+	[ ! -e "$TRAFIC_DESACTIVAT" ]
+}
+
+fnc_trafic_enrutant() {
+	[ "$("$DIR_ENRUTAR/enrutar" estat 2>/dev/null | head -n 1)" = "$ACTIVAT" ]
+}
+
+fnc_trafic_actiu() {
+	command systemctl is-active --quiet "$TRAFIC_UNITAT.timer"
+}
+
+# Guion de nft: crea (o pone al día) la tabla. Si ya existe se conservan los
+# conjuntos y sus contadores; solo se vuelven a escribir las reglas
+fnc_trafic_script() {
+	local vpn="$1" s set clau
+	echo "add table $TRAFIC_TAULA { comment \"DVelazquez: contadores de trafico por equipo y por VLAN (Monitor)\"; }"
+	echo "add set $TRAFIC_TAULA if_entra { typeof iifname; flags dynamic,timeout; timeout 1h; size 256; counter; }"
+	echo "add set $TRAFIC_TAULA if_surt { typeof oifname; flags dynamic,timeout; timeout 1h; size 256; counter; }"
+	echo "add set $TRAFIC_TAULA ip_puja { typeof ip saddr . iifname; flags dynamic,timeout; timeout 1h; size $TRAFIC_MIDA_IPS; counter; }"
+	echo "add set $TRAFIC_TAULA ip_baixa { typeof ip daddr . oifname; flags dynamic,timeout; timeout 1h; size $TRAFIC_MIDA_IPS; counter; }"
+	echo "add chain $TRAFIC_TAULA compta { type filter hook forward priority 50; policy accept; }"
+	echo "flush chain $TRAFIC_TAULA compta"
+	echo "add rule $TRAFIC_TAULA compta update @if_entra { iifname } comment \"por interfaz (entra)\""
+	echo "add rule $TRAFIC_TAULA compta update @if_surt { oifname } comment \"por interfaz (sale)\""
+	for s in "br*" $vpn; do
+		echo "add rule $TRAFIC_TAULA compta iifname \"$s\" update @ip_puja { ip saddr . iifname } comment \"por equipo (subida)\""
+		echo "add rule $TRAFIC_TAULA compta oifname \"$s\" update @ip_baixa { ip daddr . oifname } comment \"por equipo (bajada)\""
+	done
+}
+
+fnc_trafic_atura_temporitzador() {
+	systemctl stop "$TRAFIC_UNITAT.timer" "$TRAFIC_UNITAT.service" 2>/dev/null
+	systemctl reset-failed "$TRAFIC_UNITAT.timer" "$TRAFIC_UNITAT.service" 2>/dev/null
+	return 0
+}
+
+######################################################################
+###  Arrancar / parar
+######################################################################
+
+fnc_trafic_aplicar() {
+	local script err nova=0
+	if ! fnc_trafic_configurat; then
+		fnc_trafic_aturar >/dev/null
+		echo "Tráfico: desactivado"
+		return 0
+	fi
+	if ! fnc_trafic_enrutant; then
+		fnc_trafic_aturar >/dev/null
+		echo "Tráfico: arrancará al iniciar el enrutamiento"
+		return 0
+	fi
+	command -v nft >/dev/null || { echo "Error: falta nftables (paquete nftables)"; return 1; }
+	command -v python3 >/dev/null || { echo "Error: falta python3 (sudo bash install/install_dvz -a)"; return 1; }
+	mkdir -p "$TRAFIC_DIR_DADES" "$TRAFIC_DIR_RUN"
+	chmod 750 "$TRAFIC_DIR_DADES" "$TRAFIC_DIR_RUN"
+	fnc_trafic_carregada || nova=1
+	script=$(fnc_trafic_script "$(fnc_trafic_vpn_if)")
+	if ! err=$(command nft -c -f - <<< "$script" 2>&1); then
+		echo "Error: nftables no acepta los contadores de tráfico: $(head -n 1 <<< "$err")"
+		return 1
+	fi
+	command nft -f - <<< "$script" || { echo "Error: no se ha podido cargar la tabla de contadores"; return 1; }
+	# Tabla nueva: lo que cuente a partir de ahora es tráfico nuevo
+	if [ "$nova" = 1 ] || [ ! -f "$TRAFIC_ESTAT" ]; then
+		command nft -j list table $TRAFIC_TAULA 2>/dev/null | fnc_trafic_py base "$TRAFIC_ESTAT" >/dev/null
+		rm -f "$TRAFIC_ARA"
+	fi
+	if ! fnc_trafic_actiu; then
+		fnc_trafic_atura_temporitzador
+		systemd-run --quiet --unit="$TRAFIC_UNITAT" \
+			--description="DVelázquez: tráfico por equipo y por VLAN (recoge los contadores)" \
+			--on-active="${TRAFIC_INTERVAL}s" --on-unit-active="${TRAFIC_INTERVAL}s" --timer-property=AccuracySec=5s \
+			/bin/bash "$DIR_SCRIPTS/monitor/monitor" trafic recollir
+	fi
+	if fnc_trafic_actiu; then
+		echo "OK Tráfico por equipo y por VLAN: contando (recogida cada $TRAFIC_INTERVAL s)"
+	else
+		echo "Error: no ha arrancado el temporizador de la recogida de tráfico"
+		return 1
+	fi
+}
+
+fnc_trafic_aturar() {
+	# Lo contado desde la última recogida no se pierde
+	fnc_trafic_carregada && [ -f "$TRAFIC_ESTAT" ] && fnc_trafic_recollir >/dev/null 2>&1
+	fnc_trafic_atura_temporitzador
+	command nft delete table $TRAFIC_TAULA 2>/dev/null
+	rm -rf "$TRAFIC_DIR_RUN"
+	echo "OK Recogida de tráfico parada (los datos guardados se conservan)"
+}
+
+fnc_trafic_activar() {
+	mkdir -p "$TRAFIC_DIR_DADES"
+	if [ "$1" = 1 ]; then
+		rm -f "$TRAFIC_DESACTIVAT"
+		fnc_trafic_aplicar
+	else
+		touch "$TRAFIC_DESACTIVAT"
+		fnc_trafic_aturar >/dev/null
+		echo "OK Tráfico por equipo y por VLAN desactivado (los datos guardados se conservan)"
+	fi
+}
+
+######################################################################
+###  Recogida y consultas
+######################################################################
+
+fnc_trafic_recollir() {
+	mkdir -p "$TRAFIC_DIR_RUN"
+	exec 8> "$TRAFIC_DIR_RUN/recollir.lock"
+	flock -w 20 8 || { echo "Error: ya hay una recogida en curso"; return 1; }
+	fnc_trafic_carregada || { echo "Error: la tabla de contadores no está cargada (¿enrutamiento parado?)"; return 1; }
+	command nft -j list table $TRAFIC_TAULA 2>/dev/null | fnc_trafic_py recollir "$TRAFIC_BD" "$TRAFIC_ESTAT" "$(fnc_trafic_wan || echo -)"
+}
+
+fnc_trafic_ara() {
+	fnc_trafic_carregada || { echo "Error: la tabla de contadores no está cargada"; return 1; }
+	mkdir -p "$TRAFIC_DIR_RUN"
+	exec 8> "$TRAFIC_DIR_RUN/ara.lock"
+	flock -w 10 8 || { echo "Error: ocupado"; return 1; }
+	command nft -j list table $TRAFIC_TAULA 2>/dev/null | fnc_trafic_py ara "$TRAFIC_ARA" "$TRAFIC_ESTAT" "$TRAFIC_LEASES"
+}
+
+# Clave de la base de datos a partir de lo que se pide: total, IP, VID o interfaz
+fnc_trafic_clau() {
+	if [ "$1" = total ] || [ "$1" = tot ]; then
+		echo tot
+	elif fnc_valida_ip "$1"; then
+		echo "ip:$1"
+	elif [[ "$1" =~ ^[1-9][0-9]{0,3}$ ]] && [ "$1" -le 4094 ]; then
+		echo "if:br0.$1"
+	elif [[ "$1" =~ $TRAFIC_RE_IFC ]] && [[ "$1" =~ [A-Za-z] ]]; then
+		echo "if:$1"
+	else
+		return 1
+	fi
+}
+
+fnc_trafic_periode() {
+	[[ "$1" =~ ^(1h|24h|7d)$ ]]
+}
+
+fnc_trafic_serie() {
+	local clau
+	clau=$(fnc_trafic_clau "$1") || { echo "Error: falta qué: total, una interfaz (br0.10), un VID o una IP"; return 1; }
+	fnc_trafic_periode "${2:-24h}" || { echo "Error: periodo no válido (1h, 24h o 7d)"; return 1; }
+	fnc_trafic_py serie "$TRAFIC_BD" "$clau" "${2:-24h}"
+}
+
+fnc_trafic_top() {
+	local n="${1:-10}" p="${2:-24h}"
+	[[ "$n" =~ ^[1-9][0-9]?$|^100$ ]] || { echo "Error: número de equipos no válido (1-100)"; return 1; }
+	fnc_trafic_periode "$p" || { echo "Error: periodo no válido (1h, 24h o 7d)"; return 1; }
+	fnc_trafic_py top "$TRAFIC_BD" "$n" "$p" "$TRAFIC_LEASES"
+}
+
+fnc_trafic_dades() {
+	local p="${1:-24h}" n="${2:-10}"
+	fnc_trafic_periode "$p" || { echo "Error: periodo no válido (1h, 24h o 7d)"; return 1; }
+	[[ "$n" =~ ^[1-9][0-9]?$ ]] && [ "$n" -le 30 ] || { echo "Error: número de equipos no válido (1-30)"; return 1; }
+	fnc_trafic_py dades "$TRAFIC_BD" "$p" "$n" "$TRAFIC_LEASES"
+}
+
+fnc_trafic_estat() {
+	local st
+	fnc_trafic_actiu && echo "actiu|1" || echo "actiu|0"
+	fnc_trafic_configurat && echo "configurat|1" || echo "configurat|0"
+	fnc_trafic_carregada && echo "taula|1" || echo "taula|0"
+	fnc_trafic_enrutant && echo "enrutar|1" || echo "enrutar|0"
+	st=$(command systemctl show -p ActiveState --value "$TRAFIC_UNITAT.service" 2>/dev/null)
+	echo "servei|${st:-inactive}"
+	echo "interval|$TRAFIC_INTERVAL"
+	echo "wan|$(fnc_trafic_wan)"
+	echo "vpn|$(fnc_trafic_vpn_if)"
+	if command -v python3 >/dev/null; then
+		fnc_trafic_py resum "$TRAFIC_BD" "$TRAFIC_ESTAT"
+	fi
+}
+
+fnc_trafic_buidar() {
+	fnc_trafic_py buidar "$TRAFIC_BD" >/dev/null || { echo "Error: no se han podido borrar los datos"; return 1; }
+	rm -f "$TRAFIC_ARA"
+	echo "OK Datos de tráfico borrados"
+}
+
+######################################################################
+###  Órdenes
+######################################################################
+
+fnc_monitor_trafic() {
+	local ordre="$1"
+	shift
+	case "$ordre" in
+	estat) fnc_trafic_estat ;;
+	activar) fnc_trafic_activar 1 ;;
+	desactivar) fnc_trafic_activar 0 ;;
+	aplicar) fnc_trafic_aplicar ;;
+	aturar) fnc_trafic_aturar ;;
+	recollir) fnc_trafic_recollir ;;
+	ara) fnc_trafic_ara ;;
+	serie) fnc_trafic_serie "$@" ;;
+	top) fnc_trafic_top "$@" ;;
+	dades) fnc_trafic_dades "$@" ;;
+	buidar) fnc_trafic_buidar ;;
+	*) echo "Error: opción desconocida, falta [ estat | activar | desactivar | aplicar | aturar | recollir | ara | serie | top | dades | buidar ]" ;;
+	esac
+}

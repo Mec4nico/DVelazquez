@@ -1385,9 +1385,9 @@ rm -f /var/lib/dvelazquez/tftp/switch_ultim
 seccio "8j. Inicio → Panel General y Servicios"
 ######################################################################
 SRV=$(cli config serveis)
-comprova "servicios: una línea por servicio (18), cada una activa, inactiva o con error" bash -c "[ \"\$(grep -c . <<< \"\$1\")\" -eq 18 ] && ! awk -F'|' 'NF != 8 || \$3 !~ /^(actiu|inactiu|error)\$/' <<< \"\$1\" | grep -q ." _ "$SRV"
+comprova "servicios: una línea por servicio (19), cada una activa, inactiva o con error" bash -c "[ \"\$(grep -c . <<< \"\$1\")\" -eq 19 ] && ! awk -F'|' 'NF != 8 || \$3 !~ /^(actiu|inactiu|error)\$/' <<< \"\$1\" | grep -q ." _ "$SRV"
 comprova "servicios: primero los del Panel General, en el mismo orden" test "$(cut -d'|' -f1 <<< "$SRV" | head -5 | paste -sd' ')" = "wan enrutar lan firewall vpn"
-comprova "servicios: después el resto (DHCP, TFTP, dvelazquez_srv, Apache, arranque, NetworkManager...)" bash -c "for i in dhcpcd auto dhcp tftp tftp_auto tftp_switch ddns equips srv arranque apache nm tftpd; do grep -q \"^\$i|\" <<< \"\$1\" || exit 1; done" _ "$SRV"
+comprova "servicios: después el resto (DHCP, TFTP, dvelazquez_srv, Apache, arranque, NetworkManager...)" bash -c "for i in dhcpcd auto dhcp tftp tftp_auto tftp_switch ddns equips trafic srv arranque apache nm tftpd; do grep -q \"^\$i|\" <<< \"\$1\" || exit 1; done" _ "$SRV"
 comprova "servicios: WAN, Enrutamiento, LAN y dvelazquez_srv activos" bash -c "for i in wan enrutar lan srv apache; do grep -q \"^\$i|[^|]*|actiu|\" <<< \"\$1\" || exit 1; done" _ "$SRV"
 comprova "servicios: es una consulta (C) en el DEBUG-LOG" grep -qE '\|REQ\|[0-9]+\|C\|\|config serveis' /var/log/dvelazquez/debug.log
 cli firewall desactivar >/dev/null
@@ -1406,11 +1406,11 @@ comprova "web: menú de Inicio con el punto rojo del TFTP" grep -q 'id="nav-srv-
 install -m 600 "$SRV_TFTP" "$DVELAZQUEZ/scripts/gestio/tftp.conf"; rm -f "$SRV_TFTP"; cli gestio tftp aplicar >/dev/null
 comprova "servicios: TFTP desactivado otra vez → Inactivo" grep -q '^tftp|Servidor TFTP|inactiu|' <<< "$(cli config serveis)"
 pag=$(web main/serveis.cgi)
-comprova "web: Servicios con una tarjeta por servicio (18) y sus grupos" bash -c "[ \"\$(grep -o 'class=\"srv-item ' <<< \"\$1\" | wc -l)\" -eq 18 ] && grep -q '<h3>Panel General</h3>' <<< \"\$1\" && grep -q '<h3>Sistema</h3>' <<< \"\$1\"" _ "$pag"
+comprova "web: Servicios con una tarjeta por servicio (19) y sus grupos" bash -c "[ \"\$(grep -o 'class=\"srv-item ' <<< \"\$1\" | wc -l)\" -eq 19 ] && grep -q '<h3>Panel General</h3>' <<< \"\$1\" && grep -q '<h3>Sistema</h3>' <<< \"\$1\"" _ "$pag"
 comprova "web: Servicios en el mismo orden que el Panel General" bash -c "tr -d '\n' <<< \"\$1\" | grep -qE 'id=\"srv-wan\".*id=\"srv-enrutar\".*id=\"srv-lan\".*id=\"srv-firewall\".*id=\"srv-vpn\".*id=\"srv-dhcpcd\"'" _ "$pag"
 comprova "web: resumen Activos / Inactivos / Con error y Actualizar cada 15 s" bash -c "grep -q 'data-filtre=\"error\"' <<< \"\$1\" && grep -q 'id=\"srv-auto\"' <<< \"\$1\"" _ "$pag"
 menu=$(web main/blanc.cgi)
-comprova "web: menú de Inicio: Panel General, Servicios y un acceso por servicio" bash -c "grep -q '>Panel General</a>' <<< \"\$1\" && grep -q 'main/serveis.cgi\" target=\"body\"><span class=\"ico\">&#9776;</span>Servicios</a>' <<< \"\$1\" && [ \"\$(grep -c 'class=\"nav-item nav-srv\"' <<< \"\$1\")\" -eq 18 ] && grep -q 'serveis.cgi#srv-dhcp' <<< \"\$1\"" _ "$menu"
+comprova "web: menú de Inicio: Panel General, Servicios y un acceso por servicio" bash -c "grep -q '>Panel General</a>' <<< \"\$1\" && grep -q 'main/serveis.cgi\" target=\"body\"><span class=\"ico\">&#9776;</span>Servicios</a>' <<< \"\$1\" && [ \"\$(grep -c 'class=\"nav-item nav-srv\"' <<< \"\$1\")\" -eq 19 ] && grep -q 'serveis.cgi#srv-dhcp' <<< \"\$1\"" _ "$menu"
 comprova "web: el Panel se llama Panel General" grep -q '<h2>Panel General' <<< "$(web main/estat.cgi)"
 
 ######################################################################
@@ -1640,6 +1640,136 @@ rm -rf "$EQ_DIR"
 if [ -f "$EQ_BAK/esdeveniments" ]; then cp -a "$EQ_BAK/esdeveniments" "$EQ_ESDEV"; else rm -f "$EQ_ESDEV"; fi
 rm -rf "$EQ_BAK"
 [ "$eq_timer" = active ] && cli monitor equips aplicar >/dev/null
+seccio "8m. Monitor → Tráfico por equipo y por VLAN"
+######################################################################
+# Estado de antes (se deja igual al acabar): enrutamiento, datos guardados y si estaba desactivado
+TR_DIR=/var/lib/dvelazquez/trafic
+TR_BAK=$(mktemp -d); TR_WEB=$(mktemp -d)
+TR_ENR=$(cli enrutar estat | head -n 1)
+cli monitor trafic aturar >/dev/null
+[ -d "$TR_DIR" ] && cp -a "$TR_DIR/." "$TR_BAK/"
+[ "$TR_ENR" = ACTIVAT ] || cli enrutar iniciar >/dev/null 2>&1
+fw_abans=$(cli firewall estat | grep '^taula|')
+r=$(cli monitor trafic activar)
+comprova "tráfico: activar → contando (temporizador cada 60 s)" bash -c "grep -q '^OK Tráfico por equipo y por VLAN: contando' <<< \"\$1\" && systemctl is-active --quiet dvelazquez-trafic.timer" _ "$r"
+t=$(nft list table inet dvelazquez_trafic 2>/dev/null)
+comprova "tráfico: tabla propia inet dvelazquez_trafic en forward (prioridad 50) con sus 4 conjuntos" bash -c "for i in 'set if_entra' 'set if_surt' 'set ip_puja' 'set ip_baixa' 'iifname \"br\*\" update @ip_puja'; do grep -q -- \"\$i\" <<< \"\$1\" || exit 1; done; grep -qE 'hook forward priority (50|filter \+ 50|security);' <<< \"\$1\"" _ "$t"
+comprova "tráfico: el firewall sigue como estaba (no se toca inet dvelazquez)" test "$(cli firewall estat | grep '^taula|')" = "$fw_abans"
+comprova "tráfico: Firewall → tablas la marca como de DVelázquez" grep -qE '^inet\|dvelazquez_trafic\|1\|[0-9]+\|dvelazquez$' <<< "$(cli firewall taules)"
+cli firewall aplicar >/dev/null
+comprova "tráfico: recargar el firewall no borra la tabla de tráfico" nft list table inet dvelazquez_trafic
+comprova "tráfico: con la tabla cargada la NAT sigue funcionando (pc1 → Internet)" ping_pc pc1 203.0.113.1
+
+# pc1: su IP y la interfaz (VLAN) por la que la ve el router
+IP1=$(pc pc1 ip -4 -o addr show dev eth0 | awk '{print $4}' | cut -d/ -f1 | head -n 1)
+IF1=$(ip -4 route get "$IP1" 2>/dev/null | grep -o 'dev [^ ]*' | cut -d' ' -f2)
+TR_RUTA=$(pc pc1 ip -4 route show default | head -n 1)
+if ! ping_pc pc1 203.0.113.1 >/dev/null 2>&1; then
+	GW1=$(ip -4 -o addr show dev "$IF1" | awk '{print $4}' | cut -d/ -f1 | head -n 1)
+	pc pc1 ip route replace default via "$GW1"
+fi
+comprova "tráfico: pc1 ($IP1) está en una VLAN del router ($IF1)" bash -c "[[ '$IF1' == br* ]]"
+
+# Suma de una serie desde el minuto en que empieza la prueba: tr_suma <clau> <columna 3=subida 4=bajada>
+TR_T0=$(( $(date +%s) / 60 * 60 ))
+tr_suma() { cli monitor trafic serie "$1" 1h | awk -F'|' -v t0="$TR_T0" -v c="$2" 'NF == 4 && $1 ~ /^[0-9]+$/ && $1 >= t0 { s += $c } END { print s + 0 }'; }
+entre() { [ "$1" -ge "$2" ] && [ "$1" -le "$3" ]; }
+
+cli monitor trafic recollir >/dev/null
+p0=$(tr_suma "$IP1" 3); b0=$(tr_suma "$IP1" 4); v0=$(tr_suma "$IF1" 3); tp0=$(tr_suma total 3); tb0=$(tr_suma total 4)
+# 20 pings de 1000 bytes: 20 × 1028 bytes (IP) de subida y otros tantos de bajada
+pc pc1 ping -q -c 20 -s 1000 -i 0.2 -W 1 203.0.113.1 >/dev/null 2>&1
+r=$(cli monitor trafic recollir)
+comprova "tráfico: recoger ahora (CLI)" grep -q '^OK Recogido' <<< "$r"
+p1=$(tr_suma "$IP1" 3); b1=$(tr_suma "$IP1" 4)
+comprova "tráfico: 20 pings de 1000 B → subida de pc1 = 20560 B ($((p1 - p0)))" entre $((p1 - p0)) 20560 24000
+comprova "tráfico: 20 pings de 1000 B → bajada de pc1 = 20560 B ($((b1 - b0)))" entre $((b1 - b0)) 20560 24000
+comprova "tráfico: la VLAN de pc1 ($IF1) también lo cuenta" bash -c "[ $(( $(tr_suma "$IF1" 3) - v0 )) -ge 20560 ]"
+comprova "tráfico: Internet (WAN) lo cuenta en los dos sentidos" bash -c "[ $(( $(tr_suma total 3) - tp0 )) -ge 20560 ] && [ $(( $(tr_suma total 4) - tb0 )) -ge 20560 ]"
+
+# Descarga de 2 MB desde el «Internet» del laboratorio
+mkdir -p "$TR_WEB/www"; head -c 2000000 /dev/urandom > "$TR_WEB/www/f.bin"
+pc isp python3 -m http.server 8089 --bind 203.0.113.1 --directory "$TR_WEB/www" >/dev/null 2>&1 &
+TR_PID=$!
+sleep 1
+cli monitor trafic ara >/dev/null; sleep 2
+n=$(pc pc1 curl -s -o /dev/null -w '%{size_download}' --max-time 20 http://203.0.113.1:8089/f.bin)
+A=$(cli monitor trafic ara)
+comprova "tráfico: pc1 descarga 2 MB del Internet del laboratorio" test "$n" = 2000000
+bps=$(grep "^ip|$IP1|" <<< "$A" | cut -d'|' -f5); dt=$(grep '^dt|' <<< "$A" | cut -d'|' -f2)
+comprova "tráfico: ahora → pc1 en su VLAN, bajando ~2 MB en el intervalo (${bps:-0} bit/s en ${dt:-0} s)" bash -c "grep -q '^ip|$IP1|$IF1|' <<< \"\$1\" && awk -v b='${bps:-0}' -v t='${dt:-0}' 'BEGIN { exit !(b * t / 8 >= 1900000 && b * t / 8 <= 2600000) }'" _ "$A"
+comprova "tráfico: ahora → Internet y cada VLAN con su velocidad" bash -c "grep -qE '^tot\|[0-9]+\|[1-9][0-9]*$' <<< \"\$1\" && grep -q '^if|$IF1|' <<< \"\$1\"" _ "$A"
+cli monitor trafic recollir >/dev/null
+b2=$(tr_suma "$IP1" 4)
+comprova "tráfico: la descarga suma ~2 MB a la bajada de pc1 ($((b2 - b1)))" entre $((b2 - b1)) 2000000 2400000
+
+# Contadores que vuelven a cero: la tabla se vuelve a crear sin que se entere la recogida
+cp /run/dvelazquez/trafic/estat.json "$TR_WEB/estat.json"
+nft delete table inet dvelazquez_trafic
+cli monitor trafic aplicar >/dev/null
+install -m 600 "$TR_WEB/estat.json" /run/dvelazquez/trafic/estat.json
+pc pc1 ping -q -c 20 -s 1000 -i 0.2 -W 1 203.0.113.1 >/dev/null 2>&1
+cli monitor trafic recollir >/dev/null
+b3=$(tr_suma "$IP1" 4)
+comprova "tráfico: tabla nueva (contadores a cero) → cuenta solo lo nuevo, sin picos ($((b3 - b2)))" entre $((b3 - b2)) 20560 24000
+# Un contador más pequeño que en la lectura anterior (el elemento se ha vuelto a crear)
+nft flush set inet dvelazquez_trafic ip_baixa
+pc pc1 ping -q -c 10 -s 1000 -i 0.2 -W 1 203.0.113.1 >/dev/null 2>&1
+cli monitor trafic recollir >/dev/null
+b4=$(tr_suma "$IP1" 4)
+comprova "tráfico: contador de un equipo que vuelve a empezar → cuenta desde cero ($((b4 - b3)))" entre $((b4 - b3)) 10280 13000
+comprova_no "tráfico: ningún punto negativo" bash -c "echo 'monitor trafic serie $IP1 1h' | nc 127.0.0.1 1234 | awk -F'|' 'NF == 4 && (\$3 < 0 || \$4 < 0)' | grep -q ."
+
+# Consultas
+comprova "tráfico: top → pc1 entre los que más usan, con su VLAN" grep -q "^$IP1|$IF1|[0-9]*|[0-9]*|" <<< "$(cli monitor trafic top 5 1h)"
+D=$(cli monitor trafic dades 24h 10)
+comprova "tráfico: datos de la gráfica de 24 h (puntos de 5 min, Internet, VLAN y equipos)" bash -c "grep -qx 'pas|300' <<< \"\$1\" && grep -q '^s|tot|' <<< \"\$1\" && grep -q '^s|if:$IF1|' <<< \"\$1\" && grep -q '^s|ip:$IP1|' <<< \"\$1\" && grep -q '^top|$IP1|' <<< \"\$1\" && grep -q '^c|' <<< \"\$1\"" _ "$D"
+comprova "tráfico: 7 días en puntos de 30 min" grep -qx 'pas|1800' <<< "$(cli monitor trafic serie total 7d)"
+comprova "tráfico: la serie se puede pedir por VID (1 = br0.1)" grep -qx 'pas|300' <<< "$(cli monitor trafic serie 1 24h)"
+for a in "serie x;y 24h" "serie total 2d" "serie 999.1.1.1 1h" "top 0 24h" "top 5 1y" "dades 24h 99"; do
+	comprova "tráfico: valor no válido rechazado ($a)" grep -q '^Error' <<< "$(cli monitor trafic $a)"
+done
+E=$(cli monitor trafic estat)
+comprova "tráfico: estado (activo, tabla, enrutar, equipos vistos, tamaño)" bash -c "for k in 'actiu|1' 'taula|1' 'enrutar|1' 'configurat|1'; do grep -qx \"\$k\" <<< \"\$1\" || exit 1; done; grep -qE '^equips_24h\|[1-9]' <<< \"\$1\" && grep -qE '^mida\|[1-9]' <<< \"\$1\"" _ "$E"
+comprova "tráfico: base de datos solo para root" test "$(stat -c '%U %a' $TR_DIR/trafic.db)" = "root 600"
+comprova "DEBUG-LOG: las consultas del tráfico son C y sus datos no se registran" bash -c "grep -qE '\|REQ\|[0-9]+\|C\|\|monitor trafic dades 24h 10$' /var/log/dvelazquez/debug.log && grep -q '|RES|[0-9]*|C||\[respuesta no registrada: datos de las gráficas' /var/log/dvelazquez/debug.log"
+comprova "servicios: Tráfico Activo (grupo Monitor)" grep -qE '^trafic\|Tráfico por equipo y VLAN \(monitor\)\|actiu\|.*\|dvelazquez-trafic.timer\|[0-9]*\|[^|]*\|monitor$' <<< "$(cli config serveis)"
+
+# Web
+pag=$(web monitor/monitor_trafic.cgi)
+comprova "web: página Tráfico con Ahora, Internet, VLANs, equipos y estado" bash -c "for i in 'id=\"tr-app\"' 'id=\"ara\"' 'id=\"tr-wan-graf\"' 'id=\"tr-vlans-baixa\"' 'id=\"tr-vlans-puja\"' 'id=\"equips\"' 'id=\"estat\"' 'Ver los datos en una tabla'; do grep -q -- \"\$i\" <<< \"\$1\" || exit 1; done" _ "$pag"
+comprova "web: nombres de las VLANs para las gráficas ($IF1)" bash -c "sed -n '/id=\"tr-ifs\"/,/<\/script>/p' <<< \"\$1\" | grep -q '^$IF1|'" _ "$pag"
+comprova "web: datos de 24 h por GET" grep -q '^s|tot|' <<< "$(web 'monitor/monitor_trafic_dades.cgi?p=24h')"
+comprova "web: velocidad ahora por GET" grep -qE '^tot\|' <<< "$(web 'monitor/monitor_trafic_dades.cgi?ara=1')"
+comprova "web: datos con un periodo no válido → 400" test "$(web_codi 'monitor/monitor_trafic_dades.cgi?p=2d;id')" = 400
+comprova "web: sin sesión no se pueden leer los datos" bash -c "! command curl -sk 'https://127.0.0.1/dvelazquez/monitor/monitor_trafic_dades.cgi?p=24h' | grep -q '^s|tot|'"
+comprova "web: menú Monitor con Tráfico" bash -c "grep -q 'monitor_trafic.cgi#ara' <<< \"\$1\" && grep -q 'monitor_trafic.cgi#equips' <<< \"\$1\"" _ "$(web monitor/monitor-menu.cgi)"
+comprova "barra superior: pestaña MONITOR" grep -q ">MONITOR</button>" <<< "$(web main/index-admin.cgi)"
+comprova "web: sin el mismo origen se rechaza (y sigue contando)" bash -c "curl -s -b '$(sessio "$AUTH")' --data accio=desactivar '$WEB/monitor/monitor_trafic.cgi' | grep -q 'origen no válido' && systemctl is-active --quiet dvelazquez-trafic.timer"
+r=$(web_post monitor/monitor_trafic.cgi "accio=desactivar")
+comprova "web: Desactivar → para el temporizador y quita la tabla (303)" bash -c "grep -q '^303' <<< \"\$1\" && ! systemctl is-active --quiet dvelazquez-trafic.timer && ! nft list table inet dvelazquez_trafic && test -e $TR_DIR/desactivat" _ "$r"
+comprova "servicios: Tráfico desactivado → Inactivo" grep -q '^trafic|[^|]*|inactiu|Desactivado' <<< "$(cli config serveis)"
+comprova "tráfico: desactivado, los datos se conservan" bash -c "[ $(tr_suma "$IP1" 4) -ge $b4 ]"
+r=$(web_post monitor/monitor_trafic.cgi "accio=activar")
+comprova "web: Activar → vuelve a contar (303)" bash -c "grep -q '^303' <<< \"\$1\" && systemctl is-active --quiet dvelazquez-trafic.timer && nft list table inet dvelazquez_trafic && test ! -e $TR_DIR/desactivat" _ "$r"
+# Va con el enrutamiento
+cli enrutar aturar >/dev/null 2>&1
+comprova "tráfico: enrutar aturar para la recogida y borra la tabla" bash -c "! systemctl is-active --quiet dvelazquez-trafic.timer && ! nft list table inet dvelazquez_trafic"
+comprova "servicios: con el enrutamiento parado → Inactivo (arranca con él)" grep -q '^trafic|[^|]*|inactiu|Arranca al iniciar el enrutamiento' <<< "$(cli config serveis)"
+cli enrutar iniciar >/dev/null 2>&1
+comprova "tráfico: enrutar iniciar la vuelve a arrancar" bash -c "systemctl is-active --quiet dvelazquez-trafic.timer && nft list table inet dvelazquez_trafic"
+comprova "tráfico: y la NAT sigue con una sola regla" bash -c "[ \$(iptables -t nat -S POSTROUTING | grep -c MASQUERADE) = 1 ]"
+r=$(web_post monitor/monitor_trafic.cgi "accio=buidar")
+comprova "web: Borrar los datos guardados (303) → series vacías" bash -c "grep -q '^303' <<< \"\$1\" && grep -qx 'suma|0|0' <<< \"\$(echo 'monitor trafic serie $IP1 24h' | nc 127.0.0.1 1234)\"" _ "$r"
+comprova "desinstalación: para la recogida de tráfico y borra su tabla" bash -c "grep -q 'dvelazquez-trafic.timer' '$DVELAZQUEZ/install/uninstall_dvz' && grep -q 'delete table inet dvelazquez_trafic' '$DVELAZQUEZ/install/uninstall_dvz'"
+
+# Limpieza: servidor de pruebas, ruta de pc1, datos y estado de antes
+kill "$TR_PID" 2>/dev/null; wait "$TR_PID" 2>/dev/null
+if [ -n "$TR_RUTA" ]; then pc pc1 ip route replace $TR_RUTA 2>/dev/null; else pc pc1 ip route del default 2>/dev/null; fi
+cli monitor trafic aturar >/dev/null
+rm -rf "$TR_DIR"; mkdir -p "$TR_DIR"; cp -a "$TR_BAK/." "$TR_DIR/"; chmod 750 "$TR_DIR"
+rm -rf "$TR_BAK" "$TR_WEB"
+if [ "$TR_ENR" = ACTIVAT ]; then cli monitor trafic aplicar >/dev/null; else cli enrutar aturar >/dev/null 2>&1; fi
 
 ######################################################################
 seccio "9. Reiniciar y detener"

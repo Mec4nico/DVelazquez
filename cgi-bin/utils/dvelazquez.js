@@ -766,6 +766,511 @@
     });
     if (auto.checked) programa();
   }
+  /* ---------- Monitor → Tráfico por equipo y por VLAN (gráficas SVG) ---------- */
+  // Colores (styles.css, validados para modo claro y oscuro): la dirección
+  // (bajada / subida) lleva siempre azul / naranja; cada VLAN, uno de los seis
+  // siguientes por su orden en la configuración (el color va con la VLAN, no con
+  // su puesto); a partir de la séptima se suman en «Otras» (gris)
+  var TR_BAIXA = "var(--tr-baixa)", TR_PUJA = "var(--tr-puja)", TR_ALTRES = "var(--tr-v0)";
+
+  function trNum(v, dec) { return v.toLocaleString("es-ES", { maximumFractionDigits: dec, minimumFractionDigits: 0 }); }
+  function trBps(b) {
+    if (b === null || b === undefined) return "—";
+    var u = ["bit/s", "kbit/s", "Mbit/s", "Gbit/s"], i = 0;
+    while (b >= 1000 && i < 3) { b /= 1000; i++; }
+    return trNum(b, i === 0 ? 0 : b < 10 ? 2 : b < 100 ? 1 : 0) + " " + u[i];
+  }
+  function trBytes(n) {
+    var u = ["B", "kB", "MB", "GB", "TB"], i = 0;
+    while (n >= 1000 && i < 4) { n /= 1000; i++; }
+    return trNum(n, i === 0 ? 0 : n < 10 ? 2 : n < 100 ? 1 : 0) + " " + u[i];
+  }
+  function trPas(x) {
+    var p = Math.pow(10, Math.floor(Math.log10(x))), f = x / p;
+    return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * p;
+  }
+  function trHora(t, pas) {
+    var d = new Date(t * 1000);
+    if (pas >= 1800) return d.toLocaleDateString("es-ES", { weekday: "short", day: "numeric" }) + " " + d.toLocaleTimeString("es-ES", { hour: "2-digit", minute: "2-digit" });
+    return d.toLocaleTimeString("es-ES", { hour: "2-digit", minute: "2-digit" });
+  }
+  function trKey(color, cls) { var i = html("i", "tr-key" + (cls ? " " + cls : "")); i.style.background = color; return i; }
+
+  // Gráfica de líneas (bits/s) con huecos donde no hubo recogida, crosshair y tooltip.
+  //   o.pas/des/fins  puntos (segundos)   o.cob {t: segundos con datos}
+  //   o.series [{nom, color, vals {t: bytes}, area}]   o.alt alto   o.buit texto sin datos
+  function trGrafica(caixa, o) {
+    caixa._trOpts = o;
+    caixa.textContent = "";
+    var n = Math.max(1, Math.round((o.fins - o.des) / o.pas) + 1), ts = [], i;
+    for (i = 0; i < n; i++) ts.push(o.des + i * o.pas);
+    var hiHa = false;
+    o.series.forEach(function (s) {
+      s.r = ts.map(function (t) {
+        var c = o.cob[t];
+        if (!c) return s.vals[t] ? s.vals[t] * 8 / o.pas : null;
+        return (s.vals[t] || 0) * 8 / c;
+      });
+      if (s.r.some(function (v) { return v !== null; })) hiHa = true;
+    });
+    caixa._tr = { ts: ts, series: o.series, pas: o.pas };
+    if (!hiHa || !o.series.length) { caixa.appendChild(html("p", "muted tr-buit", o.buit || "Todavía no hay datos en este periodo.")); return; }
+
+    var W = Math.max(caixa.clientWidth || 860, 320), H = o.alt || 210;
+    var etiq = o.series.length >= 2 && o.series.length <= 4;
+    var mL = 74, mR = etiq ? 104 : 18, mT = 12, mB = 28, pw = W - mL - mR, ph = H - mT - mB;
+    var max = 0;
+    o.series.forEach(function (s) { s.r.forEach(function (v) { if (v > max) max = v; }); });
+    if (max <= 0) max = 1000;
+    var pas = trPas(max / 4), top = Math.ceil(max / pas) * pas;
+    function x(k) { return mL + (n === 1 ? pw / 2 : k * pw / (n - 1)); }
+    function y(v) { return mT + ph - v / top * ph; }
+
+    var svg = el("svg", { viewBox: "0 0 " + W + " " + H, class: "tr-svg", role: "img", "aria-label": o.titol || "Gráfica de tráfico" }, caixa);
+    // Rejilla y eje Y (bits/s)
+    var gG = el("g", { class: "tr-reixa" }, svg);
+    for (var v = 0; v <= top + pas / 2; v += pas) {
+      el("line", { x1: mL, x2: mL + pw, y1: y(v).toFixed(1), y2: y(v).toFixed(1), class: v === 0 ? "tr-base" : "tr-linia" }, gG);
+      el("text", { x: mL - 8, y: (y(v) + 4).toFixed(1), "text-anchor": "end", class: "tr-eix" }, gG).textContent = trBps(v);
+    }
+    // Eje X: marcas en horas redondas
+    var cada = o.pas <= 60 ? 600 : o.pas <= 300 ? 10800 : 86400, ultX = -1e9;
+    ts.forEach(function (t, k) {
+      var d = new Date(t * 1000), loc = t - d.getTimezoneOffset() * 60;
+      if (loc % cada !== 0) return;
+      var xx = x(k);
+      if (xx - ultX < 64) return;
+      ultX = xx;
+      el("line", { x1: xx.toFixed(1), x2: xx.toFixed(1), y1: mT + ph, y2: mT + ph + 4, class: "tr-base" }, gG);
+      var tx = el("text", { x: xx.toFixed(1), y: H - 8, "text-anchor": "middle", class: "tr-eix" }, gG);
+      tx.textContent = cada >= 86400 ? d.toLocaleDateString("es-ES", { weekday: "short", day: "numeric" }) : trHora(t, 60);
+    });
+
+    // Series: área (si la tiene) y línea, cortadas donde no hay datos
+    var gS = el("g", {}, svg);
+    o.series.forEach(function (s) {
+      var segs = [], seg = null;
+      s.r.forEach(function (v, k) {
+        if (v === null) { seg = null; return; }
+        if (!seg) { seg = []; segs.push(seg); }
+        seg.push([x(k), y(v)]);
+      });
+      if (s.area) {
+        var da = segs.map(function (sg) {
+          return "M" + sg[0][0].toFixed(1) + "," + y(0).toFixed(1) + sg.map(function (p) { return "L" + p[0].toFixed(1) + "," + p[1].toFixed(1); }).join("") +
+            "L" + sg[sg.length - 1][0].toFixed(1) + "," + y(0).toFixed(1) + "Z";
+        }).join("");
+        var a = el("path", { d: da, class: "tr-area" }, gS);
+        a.style.fill = s.color;
+      }
+      var dl = segs.map(function (sg) {
+        return sg.map(function (p, j) { return (j ? "L" : "M") + p[0].toFixed(1) + "," + p[1].toFixed(1); }).join("") + (sg.length === 1 ? "l0.1,0" : "");
+      }).join("");
+      var l = el("path", { d: dl, class: "tr-serie" }, gS);
+      l.style.stroke = s.color;
+    });
+
+    // Etiquetas directas al final de cada línea (si no se pisan; si no, basta la leyenda)
+    if (etiq) {
+      var fins = o.series.map(function (s) {
+        for (var k = n - 1; k >= 0; k--) if (s.r[k] !== null) return { s: s, k: k, y: y(s.r[k]) };
+        return null;
+      }).filter(Boolean).sort(function (a, b) { return a.y - b.y; });
+      var xoc = fins.some(function (f, j) { return j > 0 && f.y - fins[j - 1].y < 14; });
+      if (!xoc) {
+        var gE = el("g", { class: "tr-etiq" }, svg);
+        fins.forEach(function (f) {
+          el("circle", { cx: x(f.k).toFixed(1), cy: f.y.toFixed(1), r: 4, class: "tr-punt" }, gE).style.fill = f.s.color;
+          el("text", { x: (x(f.k) + 9).toFixed(1), y: (f.y + 4).toFixed(1) }, gE).textContent = f.s.nom;
+        });
+      }
+    }
+
+    // Crosshair: la línea vertical busca el punto más cercano; el tooltip enseña todas las series
+    var creu = el("line", { y1: mT, y2: mT + ph, class: "tr-creu", visibility: "hidden" }, svg);
+    var gP = el("g", { visibility: "hidden" }, svg);
+    var punts = o.series.map(function (s) { var c = el("circle", { r: 4, class: "tr-punt" }, gP); c.style.fill = s.color; return c; });
+    var tip = html("div", "tr-tip"); tip.hidden = true; caixa.appendChild(tip);
+    var hit = el("rect", { x: mL, y: mT, width: pw, height: ph, class: "tr-hit", tabindex: 0, focusable: "true" }, svg);
+    var actual = -1;
+    function mostra(k) {
+      actual = k;
+      var xx = x(k);
+      creu.setAttribute("x1", xx.toFixed(1)); creu.setAttribute("x2", xx.toFixed(1));
+      creu.setAttribute("visibility", "visible"); gP.setAttribute("visibility", "visible");
+      o.series.forEach(function (s, j) {
+        var vv = s.r[k];
+        punts[j].setAttribute("visibility", vv === null ? "hidden" : "visible");
+        if (vv !== null) { punts[j].setAttribute("cx", xx.toFixed(1)); punts[j].setAttribute("cy", y(vv).toFixed(1)); }
+      });
+      tip.textContent = "";
+      var cap = o.pas >= 1800 ? trHora(ts[k], o.pas) + " – " + trHora(ts[k] + o.pas, 60) : trHora(ts[k], 60) + (o.pas > 60 ? " – " + trHora(ts[k] + o.pas, 60) : "");
+      tip.appendChild(html("div", "tr-tip-cap", cap));
+      o.series.forEach(function (s) {
+        var fila = html("div", "tr-tip-fila");
+        fila.appendChild(trKey(s.color, "tr-key-linia"));
+        fila.appendChild(html("b", "", s.r[k] === null ? "sin datos" : trBps(s.r[k])));
+        fila.appendChild(html("span", "muted", s.nom));
+        tip.appendChild(fila);
+      });
+      tip.hidden = false;
+      var esc = caixa.clientWidth / W, lx = xx * esc + 14;
+      if (lx + tip.offsetWidth > caixa.clientWidth - 4) lx = xx * esc - tip.offsetWidth - 14;
+      tip.style.left = Math.max(0, lx) + "px";
+      tip.style.top = (mT * esc) + "px";
+    }
+    function amaga() { creu.setAttribute("visibility", "hidden"); gP.setAttribute("visibility", "hidden"); tip.hidden = true; actual = -1; }
+    hit.addEventListener("pointermove", function (e) {
+      var r = svg.getBoundingClientRect(), px = (e.clientX - r.left) * W / r.width;
+      mostra(Math.max(0, Math.min(n - 1, Math.round((px - mL) / pw * (n - 1)))));
+    });
+    hit.addEventListener("pointerleave", amaga);
+    hit.addEventListener("focus", function () { mostra(n - 1); });
+    hit.addEventListener("blur", amaga);
+    hit.addEventListener("keydown", function (e) {
+      if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+        e.preventDefault();
+        mostra(Math.max(0, Math.min(n - 1, (actual < 0 ? n - 1 : actual) + (e.key === "ArrowLeft" ? -1 : 1))));
+      }
+    });
+  }
+
+  // Tabla con los datos de una o varias gráficas (vista accesible: lo mismo sin pasar el ratón)
+  function trTaula(det) {
+    var cont = det.querySelector("div");
+    cont.textContent = "";
+    var grafs = det.getAttribute("data-graf").split(",").map(function (id) { return document.getElementById(id); }).filter(function (g) { return g && g._tr; });
+    if (!grafs.length) { cont.appendChild(html("p", "muted", "Sin datos.")); return; }
+    var t = html("table", "tr-taula-t"), th = html("thead"), tr = html("tr");
+    tr.appendChild(html("th", "", "Hora"));
+    grafs.forEach(function (g) {
+      g._tr.series.forEach(function (s) { tr.appendChild(html("th", "num", s.nom + (g._trOpts.sufix ? " · " + g._trOpts.sufix : ""))); });
+    });
+    th.appendChild(tr); t.appendChild(th);
+    var tb = html("tbody"), ts = grafs[0]._tr.ts, pas = grafs[0]._tr.pas;
+    for (var k = ts.length - 1; k >= 0; k--) {
+      var fila = html("tr"), buida = true;
+      fila.appendChild(html("td", "mono", trHora(ts[k], pas >= 1800 ? pas : 60)));
+      grafs.forEach(function (g) {
+        g._tr.series.forEach(function (s) { var v = s.r[k]; if (v !== null) buida = false; fila.appendChild(html("td", "num", v === null ? "—" : trBps(v))); });
+      });
+      if (!buida) tb.appendChild(fila);
+    }
+    t.appendChild(tb);
+    cont.appendChild(html("p", "muted", "Velocidad media de cada punto (bits por segundo). Las horas sin recogida no salen."));
+    cont.appendChild(t);
+  }
+
+  function trLlegenda(caixa, items) {
+    caixa.textContent = "";
+    items.forEach(function (it) {
+      var s = html("span", "tr-ll-item");
+      s.appendChild(trKey(it.color, "tr-key-linia"));
+      s.appendChild(document.createTextNode(it.nom));
+      if (it.extra) s.appendChild(html("span", "muted", "· " + it.extra));
+      caixa.appendChild(s);
+    });
+  }
+
+  // Mini gráfica de una fila (gris; el último punto en el color de acento)
+  function trSparkline(vals) {
+    var W = 96, H = 24, n = vals.length, max = 0;
+    vals.forEach(function (v) { if (v > max) max = v; });
+    var svg = el("svg", { viewBox: "0 0 " + W + " " + H, class: "tr-spark", "aria-hidden": "true" });
+    if (!n || max <= 0) return svg;
+    var d = "", ult = null;
+    vals.forEach(function (v, k) {
+      if (v === null) return;
+      var xx = 2 + k * (W - 4) / Math.max(1, n - 1), yy = H - 3 - v / max * (H - 6);
+      d += (ult === null || ult !== k - 1 ? "M" : "L") + xx.toFixed(1) + "," + yy.toFixed(1);
+      ult = k;
+      svg._ult = [xx, yy];
+    });
+    el("path", { d: d, class: "tr-spark-l" }, svg);
+    if (svg._ult) el("circle", { cx: svg._ult[0].toFixed(1), cy: svg._ult[1].toFixed(1), r: 2.5, class: "tr-spark-p" }, svg);
+    return svg;
+  }
+
+  function trBarra(v, max, color) {
+    var b = html("span", "tr-barra"), i = html("i");
+    i.style.width = (max > 0 ? Math.max(v > 0 ? 2 : 0, v / max * 100) : 0).toFixed(1) + "%";
+    i.style.background = color;
+    b.appendChild(i);
+    return b;
+  }
+
+  function initTrafic() {
+    var app = document.getElementById("tr-app");
+    if (!app) return;
+    var wan = app.getAttribute("data-wan") || "";
+    // Interfaces de la LAN en el orden de la configuración: interfaz|nombre|VID|red
+    var IFS = {}, ORDRE = [];
+    (document.getElementById("tr-ifs") || {}).textContent.split("\n").forEach(function (l) {
+      var c = l.split("|");
+      if (c.length < 2 || !c[0]) return;
+      IFS[c[0]] = { nom: c[1], vid: c[2] || "", xarxa: c[3] || "" };
+      ORDRE.push(c[0]);
+    });
+    function nomIf(ifc) {
+      if (!ifc) return "—";
+      if (ifc === wan) return "Internet";
+      return IFS[ifc] ? IFS[ifc].nom + (IFS[ifc].vid ? " (" + IFS[ifc].vid + ")" : "") : ifc;
+    }
+    function slot(ifc) {
+      var k = ORDRE.indexOf(ifc);
+      if (k < 0) { ORDRE.push(ifc); k = ORDRE.length - 1; }
+      return k;
+    }
+    function colorIf(ifc) { var k = slot(ifc); return k < 6 ? "var(--tr-v" + (k + 1) + ")" : TR_ALTRES; }
+
+    var st = { periode: "24h", viu: true };
+    try { Object.assign(st, JSON.parse(sessionStorage.getItem("tr-estat") || "{}")); } catch (e) { /* sin estado */ }
+    if (!/^(1h|24h|7d)$/.test(st.periode)) st.periode = "24h";
+    function desa() { try { sessionStorage.setItem("tr-estat", JSON.stringify(st)); } catch (e) { /* nada */ } }
+    var radio = document.querySelector("input[name='tr-periode'][value='" + st.periode + "']");
+    if (radio) radio.checked = true;
+    var viu = document.getElementById("tr-viu");
+    viu.checked = !!st.viu;
+
+    function demana(url) {
+      return fetch(url, { cache: "no-store", credentials: "same-origin" }).then(function (r) { return r.ok ? r.text() : ""; });
+    }
+    function linies(t) { return t.split("\n").filter(function (l) { return l.indexOf("|") > 0; }).map(function (l) { return l.split("|"); }); }
+
+    /* --- Ahora --- */
+    function pintaAra(t) {
+      var ls = linies(t), tot = [0, 0], ifs = [], ips = [], err = /^Error/m.test(t);
+      ls.forEach(function (c) {
+        if (c[0] === "tot") tot = [+c[1] || 0, +c[2] || 0];
+        else if (c[0] === "if" && c[1] !== wan) ifs.push({ ifc: c[1], p: +c[2] || 0, b: +c[3] || 0 });
+        else if (c[0] === "ip") ips.push({ ip: c[1], ifc: c[2], p: +c[3] || 0, b: +c[4] || 0, nom: c[5] || "" });
+      });
+      var dt = +((ls.filter(function (c) { return c[0] === "dt"; })[0] || [])[1] || 0);
+      var vlans = document.getElementById("tr-ara-vlans"), equips = document.getElementById("tr-ara-equips");
+      if (err || !t) {
+        ["tr-t-baixa", "tr-t-puja", "tr-t-equips"].forEach(function (id) { document.getElementById(id).textContent = "—"; });
+        vlans.textContent = ""; equips.textContent = "";
+        vlans.appendChild(html("p", "muted", "La recogida está parada: no se puede medir la velocidad ahora."));
+        return;
+      }
+      document.getElementById("tr-t-baixa").textContent = dt ? trBps(tot[1]) : "midiendo...";
+      document.getElementById("tr-t-puja").textContent = dt ? trBps(tot[0]) : "midiendo...";
+      var actius = ips.filter(function (e) { return e.p + e.b > 0; });
+      document.getElementById("tr-t-equips").textContent = dt ? String(actius.length) : "—";
+      document.getElementById("tr-ara-hora").textContent = new Date().toLocaleTimeString("es-ES");
+
+      // Por VLAN: una fila por interfaz con dos barras (bajada / subida) en la misma escala
+      ifs.sort(function (a, b) { return slot(a.ifc) - slot(b.ifc); });
+      var max = 0;
+      ifs.forEach(function (f) { max = Math.max(max, f.p, f.b); });
+      vlans.textContent = "";
+      if (!ifs.length) vlans.appendChild(html("p", "muted", "Todavía no ha pasado tráfico por ninguna VLAN."));
+      ifs.forEach(function (f) {
+        var fila = html("div", "tr-metre");
+        var nom = html("div", "tr-metre-nom");
+        nom.appendChild(trKey(colorIf(f.ifc)));
+        nom.appendChild(document.createTextNode(nomIf(f.ifc)));
+        nom.appendChild(html("span", "muted mono", " " + f.ifc));
+        fila.appendChild(nom);
+        [["b", TR_BAIXA, "bajada"], ["p", TR_PUJA, "subida"]].forEach(function (d) {
+          var r = html("div", "tr-metre-fila");
+          r.title = d[2];
+          r.appendChild(trBarra(f[d[0]], max, d[1]));
+          r.appendChild(html("span", "tr-metre-v", dt ? trBps(f[d[0]]) : "—"));
+          fila.appendChild(r);
+        });
+        vlans.appendChild(fila);
+      });
+
+      // Equipos que más usan ahora
+      equips.textContent = "";
+      if (!dt) { equips.appendChild(html("p", "muted", "Midiendo... (la primera lectura sirve de punto de partida)")); return; }
+      if (!actius.length) { equips.appendChild(html("p", "muted", "Ningún equipo de la LAN está usando la red ahora mismo.")); return; }
+      var tab = html("table", "tr-taula-eq"), hd = html("tr");
+      ["Equipo", "VLAN", "Bajada", "Subida"].forEach(function (c, j) { hd.appendChild(html("th", j > 1 ? "num" : "", c)); });
+      var thd = html("thead"); thd.appendChild(hd); tab.appendChild(thd);
+      var tb = html("tbody"), mx = 0;
+      actius.forEach(function (e) { mx = Math.max(mx, e.p, e.b); });
+      actius.slice(0, 10).forEach(function (e) {
+        var r = html("tr"), c1 = html("td");
+        c1.appendChild(html("div", "tr-eq-nom", e.nom || e.ip));
+        if (e.nom) c1.appendChild(html("div", "muted mono", e.ip));
+        r.appendChild(c1);
+        r.appendChild(html("td", "", nomIf(e.ifc)));
+        [["b", TR_BAIXA], ["p", TR_PUJA]].forEach(function (d) {
+          var td = html("td", "num");
+          td.appendChild(trBarra(e[d[0]], mx, d[1]));
+          td.appendChild(html("span", "", trBps(e[d[0]])));
+          r.appendChild(td);
+        });
+        tb.appendChild(r);
+      });
+      tab.appendChild(tb);
+      equips.appendChild(tab);
+    }
+    function ara() {
+      return demana("monitor_trafic_dades.cgi?ara=1").then(pintaAra).catch(function () { /* sin conexión: se reintenta */ });
+    }
+
+    /* --- Historial: Internet, VLANs y equipos --- */
+    var D = null;
+    function parseDades(t) {
+      var d = { pas: 300, des: 0, fins: 0, cob: {}, ser: {}, suma: {}, top: [] };
+      linies(t).forEach(function (c) {
+        if (c[0] === "pas") d.pas = +c[1];
+        else if (c[0] === "des") d.des = +c[1];
+        else if (c[0] === "fins") d.fins = +c[1];
+        else if (c[0] === "c") d.cob[+c[1]] = +c[2];
+        else if (c[0] === "s") {
+          var s = d.ser[c[1]] || (d.ser[c[1]] = { p: {}, b: {} });
+          s.p[+c[2]] = +c[3]; s.b[+c[2]] = +c[4];
+        } else if (c[0] === "suma") d.suma[c[1]] = [+c[2], +c[3]];
+        else if (c[0] === "top") d.top.push({ ip: c[1], ifc: c[2], p: +c[3], b: +c[4], nom: c[5] || "" });
+      });
+      return d;
+    }
+    function base(extra) { return Object.assign({ pas: D.pas, des: D.des, fins: D.fins, cob: D.cob }, extra); }
+    var BUIT = "Todavía no hay datos en este periodo: la primera recogida se hace un minuto después de iniciar Enrutar.";
+
+    function pintaHistorial() {
+      if (!D) return;
+      // Internet
+      var tot = D.ser.tot || { p: {}, b: {} }, sm = D.suma.tot || [0, 0];
+      document.getElementById("tr-wan-suma").textContent = "Bajado " + trBytes(sm[1]) + " · subido " + trBytes(sm[0]);
+      trLlegenda(document.getElementById("tr-wan-llegenda"), [{ nom: "Bajada", color: TR_BAIXA }, { nom: "Subida", color: TR_PUJA }]);
+      trGrafica(document.getElementById("tr-wan-graf"), base({
+        titol: "Velocidad de Internet: bajada y subida", buit: BUIT, alt: 220,
+        series: [{ nom: "Bajada", color: TR_BAIXA, vals: tot.b, area: true }, { nom: "Subida", color: TR_PUJA, vals: tot.p }]
+      }));
+      // VLANs (las que pasan de seis se suman en «Otras»)
+      var ifs = Object.keys(D.ser).filter(function (k) { return k.indexOf("if:") === 0 && k.slice(3) !== wan; }).map(function (k) { return k.slice(3); });
+      ifs.sort(function (a, b) { return slot(a) - slot(b); });
+      var grups = [], altres = null;
+      ifs.forEach(function (ifc) {
+        var s = D.ser["if:" + ifc], sm2 = D.suma["if:" + ifc] || [0, 0];
+        if (slot(ifc) < 6) { grups.push({ nom: nomIf(ifc), color: colorIf(ifc), p: s.p, b: s.b, sm: sm2 }); return; }
+        if (!altres) { altres = { nom: "Otras", color: TR_ALTRES, p: {}, b: {}, sm: [0, 0] }; }
+        Object.keys(s.p).forEach(function (t) { altres.p[t] = (altres.p[t] || 0) + s.p[t]; altres.b[t] = (altres.b[t] || 0) + s.b[t]; });
+        altres.sm[0] += sm2[0]; altres.sm[1] += sm2[1];
+      });
+      if (altres) grups.push(altres);
+      trLlegenda(document.getElementById("tr-vlans-llegenda"), grups.map(function (g) { return { nom: g.nom, color: g.color, extra: "↓ " + trBytes(g.sm[1]) + " ↑ " + trBytes(g.sm[0]) }; }));
+      trGrafica(document.getElementById("tr-vlans-baixa"), base({
+        titol: "Bajada por VLAN", buit: BUIT, sufix: "bajada",
+        series: grups.map(function (g) { return { nom: g.nom, color: g.color, vals: g.b }; })
+      }));
+      trGrafica(document.getElementById("tr-vlans-puja"), base({
+        titol: "Subida por VLAN", buit: BUIT, sufix: "subida",
+        series: grups.map(function (g) { return { nom: g.nom, color: g.color, vals: g.p }; })
+      }));
+      pintaEquips();
+      $all("details.tr-taula[open]").forEach(trTaula);
+      if (detallIp) mostraDetall(detallIp);
+    }
+
+    var detallIp = null;
+    function pintaEquips() {
+      var cont = document.getElementById("tr-equips");
+      cont.textContent = "";
+      if (!D.top.length) { cont.appendChild(html("p", "muted", "Ningún equipo de la LAN ha usado la red en este periodo.")); return; }
+      var n = Math.round((D.fins - D.des) / D.pas) + 1, mx = 0;
+      D.top.forEach(function (e) { mx = Math.max(mx, e.p, e.b); });
+      var tab = html("table", "tr-taula-eq tr-clicable"), hd = html("tr");
+      ["Equipo", "VLAN", "Bajado", "Subido", "Evolución"].forEach(function (c, j) { hd.appendChild(html("th", j > 1 && j < 4 ? "num" : "", c)); });
+      var thd = html("thead"); thd.appendChild(hd); tab.appendChild(thd);
+      var tb = html("tbody");
+      D.top.forEach(function (e) {
+        var r = html("tr"), c1 = html("td");
+        r.tabIndex = 0;
+        r.setAttribute("data-ip", e.ip);
+        c1.appendChild(html("div", "tr-eq-nom", e.nom || e.ip));
+        c1.appendChild(html("div", "muted mono", e.nom ? e.ip : "sin nombre (DHCP)"));
+        r.appendChild(c1);
+        var cv = html("td"); cv.appendChild(trKey(e.ifc && e.ifc !== wan ? colorIf(e.ifc) : TR_ALTRES)); cv.appendChild(document.createTextNode(nomIf(e.ifc)));
+        r.appendChild(cv);
+        [["b", TR_BAIXA], ["p", TR_PUJA]].forEach(function (d) {
+          var td = html("td", "num");
+          td.appendChild(trBarra(e[d[0]], mx, d[1]));
+          td.appendChild(html("span", "", trBytes(e[d[0]])));
+          r.appendChild(td);
+        });
+        var s = D.ser["ip:" + e.ip] || { p: {}, b: {} }, vals = [];
+        for (var k = 0; k < n; k++) {
+          var t = D.des + k * D.pas, c = D.cob[t];
+          vals.push(c ? ((s.p[t] || 0) + (s.b[t] || 0)) * 8 / c : null);
+        }
+        var tdS = html("td"); tdS.appendChild(trSparkline(vals)); r.appendChild(tdS);
+        r.classList.toggle("tr-sel", e.ip === detallIp);
+        function obre() { mostraDetall(e.ip); }
+        r.addEventListener("click", obre);
+        r.addEventListener("keydown", function (ev) { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); obre(); } });
+        tb.appendChild(r);
+      });
+      tab.appendChild(tb);
+      cont.appendChild(tab);
+    }
+    function mostraDetall(ip) {
+      var e = D && D.top.filter(function (x) { return x.ip === ip; })[0], box = document.getElementById("tr-detall");
+      if (!e) { box.hidden = true; detallIp = null; return; }
+      detallIp = ip;
+      $all("#tr-equips tr[data-ip]").forEach(function (r) { r.classList.toggle("tr-sel", r.getAttribute("data-ip") === ip); });
+      box.hidden = false;
+      document.getElementById("tr-detall-titol").textContent = (e.nom ? e.nom + " · " : "") + e.ip + " · " + nomIf(e.ifc);
+      var s = D.ser["ip:" + ip] || { p: {}, b: {} };
+      trLlegenda(document.getElementById("tr-detall-llegenda"), [{ nom: "Bajada", color: TR_BAIXA, extra: trBytes(e.b) }, { nom: "Subida", color: TR_PUJA, extra: trBytes(e.p) }]);
+      trGrafica(document.getElementById("tr-detall-graf"), base({
+        titol: "Tráfico del equipo " + ip, buit: "Sin datos de este equipo.", alt: 180,
+        series: [{ nom: "Bajada", color: TR_BAIXA, vals: s.b, area: true }, { nom: "Subida", color: TR_PUJA, vals: s.p }]
+      }));
+      var det = box.querySelector("details.tr-taula");
+      if (det.open) trTaula(det);
+    }
+    document.getElementById("tr-detall-tanca").addEventListener("click", function () {
+      detallIp = null; document.getElementById("tr-detall").hidden = true;
+      $all("#tr-equips tr.tr-sel").forEach(function (r) { r.classList.remove("tr-sel"); });
+    });
+
+    function historial() {
+      var cards = $all(".tr-card, #equips");
+      cards.forEach(function (c) { c.classList.add("tr-cargant"); });
+      return demana("monitor_trafic_dades.cgi?p=" + st.periode).then(function (t) {
+        D = parseDades(t);
+        pintaHistorial();
+        document.getElementById("tr-hist-hora").textContent = "Actualizado a las " + new Date().toLocaleTimeString("es-ES");
+      }).catch(function () { /* se reintenta */ }).then(function () {
+        cards.forEach(function (c) { c.classList.remove("tr-cargant"); });
+      });
+    }
+
+    $all("input[name='tr-periode']").forEach(function (r) {
+      r.addEventListener("change", function () { st.periode = r.value; desa(); historial(); });
+    });
+    document.getElementById("tr-actualitza").addEventListener("click", function () { historial(); ara(); });
+    viu.addEventListener("change", function () { st.viu = viu.checked; desa(); });
+    $all("details.tr-taula").forEach(function (d) { d.addEventListener("toggle", function () { if (d.open) trTaula(d); }); });
+    var ampla = 0, tmr = null;
+    window.addEventListener("resize", function () {
+      clearTimeout(tmr);
+      tmr = setTimeout(function () {
+        if (Math.abs(document.body.clientWidth - ampla) < 8) return;
+        ampla = document.body.clientWidth;
+        pintaHistorial();
+      }, 200);
+    });
+    ampla = document.body.clientWidth;
+
+    // En vivo: velocidad cada 5 s y gráficas cada minuto (solo con la pestaña a la vista)
+    var tic = 0;
+    setInterval(function () {
+      if (!viu.checked || document.hidden) return;
+      tic++;
+      ara();
+      if (tic % 12 === 0) historial();
+    }, 5000);
+    ara();
+    historial();
+  }
+  /* ---------- fin Tráfico por equipo y por VLAN ---------- */
 
   document.addEventListener("DOMContentLoaded", function () {
     initNavegacio();
@@ -782,5 +1287,6 @@
     initEspera();
     initServeis();
     initEquips();
+    initTrafic();         // Monitor → Tráfico por equipo y por VLAN
   });
 })();

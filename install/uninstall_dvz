@@ -194,6 +194,11 @@ fnc_atura_router() {
 	ifc=$(cat /run/dvelazquez/vpn_if 2>/dev/null)
 	[ -n "$ifc" ] && ip link del "$ifc" 2>/dev/null
 	nft delete table inet dvelazquez_vpn 2>/dev/null
+	# Monitor → Tráfico por equipo y por VLAN: temporizador de la recogida y su tabla
+	systemctl stop dvelazquez-trafic.timer dvelazquez-trafic.service 2>/dev/null
+	systemctl reset-failed dvelazquez-trafic.timer dvelazquez-trafic.service 2>/dev/null
+	nft delete table inet dvelazquez_trafic 2>/dev/null
+	rm -rf /run/dvelazquez/trafic
 	# Firewall: listas de bloqueo / confianza e IPs vistas (tabla inet dvelazquez)
 	nft delete table inet dvelazquez 2>/dev/null
 	rm -f /run/dvelazquez/fw_temporals

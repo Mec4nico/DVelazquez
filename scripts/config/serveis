@@ -239,6 +239,27 @@ fnc_serveis() {
 	else
 		fnc_srv_linia equips "Inventario de equipos" inactiu "Arranca con la LAN · $eq_txt" dvelazquez-equips.timer "" /dvelazquez/monitor/monitor_equips.cgi monitor
 	fi
+	# Tráfico por equipo y por VLAN (va con Enrutar)
+	declare -A TR=()
+	while IFS='|' read -r k v; do [ -n "$k" ] && TR[$k]=$v; done < <("$DIR_SCRIPTS/monitor/monitor" trafic estat 2>/dev/null)
+	IFS='|' read -r st res desde hab <<< "$(fnc_srv_unitat dvelazquez-trafic.timer)"
+	local tr_fa=""
+	[[ "${TR[darrera]}" =~ ^[0-9]+$ ]] && tr_fa=$(( $(date +%s) - TR[darrera] ))
+	if [ "${TR[servei]}" = failed ]; then
+		fnc_srv_linia trafic "Tráfico por equipo y VLAN (monitor)" error "La última recogida ha fallado: $(fnc_srv_journal dvelazquez-trafic.service)" dvelazquez-trafic.timer "$desde" /dvelazquez/monitor/monitor_trafic.cgi#estat monitor
+	elif [ "$st" = active ] && [ "${TR[taula]}" != 1 ]; then
+		fnc_srv_linia trafic "Tráfico por equipo y VLAN (monitor)" error "El temporizador está en marcha pero falta la tabla inet dvelazquez_trafic: reinicia Enrutar" dvelazquez-trafic.timer "$desde" /dvelazquez/monitor/monitor_trafic.cgi#estat monitor
+	elif [ "$st" = active ] && [ -n "$tr_fa" ] && [ "$tr_fa" -gt 300 ]; then
+		fnc_srv_linia trafic "Tráfico por equipo y VLAN (monitor)" error "No recoge datos desde hace $((tr_fa / 60)) min" dvelazquez-trafic.timer "$desde" /dvelazquez/monitor/monitor_trafic.cgi#estat monitor
+	elif [ "$st" = active ]; then
+		fnc_srv_linia trafic "Tráfico por equipo y VLAN (monitor)" actiu "Cuenta con nftables y recoge cada ${TR[interval]:-60} s · ${TR[equips_24h]:-0} equipo(s) en 24 h" dvelazquez-trafic.timer "$desde" /dvelazquez/monitor/monitor_trafic.cgi monitor
+	elif [ "${TR[configurat]}" = 1 ] && [ "${TR[enrutar]}" = 1 ]; then
+		fnc_srv_linia trafic "Tráfico por equipo y VLAN (monitor)" error "Activado y con el enrutamiento en marcha, pero la recogida no está en marcha: pulsa Activar en Monitor → Tráfico" dvelazquez-trafic.timer "" /dvelazquez/monitor/monitor_trafic.cgi#estat monitor
+	elif [ "${TR[configurat]}" = 1 ]; then
+		fnc_srv_linia trafic "Tráfico por equipo y VLAN (monitor)" inactiu "Arranca al iniciar el enrutamiento" dvelazquez-trafic.timer "" /dvelazquez/monitor/monitor_trafic.cgi#estat monitor
+	else
+		fnc_srv_linia trafic "Tráfico por equipo y VLAN (monitor)" inactiu "Desactivado" dvelazquez-trafic.timer "" /dvelazquez/monitor/monitor_trafic.cgi#estat monitor
+	fi
 
 	# ---- Sistema
 	IFS='|' read -r st res desde hab <<< "$(fnc_srv_unitat dvelazquez_srv)"

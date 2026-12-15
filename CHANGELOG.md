@@ -13,6 +13,18 @@ Cada versión tiene su etiqueta git `v<versión>`. Las versiones publicadas ante
 
 ---
 
+## 0.21.0 — 2026-12-15
+
+- **MONITOR → Tráfico por equipo y por VLAN**: quién usa la conexión ahora y en la última hora, 24 h o 7 días, como el Torch de MikroTik o el Traffic Graph de pfSense.
+  - **Ahora**: velocidad de Internet (bajada / subida), equipos con tráfico, cada VLAN con sus dos barras y los equipos que más usan, con su nombre (DHCP / VPN). Se actualiza cada 5 s.
+  - **Internet y VLANs**: gráficas en bits/s con tooltip, huecos donde no hubo recogida y vista en tabla; modo claro y oscuro.
+  - **Equipos que más usan**: total bajado y subido, mini gráfica y gráfica de cada equipo con un clic.
+- Cuenta con nftables en una tabla propia (`inet dvelazquez_trafic`, gancho forward, prioridad 50) que no toca la del firewall ni la NAT. Temporizador `dvelazquez-trafic` cada 60 s → SQLite (`/var/lib/dvelazquez/trafic/trafic.db`): puntos de 1 min durante 24 h y de 15 min durante 7 días. Aguanta que los contadores vuelvan a cero.
+- Va con Enrutar (al iniciarlo arranca, al detenerlo se para). Activar / desactivar, recoger ahora y borrar los datos desde la página.
+- INICIO → Servicios: «Tráfico por equipo y VLAN» en el grupo Monitor.
+- CLI: `monitor trafic estat | activar | desactivar | recollir | ara | serie <total|interfaz|VID|IP> <1h|24h|7d> | top <n> <periodo> | dades <periodo> [n] | buidar` (las consultas no llenan el DEBUG-LOG).
+- Pruebas: sección 8m (tráfico real desde el laboratorio: pings y una descarga de 2 MB).
+
 ## 0.20.0 — 2026-12-15
 
 - **MONITOR → Equipos** (nueva pestaña de la barra superior): inventario de todos los equipos vistos en la LAN: en línea o desconectado, MAC y fabricante, IP, VLAN, puerto del bridge, nombre (DHCP o reserva), primera y última vez, una etiqueta propia y si está aprobado. Resumen Equipos / En línea / Nuevos sin aprobar, filtros (VLAN, estado, solo nuevos, búsqueda) y **Actualizar cada minuto**.

@@ -23,10 +23,14 @@ case "$OPCIO_1" in
 iniciar)
 	source "$DIR_ENRUTAR/enrutar_iniciar_aturar"
 	fnc_enrutar_iniciar $@
+	# Monitor → Tráfico por equipo y por VLAN: va con el enrutamiento
+	"$DIR_SCRIPTS/monitor/monitor" trafic aplicar >/dev/null 2>&1
 	;;
 aturar)
 	source "$DIR_ENRUTAR/enrutar_iniciar_aturar"
 	fnc_enrutar_aturar $@
+	# Monitor → Tráfico por equipo y por VLAN: última recogida y se para
+	"$DIR_SCRIPTS/monitor/monitor" trafic aturar >/dev/null 2>&1
 	;;
 estat)
 	source "$DIR_ENRUTAR/enrutar_estat"
