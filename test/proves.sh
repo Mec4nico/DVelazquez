@@ -36,7 +36,14 @@ comprova_no() {
 	if "$@" >/dev/null 2>&1; then ko "$desc" "se esperaba que fallara: $*"; else ok "$desc"; fi
 }
 
-cli() { echo "$*" | nc 127.0.0.1 1234; }
+cli() {
+	echo "$*" | nc 127.0.0.1 1234
+	# Después de (re)arrancar la LAN el bridge tarda unos segundos en reenviar:
+	# se espera (hasta 8 s, sin comprobar nada) a que pc1 llegue al router
+	case "$*" in
+	"lan iniciar" | "lan reiniciar") espera_ping pc1 10.0.1.1 ;;
+	esac
+}
 
 # Login con el formulario (mod_auth_form): deja la cookie de sesión en un fichero
 # sessio usuario:contraseña [base]  -> escribe la ruta del fichero de cookies
