@@ -2696,7 +2696,7 @@ cli wan estat >/dev/null
 cli lan configurar vlan guardar Mal 0 10.9.9.0/24 10.9.9.1/24 >/dev/null
 log=$(cli log mostrar 5000)
 comprova "registra la orden recibida (lan iniciar)" grep -q '|REQ|[0-9]*|A||lan iniciar$' <<< "$log"
-comprova "registra los comandos de Linux (ip ... br0 type bridge)" grep -q '|CMD|[0-9]*|A|0|ip l a name br0 type bridge' <<< "$log"
+comprova "registra los comandos de Linux (ip ... br0 type bridge)" grep -q '|CMD|[0-9]*|A|0|ip l a name br0 address 02:[0-9a-f:]* type bridge' <<< "$log"
 comprova "registra la salida de los comandos (sqlite3)" grep -q '|OUT|[0-9]*|A||1|10.0.1.1/24|br0.1' <<< "$log"
 comprova "registra el código de retorno de un comando que falla" grep -qE '\|CMD\|[0-9]+\|A\|1\|ip link show br0' <<< "$log"
 comprova "marca los errores que el script silencia" grep -q '|ERR|[0-9]*|A|s|Device "br0" does not exist.' <<< "$log"
