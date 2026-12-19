@@ -363,10 +363,9 @@ fnc_serveis() {
 
 	# Programas que pueden interferir: lo correcto es que estén parados mientras el router funciona
 	IFS='|' read -r st res desde hab <<< "$(fnc_srv_unitat NetworkManager)"
-	if [ "$st" = active ] && [ "$(cat /proc/sys/net/ipv6/conf/all/disable_ipv6 2>/dev/null)" = 1 ]; then
-		fnc_srv_linia nm "NetworkManager" error "En marcha con la WAN iniciada: puede cambiar las interfaces del router. Reinicia la WAN (lo para)" NetworkManager "$desde" /dvelazquez/wan/wan.cgi sistema
-	elif [ "$st" = active ]; then
-		fnc_srv_linia nm "NetworkManager" actiu "En marcha: DVelázquez lo para al iniciar la WAN" NetworkManager "$desde" /dvelazquez/wan/wan.cgi sistema
+	# Ya no se para entero: la WAN y los puertos de la LAN se le quitan (no gestionados)
+	if [ "$st" = active ]; then
+		fnc_srv_linia nm "NetworkManager" actiu "En marcha: no gestiona la WAN ni los puertos de la LAN (DVelázquez se los quita)" NetworkManager "$desde" /dvelazquez/wan/wan.cgi sistema
 	elif [ "$st" = failed ]; then
 		fnc_srv_linia nm "NetworkManager" error "Ha fallado: $(fnc_srv_journal NetworkManager)" NetworkManager "$desde" /dvelazquez/wan/wan.cgi sistema
 	else

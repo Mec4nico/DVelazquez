@@ -364,6 +364,8 @@ case "$1" in
 	# Orden de la web: argumentos = la frase (el CLI las separa por espacios)
 	shift
 	frase="$*"
+	# La web manda codificada (%XX) una frase que no sea de palabras sencillas
+	[[ "$frase" == *%[0-9A-Fa-f][0-9A-Fa-f]* ]] && frase=$(printf '%b' "${frase//%/\\x}")
 	frase="${frase%"${frase##*[![:space:]]}"}"
 	if [ "$frase" != "$FRASE_DESINSTALAR" ]; then
 		echo "Error: la frase de confirmación no es correcta"

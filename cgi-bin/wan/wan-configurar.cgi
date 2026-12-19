@@ -41,7 +41,7 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
 				if [ "$g_mode $g_int" != "$mode $int" ] || { [ "$mode" = manual ] && [ "$g_ip $g_pe $g_dns" != "$ip $pe $dns" ]; }; then
 					ERROR="No se ha podido comprobar que la configuración se haya guardado. $MSG_SENSE_RESPOSTA"
 				else
-					MISSATGE="Configuración guardada. Detén e inicia de nuevo la WAN para que se aplique."
+					MISSATGE="Configuración guardada. Si la WAN estaba en marcha, se ha reiniciado con la nueva configuración."
 				fi
 			fi
 		fi

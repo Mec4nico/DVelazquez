@@ -2865,13 +2865,13 @@ comprova "sin servicio: guardar la WAN dice que el servicio no responde" conte "
 comprova_no "sin servicio: guardar la WAN no dice «Configuración guardada»" conte "$r" 'Configuración guardada'
 r=$(s_cgi lan/lan_bridge.cgi admin 'accio=desar&stp=0&ageing=300' DVELAZQUEZ_SOCKET=$SOCK_NO)
 comprova "sin servicio: LAN → Bridge muestra el error" conte "$r" 'El servicio de órdenes no responde'
-comprova_no "sin servicio: LAN → Bridge no redirige como si se hubiera guardado" conte "$r" '^Status: 303'
+comprova_no "sin servicio: LAN → Bridge no redirige como si se hubiera guardado" conte "$r" 'Status: 303'
 r=$(s_cgi wan/wan.cgi admin '' DVELAZQUEZ_SOCKET=$SOCK_NO)
 comprova "sin servicio: el estado (fnc_web_resposta) muestra el error y no «Hecho.»" bash -c "grep -q 'El servicio de órdenes no responde' <<< \"\$1\" && ! grep -q 'Hecho.' <<< \"\$1\"" _ "$(grep -o 'msg-[a-z]*">[^<]*' <<< "$r")"
 comprova "con servicio: el mismo CGI funciona (lo anterior era por el socket)" conte "$(s_cgi wan/wan.cgi admin '')" 'badge-ok'
 # DEBUG-LOG: el propio CGI comprueba que sea admin
-comprova "DEBUG-LOG: debug.cgi da 403 a un usuario normal (comprobación del CGI)" conte "$(s_cgi debug/debug.cgi "$S_USR" '')" '^Status: 403'
-comprova "DEBUG-LOG: debug-dades.cgi da 403 a un usuario normal (comprobación del CGI)" conte "$(s_cgi debug/debug-dades.cgi "$S_USR" '' 'QUERY_STRING=format=text&n=10')" '^Status: 403'
+comprova "DEBUG-LOG: debug.cgi da 403 a un usuario normal (comprobación del CGI)" conte "$(s_cgi debug/debug.cgi "$S_USR" '')" 'Status: 403'
+comprova "DEBUG-LOG: debug-dades.cgi da 403 a un usuario normal (comprobación del CGI)" conte "$(s_cgi debug/debug-dades.cgi "$S_USR" '' 'QUERY_STRING=format=text&n=10')" 'Status: 403'
 comprova "DEBUG-LOG: por Apache, un usuario normal tampoco entra" test "$(web_codi debug/debug.cgi "$S_USR:$S_PWD")" != 200
 comprova "DEBUG-LOG: admin sí entra" test "$(web_codi debug/debug.cgi)" = 200
 # Acciones: solo por POST del mismo origen, y después 303 (F5 no las repite)
