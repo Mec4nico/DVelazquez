@@ -743,18 +743,27 @@ comprova "web: activar sin origen rechazado (CSRF)" bash -c "test '$r' = 200 && 
 # Exportar e importar: un paquete subido por TFTP no es de fiar
 P=$(mktemp -d)
 comprova "config exportar: paquete .tgz" grep -q "^OK" <<< "$(cli config exportar $P/ok.tgz)"
-comprova "el paquete tiene la base de datos y los .conf (sin la huella)" test "$(tar -tzf $P/ok.tgz | sort | tr '\n' ' ')" = "alertes.conf bridge.conf data ddns.conf dns.conf dvelazquez.db firewall.conf firma moduls tftp.conf versio vigila.conf vpn.conf wan.conf "
+comprova "el paquete tiene la base de datos y los .conf (sin la huella)" test "$(tar -tzf $P/ok.tgz | LC_ALL=C sort | tr '\n' ' ')" = "alertes.conf bridge.conf data ddns.conf dns.conf dvelazquez.db firewall.conf firma moduls sequencia tftp.conf us versio vigila.conf vpn.conf wan.conf "
 comprova "config importar comprovar: paquete válido" grep -q "^OK Paquete válido" <<< "$(cli config importar comprovar $P/ok.tgz)"
 # Paquete para modificar: $1 (por defecto el exportado al principio)
 mal() { rm -rf $P/x; mkdir $P/x; tar -xzf "${1:-$P/ok.tgz}" -C $P/x; }
-# Firma un paquete preparado en $1 con la clave del router (como si lo hubiera exportado él)
+# Firma un paquete preparado en $1 con la clave del router (como si lo hubiera
+# exportado él). La clave la lee python3 del archivo: nunca en la línea de órdenes
 signa() {
 	local f h
 	rm -f "$1/firma"
 	h=$(for f in $(cd "$1" && LC_ALL=C ls -1); do
 		printf '%s %s\n' "$f" "$(sha256sum < "$1/$f" | cut -d' ' -f1)"
-	done | openssl dgst -sha256 -mac HMAC -macopt "hexkey:$(cat /etc/dvelazquez/config-firma.key)" -r | cut -d' ' -f1)
+	done | python3 -I -c 'import sys, hmac, hashlib; k = bytes.fromhex(open(sys.argv[1]).read().strip()); print(hmac.new(k, sys.stdin.buffer.read(), hashlib.sha256).hexdigest())' /etc/dvelazquez/config-firma.key)
 	echo "$h" > "$1/firma"
+}
+# Aplicación automática: entre una subida y la siguiente hay que esperar (gestio_tftp
+# ignora las que llegan menos de 15 s después de la anterior o mientras se carga otra)
+espera_pujada() {
+	local t i
+	t=$(cat /var/lib/dvelazquez/tftp/darrera_pujada 2>/dev/null); [[ "$t" =~ ^[0-9]+$ ]] || t=0
+	while [ $(($(date +%s) - t)) -lt 16 ]; do sleep 1; done
+	for i in $(seq 1 60); do systemctl is-active --quiet dvelazquez-tftp-importacio || break; sleep 1; done
 }
 empaqueta() { tar -czf $P/mal.tgz -C $P/x . 2>/dev/null; cli config importar comprovar $P/mal.tgz; }
 mal; sed -i 's/^WAN_INT=.*/WAN_INT=wan0;touch \/tmp\/proves-pwn/' $P/x/wan.conf
@@ -832,12 +841,14 @@ if [ -x /usr/sbin/in.tftpd ] && id tftp >/dev/null 2>&1; then
 	mal $P/auto.tgz; sqlite3 $P/x/dvelazquez.db "INSERT INTO lan (ip_xarxa, ip_gateway, if_lan) VALUES ('10.0.78.0/24','10.0.78.1/24','br0.78'); INSERT INTO vlan (vid, nom, lan_id, bridge) VALUES (78, 'Tftp78', last_insert_rowid(), 'br0');"
 	rm -f $P/x/firma; tar -czf $P/v78.tgz -C $P/x .
 	# Sin la firma del router (lo ha hecho otro equipo): no se aplica solo
+	espera_pujada
 	tftp_put pc1 $P/v78.tgz 10.0.1.1/dvelazquez-subida.tgz
 	for i in $(seq 1 15); do cli gestio tftp estat | grep -q '^darrera|[0-9]*|auto|error|.*firmado' && break; sleep 1; done
 	comprova "aplicación automática: un paquete sin la firma del router no se aplica" bash -c "echo 'gestio tftp estat' | nc -U /run/dvelazquez-srv/ordres.sock | grep -q '^darrera|[0-9]*|auto|error|.*firmado' && ! echo 'lan configurar vlan mostrar' | nc -U /run/dvelazquez-srv/ordres.sock | grep -q '^Tftp78|'"
 	for i in $(seq 1 10); do systemctl is-active --quiet dvelazquez-tftp-auto.path && break; sleep 1; done
 	# Firmado por el router: se aplica solo
 	signa $P/x; tar -czf $P/v78.tgz -C $P/x .
+	espera_pujada
 	tftp_put pc1 $P/v78.tgz 10.0.1.1/dvelazquez-subida.tgz
 	for i in $(seq 1 20); do cli lan configurar vlan mostrar | grep -q '^Tftp78|' && break; sleep 1; done
 	espera_wan
@@ -849,6 +860,7 @@ if [ -x /usr/sbin/in.tftpd ] && id tftp >/dev/null 2>&1; then
 	mal; sed -i 's/^WAN_INT=.*/WAN_INT=wan0;touch \/tmp\/proves-pwn/' $P/x/wan.conf; signa $P/x; tar -czf $P/mal.tgz -C $P/x .
 	# Si la subida llega justo cuando el TFTP se reinicia (tras la carga anterior), se repite
 	for intent in 1 2; do
+		espera_pujada
 		tftp_put pc1 $P/mal.tgz 10.0.1.1/dvelazquez-subida.tgz
 		for i in $(seq 1 15); do cli gestio tftp estat | grep -q '^darrera|[0-9]*|auto|error|.*wan.conf' && break 2; sleep 1; done
 	done
@@ -2793,6 +2805,165 @@ if command -v fail2ban-client >/dev/null && [ -n "$PC1_IP" ]; then
 	comprova "fuerza bruta: desbloqueada, vuelve a llegar" test "$(pc pc1 curl -sk -o /dev/null -w '%{http_code}' --max-time 3 https://$Z_GW/dvelazquez/)" = 302
 fi
 rm -f /tmp/proves-pwn* /tmp/proves-wan.conf
+
+######################################################################
+seccio "8q. Configuración: firma, secuencia y guardado"
+######################################################################
+SOCK=/run/dvelazquez-srv/ordres.sock
+CLAU=/etc/dvelazquez/config-firma.key
+SEQ_A=/etc/dvelazquez/config-sequencia-aplicada
+GUARDADA=/etc/dvelazquez/config
+Q=$(mktemp -d)
+# Lo que se cambia aquí se deja como estaba al final
+[ -e "$SEQ_A" ] && cp -a "$SEQ_A" "$Q/seq-aplicada"
+[ -d "$GUARDADA" ] && cp -a "$GUARDADA" "$Q/guardada"
+cli config exportar $Q/a.tgz >/dev/null      # (crea la clave si no la había)
+cp -a "$CLAU" "$Q/clau"
+mal_q() { rm -rf "${Q:?}/x"; mkdir "$Q/x"; tar -xzf "$1" -C "$Q/x"; }
+paq_q() { rm -f "$1"; (cd "$Q/x" && tar -czf "$1" -- *); }
+
+# La clave nunca en la línea de órdenes (cualquier usuario lee /proc/<pid>/cmdline)
+sh -c "sleep 3; true $(cat "$CLAU")" & CTL=$!
+sleep 0.5
+comprova "firma: (control) la búsqueda en /proc/*/cmdline encuentra la clave si está en la línea de órdenes" bash -c "grep -qalsF -f $CLAU /proc/[0-9]*/cmdline"
+kill $CTL 2>/dev/null; wait $CTL 2>/dev/null
+( for i in 1 2 3 4; do cli config exportar $Q/b.tgz >/dev/null; cli config importar comprovar $Q/b.tgz >/dev/null; done; touch $Q/fi ) &
+vist=0
+while [ ! -e $Q/fi ]; do grep -qalsF -f "$CLAU" /proc/[0-9]*/cmdline && vist=1; done
+wait
+comprova "firma: la clave nunca aparece en /proc/*/cmdline al exportar e importar" test "$vist" = 0
+comprova "firma: paquete exportado firmado (64 cifras hexadecimales)" bash -c "tar -xzOf $Q/b.tgz firma | grep -qxE '[0-9a-f]{64}'"
+
+# Firma vacía o clave inservible: nunca se acepta
+mal_q $Q/a.tgz; : > $Q/x/firma; paq_q $Q/buida.tgz
+comprova "firma vacía: la aplicación automática la rechaza" grep -q '^Error: el paquete no está firmado' <<< "$(cli config importar auto $Q/buida.tgz)"
+comprova "firma vacía: importar a mano avisa de que no es de este router" grep -q '^Aviso: el paquete no lo ha exportado' <<< "$(cli config importar comprovar $Q/buida.tgz)"
+mv "$CLAU" "$Q/clau-real"; mkdir "$CLAU"
+comprova "clave inservible: exportar falla y no deja un paquete sin firma" bash -c "grep -q '^Error: no se ha podido firmar' <<< \"\$(echo 'config exportar $Q/c.tgz' | nc -U $SOCK)\" && test ! -e $Q/c.tgz"
+comprova "clave inservible: una firma vacía tampoco vale" grep -q '^Error: el paquete no está firmado' <<< "$(cli config importar auto $Q/buida.tgz)"
+rmdir "$CLAU"; mv "$Q/clau-real" "$CLAU"
+
+# Secuencia: la aplicación automática solo acepta paquetes más nuevos que el último aplicado
+seq_a=$(tar -xzOf $Q/a.tgz sequencia)
+comprova "secuencia: el paquete lleva número y uso (guardar) dentro de la firma" bash -c "[[ '$seq_a' =~ ^[0-9]+$ ]] && [ \"\$(tar -xzOf $Q/a.tgz us)\" = guardar ]"
+comprova "secuencia: cada exportación tiene un número más alto" test "$(tar -xzOf $Q/b.tgz sequencia)" -gt "$seq_a"
+(umask 077; echo "$seq_a" > "$SEQ_A")   # como si ya se hubiera aplicado el paquete a
+comprova "secuencia: un paquete ya aplicado (o más antiguo) no se aplica solo" grep -q '^Error: paquete antiguo o ya aplicado' <<< "$(cli config importar auto $Q/a.tgz)"
+comprova "secuencia: a mano se puede cargar, pero avisa de que es antiguo" bash -c "r=\$(echo 'config importar comprovar $Q/a.tgz' | nc -U $SOCK); grep -q '^Aviso: paquete ANTIGUO' <<< \"\$r\" && grep -q '^OK' <<< \"\$r\""
+mal_q $Q/a.tgz; echo 999999999 > $Q/x/sequencia; paq_q $Q/seq.tgz
+comprova "secuencia: cambiar el número rompe la firma" grep -q '^Error: el paquete no está firmado' <<< "$(cli config importar auto $Q/seq.tgz)"
+mal_q $Q/a.tgz; rm -f "$Q/x/sequencia" "$Q/x/us"; signa $Q/x; paq_q $Q/vell.tgz
+comprova "secuencia: un paquete firmado sin número (versión anterior) no se aplica solo" grep -q '^Error: el paquete es de una versión anterior' <<< "$(cli config importar auto $Q/vell.tgz)"
+cli config exportar $Q/d.tgz descarga >/dev/null
+comprova "descarga: el paquete publicado para descargar lleva us=descarga" test "$(tar -xzOf $Q/d.tgz us 2>/dev/null)" = descarga
+comprova "descarga: nunca se aplica solo aunque sea nuevo y esté firmado" grep -q '^Error: es el archivo de descarga' <<< "$(cli config importar auto $Q/d.tgz)"
+comprova "descarga: a mano sí se puede comprobar" grep -q '^OK Paquete válido' <<< "$(cli config importar comprovar $Q/d.tgz)"
+
+# Esquema de la base de datos: lista blanca (exactamente el de lan_bd)
+mal_q $Q/a.tgz; rm -f "$Q/x/firma"
+sqlite3 $Q/x/dvelazquez.db "CREATE TABLE r2 (mac TEXT PRIMARY KEY, ip TEXT NOT NULL UNIQUE); INSERT INTO r2 SELECT mac, ip FROM dhcp_reserva; DROP TABLE dhcp_reserva; ALTER TABLE r2 RENAME TO dhcp_reserva;"
+paq_q $Q/esq.tgz
+comprova "esquema: una tabla a la que le falta una columna se rechaza" grep -q 'esquema que no es de DVelázquez' <<< "$(cli config importar comprovar $Q/esq.tgz)"
+mal_q $Q/a.tgz; rm -f "$Q/x/firma"
+sqlite3 $Q/x/dvelazquez.db "CREATE TABLE r2 (mac TEXT PRIMARY KEY, ip TEXT NOT NULL UNIQUE, nom TEXT DEFAULT/**/(lower(''))); INSERT INTO r2 SELECT * FROM dhcp_reserva; DROP TABLE dhcp_reserva; ALTER TABLE r2 RENAME TO dhcp_reserva;"
+paq_q $Q/esq.tgz
+comprova "esquema: DEFAULT con una función escondida tras un comentario se rechaza" grep -q 'esquema que no es de DVelázquez' <<< "$(cli config importar comprovar $Q/esq.tgz)"
+mal_q $Q/a.tgz; rm -f "$Q/x/firma"
+sqlite3 $Q/x/dvelazquez.db "PRAGMA foreign_keys=OFF; BEGIN; CREATE TABLE vlan_nova (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			vid INTEGER NOT NULL,
+			nom TEXT NOT NULL,
+			lan_id INTEGER NOT NULL UNIQUE,
+			bridge TEXT NOT NULL DEFAULT 'br0',
+			UNIQUE(bridge, vid),
+			FOREIGN KEY(lan_id) REFERENCES lan(id) ON DELETE CASCADE);
+	INSERT INTO vlan_nova SELECT id, vid, nom, lan_id, bridge FROM vlan; DROP TABLE vlan; ALTER TABLE vlan_nova RENAME TO vlan; COMMIT;"
+paq_q $Q/esq.tgz
+comprova "esquema: una base de datos migrada en la 0.10 (tabla renombrada) se sigue aceptando" grep -q '^OK Paquete válido' <<< "$(cli config importar comprovar $Q/esq.tgz)"
+
+# Nombres de los archivos del paquete: exactos
+mal_q $Q/a.tgz; echo x > "$Q/x/moduls data"; paq_q $Q/esp.tgz
+comprova "paquete: un archivo con espacios hecho de nombres válidos ('moduls data') se rechaza" grep -q '^Error: el paquete contiene algo que no es' <<< "$(cli config importar comprovar $Q/esp.tgz)"
+# WAN_INT: solo un puerto físico de este PC
+for w in br0.1 lo; do
+	mal_q $Q/a.tgz; rm -f "$Q/x/firma"; sed -i "s/^WAN_INT=.*/WAN_INT=$w/" $Q/x/wan.conf; paq_q $Q/wan.tgz
+	comprova "paquete: WAN_INT=$w (no es un puerto físico) rechazado" grep -q 'no es un puerto físico' <<< "$(cli config importar comprovar $Q/wan.tgz)"
+done
+
+# Exportar: la carpeta real, sin enlaces en ningún punto del camino
+mkdir -p /tmp/proves-real; ln -sfn /tmp/proves-real /tmp/proves-enllac-dir
+comprova "exportar: /./ a través de un enlace simbólico rechazado" bash -c "grep -q '^Error: el destino debe estar en una carpeta de root' <<< \"\$(echo 'config exportar /tmp/proves-enllac-dir/./x.tgz' | nc -U $SOCK)\" && test ! -e /tmp/proves-real/x.tgz"
+comprova "exportar: carpeta que es un enlace simbólico rechazada" bash -c "grep -q '^Error: el destino debe estar en una carpeta de root' <<< \"\$(echo 'config exportar /tmp/proves-enllac-dir/x.tgz' | nc -U $SOCK)\" && test ! -e /tmp/proves-real/x.tgz"
+mkdir -p /tmp/proves-real/sub && chmod 777 /tmp/proves-real
+comprova "exportar: carpeta dentro de otra en la que puede escribir cualquiera rechazada" grep -q '^Error: el destino debe estar en una carpeta de root' <<< "$(cli config exportar /tmp/proves-real/sub/x.tgz)"
+rm -rf /tmp/proves-real /tmp/proves-enllac-dir
+
+# Guardar: de uno en uno (flock), completo, y el arranque se recupera de un corte
+( cli config guardar > $Q/g1 ) & ( cli config guardar > $Q/g2 ) &
+wait
+comprova "guardar: dos a la vez acaban bien y la configuración guardada queda completa" bash -c "grep -q '^OK' $Q/g1 && grep -q '^OK' $Q/g2 && test -f $GUARDADA/empremta && test -s $GUARDADA/dvelazquez.db && test ! -e $GUARDADA.antiga"
+comprova "guardar: el bloqueo solo lo puede abrir root (600)" test "$(stat -c '%U %a' /etc/dvelazquez/config.lock)" = "root 600"
+G=$(mktemp -d)
+mkdir "$G/config.antiga"; echo x > "$G/config.antiga/empremta"; echo x > "$G/config.antiga/dvelazquez.db"; echo "wan=1" > "$G/config.antiga/moduls"
+DIR_CONFIG_GUARDADA="$G/config" bash -c "source $DVELAZQUEZ/scripts/config/config >/dev/null 2>&1; fnc_config_recupera"
+comprova "guardar: si se corta entre los dos cambios de nombre, vale la anterior (.antiga)" bash -c "test -f $G/config/empremta && test ! -e $G/config.antiga"
+rm -rf "${G:?}"
+
+# «Configuración de fábrica»: clave de firma nueva
+comprova "fábrica: fnc_fabrica_esborra_dades cambia la clave de firma" bash -c "source $DVELAZQUEZ/scripts/config/config >/dev/null 2>&1; declare -f fnc_fabrica_esborra_dades | grep -q fnc_fabrica_rota_clau"
+bash -c "source $DVELAZQUEZ/scripts/config/config >/dev/null 2>&1; fnc_fabrica_rota_clau"
+comprova "fábrica: la clave es otra (y válida)" bash -c "grep -qxE '[0-9a-f]{64}' $CLAU && ! cmp -s $CLAU $Q/clau"
+comprova "fábrica: con la clave nueva, un paquete exportado antes ya no se aplica solo" grep -q '^Error: el paquete no está firmado' <<< "$(cli config importar auto $Q/b.tgz)"
+cp -a "$Q/clau" "$CLAU"
+
+# TFTP: subidas seguidas, otra carga en marcha, IP manual ocupada y carpeta ajena
+DADES=/var/lib/dvelazquez/tftp
+TCONF="$DVELAZQUEZ/scripts/gestio/tftp.conf"; cp -a "$TCONF" $Q/tftp.conf
+TCARPETA=$(cli gestio tftp mostrar | sed -n 's/^carpeta|//p'); TPUJ=$(cli gestio tftp mostrar | sed -n 's/^fitxer_pujada|//p')
+if [ -n "$TCARPETA" ] && [ -n "$TPUJ" ] && ! systemctl is-active --quiet dvelazquez-tftp-auto.path; then
+	TCREADA=""
+	[ -d "$TCARPETA" ] || { mkdir -p "$TCARPETA"; TCREADA=1; }
+	for f in darrera_pujada darrera_importacio; do [ -e $DADES/$f ] && cp -a $DADES/$f $Q/$f; done
+	echo hola > "${TCARPETA:?}/${TPUJ:?}"; mkdir -p $DADES; date +%s > $DADES/darrera_pujada
+	bash "$DVELAZQUEZ/scripts/gestio/gestio" tftp rebut >/dev/null 2>&1
+	comprova "TFTP rebut: una subida demasiado seguida no se aplica (se queda en la carpeta)" bash -c "test -e '$TCARPETA/$TPUJ' && test ! -e $DADES/rebut.tgz && grep -q 'demasiado seguida' $DADES/darrera_importacio"
+	rm -f $DADES/darrera_pujada
+	systemd-run --quiet --collect --unit=dvelazquez-tftp-importacio sleep 30
+	bash "$DVELAZQUEZ/scripts/gestio/gestio" tftp rebut >/dev/null 2>&1
+	comprova "TFTP rebut: con otra carga en marcha no pisa el archivo (se queda en la carpeta)" bash -c "test -e '$TCARPETA/$TPUJ' && test ! -e $DADES/rebut.tgz && grep -q 'Ya se está cargando' $DADES/darrera_importacio"
+	systemctl stop dvelazquez-tftp-importacio 2>/dev/null
+	rm -f "${TCARPETA:?}/${TPUJ:?}" $DADES/rebut.tgz $DADES/darrera_pujada $DADES/darrera_importacio
+	for f in darrera_pujada darrera_importacio; do [ -e $Q/$f ] && cp -a $Q/$f $DADES/$f; done
+	[ -n "$TCREADA" ] && rmdir "$TCARPETA" 2>/dev/null
+fi
+BD_Q="$DVELAZQUEZ/scripts/bd/dvelazquez.db"
+read -r QX QG <<< "$(sqlite3 "$BD_Q" "SELECT ip_xarxa, ip_gateway FROM lan WHERE if_lan='br0.1';" | tr '|' ' ')"
+if [ -n "$QX" ] && ip link show br0.1 >/dev/null 2>&1; then
+	QP=$(sqlite3 "$BD_Q" "SELECT inici FROM dhcp WHERE iface='br0.1';")
+	[ -n "$QP" ] && comprova "TFTP: IP manual dentro del rango DHCP de la VLAN Admin rechazada" grep -q 'rango DHCP' <<< "$(cli gestio tftp guardar ip=$QP)"
+	QR="${QX%.*}.241"
+	sqlite3 "$BD_Q" "INSERT INTO dhcp_reserva (mac, ip, nom) VALUES ('02:00:00:00:99:41', '$QR', 'proves8q');"
+	comprova "TFTP: IP manual reservada en el DHCP rechazada" grep -q 'reservada en el DHCP' <<< "$(cli gestio tftp guardar ip=$QR)"
+	sqlite3 "$BD_Q" "DELETE FROM dhcp_reserva WHERE mac='02:00:00:00:99:41';"
+	QPC=$(pc pc1 ip -4 -o addr show dev eth0 2>/dev/null | awk '{print $4}' | head -1); QPC=${QPC%/*}
+	if [ -n "$QPC" ] && [ "${QPC%.*}" = "${QX%.*}" ]; then
+		comprova "TFTP: IP manual que ya usa otro equipo (pc1) rechazada" grep -q 'ya la usa otro equipo' <<< "$(cli gestio tftp guardar ip=$QPC)"
+	fi
+	comprova "TFTP: los errores de la IP no cambian tftp.conf" cmp -s "$TCONF" $Q/tftp.conf
+fi
+if [ -x /usr/sbin/in.tftpd ] && id tftp >/dev/null 2>&1 && ip link show br0.1 >/dev/null 2>&1; then
+	mkdir -p /srv/proves-aliena && echo dades > /srv/proves-aliena/altre.txt && chown -R nobody /srv/proves-aliena && chmod 750 /srv/proves-aliena
+	sed -i 's#^TFTP_CARPETA=.*#TFTP_CARPETA=/srv/proves-aliena#; s#^TFTP_ACTIU=.*#TFTP_ACTIU=1#; s#^TFTP_PUJADA=.*#TFTP_PUJADA=1#' "$TCONF"
+	comprova "TFTP: una carpeta que ya existe con otros archivos no se usa" grep -q 'no es del TFTP de DVelázquez' <<< "$(cli gestio tftp aplicar)"
+	comprova "TFTP: ni se le cambian el dueño ni los permisos" test "$(stat -c '%U %a' /srv/proves-aliena)" = "nobody 750"
+	rm -rf /srv/proves-aliena
+fi
+cp -a $Q/tftp.conf "$TCONF"; cli gestio tftp aplicar >/dev/null 2>&1
+
+# Se deja todo como estaba
+if [ -e "$Q/seq-aplicada" ]; then cp -a "$Q/seq-aplicada" "$SEQ_A"; else rm -f "$SEQ_A"; fi
+rm -rf /etc/dvelazquez/config; [ -d "$Q/guardada" ] && cp -a "$Q/guardada" /etc/dvelazquez/config
+rm -rf "${Q:?}"
 
 ######################################################################
 seccio "9. Reiniciar y detener"
