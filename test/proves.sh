@@ -385,13 +385,13 @@ comprova "menú LAN: sección LAN con Estado, VLANs y Bridge" bash -c "tr -d '\n
 comprova "menú LAN: sección Switch (puertos físicos) con Puertos y DHCP justo después de Bridge; Acciones por POST" bash -c "tr -d '\n' <<< \"\$1\" | grep -qE 'lan_bridge.cgi.*nav-grup-fisic.*>Switch<.*lan_configurar_bridge.cgi.*lan_dhcp.cgi.*>Acciones<.*method=\"post\" action=\"/dvelazquez/lan/lan.cgi\".*name=\"comand\" value=\"iniciar\".*value=\"aturar\".*value=\"reiniciar\"'" _ "$menu_lan"
 comprova "páginas de puertos físicos y de interfaces bridge marcadas" bash -c "grep -q 'tipus-fisic' <<< \"\$1\" && grep -q 'tipus-bridge' <<< \"\$2\"" _ "$(web lan/lan_configurar_bridge.cgi)" "$(web lan/lan_bridge.cgi)"
 
-# Un puerto que no se ha configurado nunca entra en el bridge en la VLAN 1
+# Un puerto que no se ha configurado nunca se queda FUERA del bridge (sin configurar)
 fila4=$(sqlite3 "$DVELAZQUEZ/scripts/bd/dvelazquez.db" "SELECT vlan_untag, vlans_tag FROM bridge_ports WHERE interface='port4'")
 sqlite3 "$DVELAZQUEZ/scripts/bd/dvelazquez.db" "DELETE FROM bridge_ports WHERE interface='port4'"
-comprova "puerto sin configurar: VLAN 1 untagged por defecto" grep -q "^port4|lan|.*|1|0|br0$" <<< "$(cli lan configurar bridge mostrar ports)"
-cli lan reiniciar >/dev/null 2>&1
-comprova "al iniciar la LAN el puerto sin configurar entra en br0" bash -c "ip link show port4 | grep -q 'master br0'"
-comprova "... sin etiquetar en la VLAN 1 (PVID)" bash -c "bridge vlan show dev port4 | grep -qE '\s1 PVID Egress Untagged'"
+comprova "puerto sin configurar: sin VLANs y sin bridge (sin configurar)" grep -q "^port4|lan|.*|0|0|$" <<< "$(cli lan configurar bridge mostrar ports)"
+r=$(cli lan reiniciar 2>&1)
+comprova "al iniciar la LAN el puerto sin configurar NO entra en br0" bash -c "! ip link show port4 | grep -q 'master br0'"
+comprova "... y lan iniciar avisa de que está sin configurar" grep -q "port4 sin configurar" <<< "$r"
 comprova "la VLAN 1 es la subinterfaz br0.1 con su puerta de enlace" bash -c "ip -4 addr show dev br0.1 | grep -q '10.0.1.1/24'"
 # Sacado del bridge a propósito (sin ninguna VLAN): se queda fuera
 cli lan configurar bridge establir port4 0 0 >/dev/null
@@ -2735,7 +2735,7 @@ comprova "escudo WAN: desde Internet NO se llega a la web (de fábrica)" test "$
 comprova_no "escudo WAN: desde Internet tampoco al puerto 80" pc isp nc -z -w 2 "$WAN_S" 80
 comprova "escudo WAN: desde la LAN (pc1) sí se llega a la web" bash -c "[ -z '$PC1_IP' ] || test \"\$(ip netns exec pc1 curl -sk -o /dev/null -w '%{http_code}' --max-time 3 https://$Z_GW/dvelazquez/)\" = 302"
 comprova "escudo WAN: el ping desde Internet sigue funcionando (limitado)" pc isp ping -c 1 -W 2 "$WAN_S"
-comprova "escudo WAN: antispoofing (rp_filter=1) en la WAN" test "$(sysctl -n net.ipv4.conf.wan0.rp_filter)" = 1
+comprova "escudo WAN: antispoofing en nftables (fib o las redes de la LAN) y sin redirecciones ICMP en la WAN" bash -c "t=\$(nft list table inet dvelazquez_wan); { grep -q 'fib saddr . iif oif missing' <<< \"\$t\" || grep -q 'ip saddr 10.0.1.0/24 counter packets [0-9]* bytes [0-9]* drop' <<< \"\$t\"; } && test \"\$(sysctl -n net.ipv4.conf.wan0.accept_redirects)\" = 0"
 cli wan escut web 1 >/dev/null
 comprova "escudo WAN: con WAN_WEB=1 la web se abre desde Internet" test "$(pc isp curl -sk -o /dev/null -w '%{http_code}' --max-time 3 https://$WAN_S/dvelazquez/)" = 302
 cli wan escut web 0 >/dev/null
@@ -3231,6 +3231,192 @@ cp -a $Q/tftp.conf "$TCONF"; cli gestio tftp aplicar >/dev/null 2>&1
 if [ -e "$Q/seq-aplicada" ]; then cp -a "$Q/seq-aplicada" "$SEQ_A"; else rm -f "$SEQ_A"; fi
 rm -rf /etc/dvelazquez/config; [ -d "$Q/guardada" ] && cp -a "$Q/guardada" /etc/dvelazquez/config
 rm -rf "${Q:?}"
+######################################################################
+seccio "8r. Red: escudo WAN, aislamiento entre VLANs y bloqueo automático"
+######################################################################
+SOCK=/run/dvelazquez-srv/ordres.sock
+BD8R="$DVELAZQUEZ/scripts/bd/dvelazquez.db"
+WANCONF="$DVELAZQUEZ/scripts/wan/wan.conf"; FWCONF="$DVELAZQUEZ/scripts/firewall/firewall.conf"
+cp -a "$WANCONF" /tmp/proves-8r-wan.conf; cp -a "$FWCONF" /tmp/proves-8r-fw.conf
+RESERVADES=$(bash -c 'source "$1"; echo $INTERFICIES_RESERVADES' _ "$DVELAZQUEZ/scripts/utils/variables.conf")
+for m in wan lan enrutar; do [ "$(cli $m estat | head -1)" = ACTIVAT ] || cli $m iniciar >/dev/null 2>&1; done
+cli firewall activar >/dev/null
+# Puertos de las pruebas: port1 Admin (VLAN 1), port2 VLAN 2, port4 VLAN 10; port5 sin configurar
+declare -A FILA8R=()
+for p in port1 port2 port4 port5; do FILA8R[$p]=$(sqlite3 "$BD8R" "SELECT vlan_untag || '|' || vlans_tag || '|' || bridge FROM bridge_ports WHERE interface='$p';"); done
+VLANS8R_NOVES=""
+for v in 2 10; do
+	grep -q "|$v|10.0.$v.0/24|" <<< "$(cli lan configurar vlan mostrar)" && continue
+	cli lan configurar vlan guardar $v Proves8r$v 10.0.$v.0/24 10.0.$v.1/24 >/dev/null; VLANS8R_NOVES+=" $v"
+done
+cli wan escut web 0 >/dev/null
+declare -A IPS8R=() GW8R=()
+for n in pc1 pc2 pc4 pc5; do
+	IPS8R[$n]=$(pc $n ip -4 -o addr show dev eth0 | awk '{print $4}')
+	GW8R[$n]=$(pc $n ip -4 route show default | awk '{print $3; exit}')
+done
+cli lan configurar bridge establir port1 1 0 br0 >/dev/null
+cli lan configurar bridge establir port2 2 0 br0 >/dev/null
+cli lan configurar bridge establir port4 10 0 br0 >/dev/null
+sqlite3 "$BD8R" "DELETE FROM bridge_ports WHERE interface='port5';"
+cli lan reiniciar >/dev/null 2>&1
+for d in "pc1 10.0.1.10 10.0.1.1" "pc2 10.0.2.20 10.0.2.1" "pc4 10.0.10.40 10.0.10.1"; do
+	read -r n a g <<< "$d"
+	pc "$n" ip -4 addr flush dev eth0; pc "$n" ip addr add "$a/24" dev eth0; pc "$n" ip route replace default via "$g"
+	espera_ping "$n" "$g"
+done
+
+# Puerto sin configurar: fuera del bridge
+comprova "puerto sin configurar (port5): sin VLANs ni bridge" grep -q '^port5|lan|.*|0|0|$' <<< "$(cli lan configurar bridge mostrar ports)"
+comprova "puerto sin configurar (port5): no está en br0 después de lan reiniciar" bash -c "! ip link show port5 | grep -q 'master br0'"
+
+# Escudo WAN: lista blanca de interfaces
+e=$(nft list chain inet dvelazquez_wan entrada)
+comprova "escudo: ya no acepta «todo lo que no es la WAN» (iifname !=)" bash -c "! grep -q 'iifname !=' <<< \"\$1\"" _ "$e"
+comprova "escudo: lista blanca con lo y los bridges (br*)" bash -c "grep -q 'iifname \"lo\" accept' <<< \"\$1\" && grep -q 'iifname \"br\*\" accept' <<< \"\$1\"" _ "$e"
+for r in $RESERVADES; do
+	comprova "escudo: la reservada $r está en la lista blanca (nunca se filtra)" bash -c "grep -q \"iifname \\\"$r\\\" accept\" <<< \"\$1\" && nft list chain inet dvelazquez_wan pas | grep -q \"iifname \\\"$r\\\" accept\"" _ "$e"
+done
+# Una interfaz que no es de confianza (port5, fuera de la LAN y que no es la WAN) se trata como Internet
+ip addr add 198.18.5.1/24 dev port5; ip link set port5 up
+pc pc5 ip -4 addr flush dev eth0; pc pc5 ip addr add 198.18.5.5/24 dev eth0
+comprova_no "escudo: por una interfaz que no es de confianza (port5) no se llega a la web" pc pc5 nc -z -w 2 198.18.5.1 443
+comprova "escudo: ... pero el ping (limitado) sí" pc pc5 ping -c 1 -W 2 198.18.5.1
+ip addr del 198.18.5.1/24 dev port5
+# Sin WAN configurada el escudo sigue cargado (falla cerrado)
+printf 'WAN_MODE=dhcp\nWAN_INT=\n' > "$WANCONF"
+cli wan escut aplicar >/dev/null
+comprova "escudo sin WAN configurada: sigue cargado y descarta" bash -c "nft list chain inet dvelazquez_wan entrada | grep -q 'escudo WAN: entrada no permitida' && echo 'wan escut mostrar' | nc -U $SOCK | grep -qx 'wan|'"
+WAN_S=$(ip -4 -o addr show dev wan0 | awk '{print $4}' | head -1); WAN_S=${WAN_S%/*}
+comprova "escudo sin WAN configurada: desde Internet (wan0) tampoco se llega a la web" test "$(pc isp curl -sk -o /dev/null -w '%{http_code}' --max-time 3 https://$WAN_S/dvelazquez/)" = 000
+# WAN_INT que no es un puerto físico (br0.1, lo, una reservada): se ignora
+for x in br0.1 lo $RESERVADES; do
+	printf 'WAN_MODE=dhcp\nWAN_INT=%s\n' "$x" > "$WANCONF"
+	comprova "wan.conf con WAN_INT=$x: no se usa como WAN" bash -c "[ \"\$(echo 'wan configurar mostrar parametres' | nc -U $SOCK | xargs)\" = dhcp ] && echo 'wan escut mostrar' | nc -U $SOCK | grep -qx 'wan|'"
+done
+comprova "wan.conf con WAN_INT=br0.1: br0.1 conserva su dirección" bash -c "ip -4 addr show dev br0.1 | grep -q '10.0.1.1/24'"
+cp -a /tmp/proves-8r-wan.conf "$WANCONF"; cli wan escut aplicar >/dev/null
+# La WAN no puede ser un puerto de la LAN
+cp -a "$WANCONF" /tmp/proves-8r-wan.ref
+comprova "WAN en un puerto del bridge (port1): rechazada y wan.conf sin tocar" bash -c "echo 'wan configurar guardar dhcp port1' | nc -U $SOCK | grep -q 'es un puerto de la LAN' && cmp -s '$WANCONF' /tmp/proves-8r-wan.ref"
+rm -f /tmp/proves-8r-wan.ref
+comprova "WAN br0.1: rechazada" grep -q '^Error' <<< "$(cli wan configurar guardar dhcp br0.1)"
+
+# Cambiar la WAN en marcha: la anterior se detiene (dhcpcd, IP, ruta) y la NAT y el escudo pasan a la nueva.
+# La WAN nueva es port5 por DHCP: pc5 hace de servidor DHCP sin puerta de enlace ni DNS
+# (así no se añade ninguna ruta por defecto que compita con la del laboratorio)
+PID_DHCP8R=/run/proves-8r-dnsmasq.pid
+pc pc5 dnsmasq --port=0 --no-resolv --no-hosts --bind-interfaces --interface=eth0 --dhcp-authoritative \
+	--dhcp-range=198.18.5.100,198.18.5.150,255.255.255.0,10m --dhcp-option=3 --dhcp-option=6 \
+	--dhcp-leasefile=/run/proves-8r.leases --pid-file="$PID_DHCP8R"
+r=$(cli wan configurar guardar dhcp port5)
+comprova "cambiar la WAN en marcha (wan0 → port5): se detiene la anterior y arranca la nueva" bash -c "grep -q 'se detiene con la configuración anterior' <<< \"\$1\" && grep -q '^OK WAN iniciada' <<< \"\$1\"" _ "$r"
+for _ in $(seq 1 20); do ip -4 -br addr show dev port5 | grep -q 198.18.5.1 && break; sleep 0.5; done
+comprova "WAN anterior: sin dhcpcd y sin dirección en wan0" bash -c "! pgrep -f '^dhcpcd(:| ).*wan0' && ! ip -4 addr show dev wan0 | grep -q inet"
+comprova "WAN anterior: ninguna ruta por defecto por wan0" bash -c "! ip route show default | grep -q 'dev wan0'"
+comprova "WAN nueva: port5 recibe dirección por DHCP" bash -c "ip -4 -br addr show dev port5 | grep -q 198.18.5.1"
+comprova "la NAT de Enrutar pasa a port5 (ninguna regla en wan0)" bash -c "iptables -t nat -S POSTROUTING | grep -q -- '-o port5 .*dvelazquez-nat' && ! iptables -t nat -S POSTROUTING | grep -q -- '-o wan0 '"
+comprova "el escudo pasa a port5 y wan0 sigue sin ser de confianza" bash -c "echo 'wan escut mostrar' | nc -U $SOCK | grep -qx 'wan|port5' && ! nft list chain inet dvelazquez_wan entrada | grep -q 'iifname \"wan0\" accept'"
+# Códigos de salida: si el escudo no se puede cargar, "wan iniciar" falla y no levanta la WAN
+cli wan aturar >/dev/null 2>&1
+comprova "wan aturar: port5 sin dhcpcd ni dirección" bash -c "! pgrep -f '^dhcpcd(:| ).*port5' && ! ip -4 addr show dev port5 | grep -q 198.18.5.1"
+FAKE=$(mktemp -d); printf '#!/bin/sh\nexit 1\n' > "$FAKE/nft"; chmod +x "$FAKE/nft"
+PATH="$FAKE:$PATH" "$DVELAZQUEZ/scripts/wan/wan" iniciar >/dev/null 2>&1; rc=$?
+comprova "código de salida: wan iniciar sin escudo devuelve error ($rc) y no levanta la WAN" bash -c "[ '$rc' != 0 ] && ! pgrep -f '^dhcpcd(:| ).*port5' && [ ! -e /run/dvelazquez/wan_iniciada ]"
+rm -rf "$FAKE"
+[ -s "$PID_DHCP8R" ] && kill "$(cat "$PID_DHCP8R")" 2>/dev/null; rm -f "$PID_DHCP8R" /run/proves-8r.leases
+pc pc5 ip -4 addr flush dev eth0
+"$DVELAZQUEZ/scripts/wan/wan_escut" xyz >/dev/null 2>&1; rc=$?
+comprova "código de salida: wan escut con una opción desconocida devuelve error" test "$rc" != 0
+cli wan configurar guardar dhcp wan0 >/dev/null
+cli wan iniciar >/dev/null 2>&1
+for _ in $(seq 1 20); do ip -4 -br addr show dev wan0 | grep -q 203.0.113 && break; sleep 0.5; done
+comprova "la WAN vuelve a wan0 (DHCP) y la NAT con ella" bash -c "ip -4 -br addr show dev wan0 | grep -q 203.0.113 && iptables -t nat -S POSTROUTING | grep -q -- '-o wan0 .*dvelazquez-nat' && ! iptables -t nat -S POSTROUTING | grep -q -- '-o port5 '"
+for _ in $(seq 1 10); do [ "$(cli wan estat | head -1)" = ACTIVAT ] && break; sleep 1; done
+"$DVELAZQUEZ/scripts/enrutar/enrutar" iniciar >/dev/null 2>&1; rc=$?
+comprova "código de salida: enrutar iniciar con el enrutamiento ya activo devuelve error" test "$rc" != 0
+
+# Aislamiento entre VLANs (firewall.conf de fábrica: activado)
+cli firewall vlans aillament 1 >/dev/null
+v=$(cli firewall vlans mostrar)
+comprova "aislamiento: activado y cargado, VLAN Admin br0.1" bash -c "grep -qx 'aillament|1' <<< \"\$1\" && grep -qx 'carregat|1' <<< \"\$1\" && grep -qx 'admin|br0.1' <<< \"\$1\"" _ "$v"
+comprova_no "aislamiento: pc4 (VLAN 10) NO llega a pc1 (Admin)" ping_pc pc4 10.0.1.10
+comprova_no "aislamiento: pc4 (VLAN 10) NO llega a pc2 (VLAN 2)" ping_pc pc4 10.0.2.20
+comprova_no "aislamiento: pc2 (VLAN 2) NO llega a pc4 (VLAN 10)" ping_pc pc2 10.0.10.40
+comprova "aislamiento: pc1 (Admin) llega a pc2 y a pc4" bash -c "ip netns exec pc1 ping -c 2 -W 1 -i 0.3 10.0.2.20 && ip netns exec pc1 ping -c 2 -W 1 -i 0.3 10.0.10.40"
+comprova "aislamiento: pc4 sigue llegando a su puerta de enlace y a Internet" bash -c "ip netns exec pc4 ping -c 2 -W 1 -i 0.3 10.0.10.1 && ip netns exec pc4 ping -c 2 -W 1 -i 0.3 203.0.113.1"
+comprova "aislamiento: excepción con la VLAN Admin de origen rechazada" grep -q '^Error: la VLAN Admin' <<< "$(cli firewall vlans permetre 1 2)"
+comprova "aislamiento: excepción con una VLAN que no existe rechazada" grep -q '^Error: la VLAN de destino no existe' <<< "$(cli firewall vlans permetre 10 3999)"
+comprova "aislamiento: excepción VLAN 10 → VLAN 2" grep -q '^OK' <<< "$(cli firewall vlans permetre 10 2)"
+comprova "excepción: guardada en firewall.conf" grep -qx 'FW_VLAN_PERMES=br0.10|br0.2' "$FWCONF"
+comprova "excepción: pc4 (VLAN 10) ya llega a pc2 (VLAN 2)" ping_pc pc4 10.0.2.20
+comprova_no "excepción: solo en un sentido (pc2 sigue sin llegar a pc4)" ping_pc pc2 10.0.10.40
+comprova_no "excepción: pc4 sigue sin llegar a Admin" ping_pc pc4 10.0.1.10
+comprova "excepción: quitarla" grep -q '^OK' <<< "$(cli firewall vlans treure 10 2)"
+comprova_no "excepción quitada: pc4 vuelve a no llegar a pc2" ping_pc pc4 10.0.2.20
+cli firewall vlans aillament 0 >/dev/null
+comprova "aislamiento desactivado: pc4 llega a pc1 (Admin)" ping_pc pc4 10.0.1.10
+cli firewall vlans aillament 1 >/dev/null
+# Web: Firewall → Resumen
+pag=$(web firewall/firewall.cgi)
+comprova "web: tarjeta de aislamiento entre VLANs con el formulario de excepciones" bash -c "grep -q 'id=\"vlans\"' <<< \"\$1\" && grep -q 'value=\"vlans_permetre\"' <<< \"\$1\"" _ "$pag"
+comprova "menú Firewall: entrada Aislamiento entre VLANs" grep -q 'firewall.cgi#vlans' <<< "$(web firewall/firewall-menu.cgi)"
+r=$(web_post firewall/firewall.cgi "accio=vlans_permetre&origen=br0.10&desti=br0.2")
+comprova "web: añadir una excepción (303)" bash -c "grep -q '^303 ' <<< \"\$1\" && grep -qx 'FW_VLAN_PERMES=br0.10|br0.2' '$FWCONF'" _ "$r"
+curl -s -b "$(sessio "$AUTH")" -o /dev/null --data "accio=vlans_aillament&valor=0" "$WEB/firewall/firewall.cgi"
+comprova "web: POST sin origen (CSRF) no desactiva el aislamiento" grep -qx 'FW_AILLAMENT=1' "$FWCONF"
+r=$(web_post firewall/firewall.cgi "accio=vlans_treure&origen=br0.10&desti=br0.2")
+comprova "web: quitar la excepción" bash -c "! grep -q '^FW_VLAN_PERMES=' '$FWCONF'"
+T8R=$(mktemp); printf 'FW_ACTIU=1\nFW_VLAN_PERMES=br0.10|x;reboot\n' > "$T8R"
+comprova "firewall.conf importado con una excepción manipulada: rechazado" bash -c "source '$DVELAZQUEZ/scripts/utils/variables.conf'; source \$DIR_SCRIPTS/utils/utils; FW_TEMP=/nonexistent; FW_TAULA='inet dvelazquez'; source \$DIR_FIREWALL/firewall_ips; ! fnc_fw_conf_valida '$T8R' >/dev/null"
+rm -f "$T8R"
+
+# Bloqueo automático: nunca la puerta de enlace ni los DNS; solo en la entrada
+WAN_S=$(ip -4 -o addr show dev wan0 | awk '{print $4}' | head -1); WAN_S=${WAN_S%/*}
+GW_S=$(ip -4 route show default | awk '/dev wan0/ {print $3; exit}')
+cli firewall auto guardar actiu=1 limit=5 temps=600 >/dev/null
+comprova "bloqueo automático: la puerta de enlace ($GW_S) está en noauto4" bash -c "nft list set inet dvelazquez noauto4 | grep -qw '$GW_S'"
+comprova "bloqueo automático: solo en la entrada al router (auto4 no se aplica al reenvío)" bash -c "nft list chain inet dvelazquez entrada | grep -q '@auto4' && ! nft list chain inet dvelazquez pas | grep -q '@auto4'"
+comprova "bloqueo automático: solo cuenta los SYN de TCP" bash -c "nft list chain inet dvelazquez entrada | grep 'update @flood4' | grep -q 'tcp flags'"
+comprova "listas: en el reenvío, las bloqueadas se descartan antes de la confianza por destino" bash -c "c=\$(nft -a list chain inet dvelazquez pas); a=\$(grep -n 'ip saddr @bloq_e4 drop' <<< \"\$c\" | cut -d: -f1); b=\$(grep -n 'ip daddr @conf4 return' <<< \"\$c\" | cut -d: -f1); [ -n \"\$a\" ] && [ -n \"\$b\" ] && [ \"\$a\" -lt \"\$b\" ]"
+pc isp ip addr add 198.51.100.69/32 dev lo 2>/dev/null
+for _ in $(seq 1 15); do pc isp nc -z -w 1 -s "$GW_S" "$WAN_S" 22 >/dev/null 2>&1; pc isp nc -z -w 1 -s 198.51.100.69 "$WAN_S" 22 >/dev/null 2>&1; done
+comprova "bloqueo automático: una IP de Internet que abre muchas conexiones queda bloqueada" bash -c "nft list set inet dvelazquez auto4 | grep -q 198.51.100.69"
+comprova "bloqueo automático: la puerta de enlace ($GW_S) nunca se bloquea" bash -c "! nft list set inet dvelazquez auto4 | grep -qw '$GW_S'"
+comprova "con el bloqueo automático la WAN sigue funcionando (pc1 llega a Internet)" ping_pc pc1 203.0.113.1
+pc isp ip addr del 198.51.100.69/32 dev lo 2>/dev/null
+nft delete element inet dvelazquez auto4 "{ 198.51.100.69 }" 2>/dev/null
+
+# Enrutar aturar siempre para: aunque "enrutar estat" diga DESACTIVAT
+cli enrutar aturar >/dev/null 2>&1
+sysctl -qw net.ipv4.ip_forward=1
+iptables -t nat -A POSTROUTING -o port5 -m comment --comment dvelazquez-nat -j MASQUERADE
+comprova "enrutar estat: DESACTIVAT con una NAT antigua en otra interfaz" test "$(cli enrutar estat | head -1)" = DESACTIVAT
+cli enrutar aturar >/dev/null 2>&1
+comprova "enrutar aturar con estado DESACTIVAT: quita el reenvío y la NAT antigua" bash -c "[ \"\$(sysctl -n net.ipv4.ip_forward)\" = 0 ] && ! iptables -t nat -S POSTROUTING | grep -q dvelazquez-nat"
+cli enrutar iniciar >/dev/null 2>&1
+
+# Restaurar
+install -m 644 /tmp/proves-8r-fw.conf "$FWCONF"; cli firewall aplicar >/dev/null
+cp -a /tmp/proves-8r-wan.conf "$WANCONF"; cli wan escut aplicar >/dev/null
+rm -f /tmp/proves-8r-wan.conf /tmp/proves-8r-fw.conf
+for p in port1 port2 port4 port5; do
+	if [ -n "${FILA8R[$p]}" ]; then
+		IFS='|' read -r u t b <<< "${FILA8R[$p]}"
+		sqlite3 "$BD8R" "INSERT OR REPLACE INTO bridge_ports (interface, vlan_untag, vlans_tag, bridge) VALUES ('$p', $u, '$t', '$b');"
+	else
+		sqlite3 "$BD8R" "DELETE FROM bridge_ports WHERE interface='$p';"
+	fi
+done
+for v in $VLANS8R_NOVES; do cli lan configurar vlan esborrar "$v" >/dev/null; done
+cli lan reiniciar >/dev/null 2>&1
+for n in pc1 pc2 pc4 pc5; do
+	pc $n ip -4 addr flush dev eth0
+	for a in ${IPS8R[$n]}; do pc $n ip addr add "$a" dev eth0; done
+	[ -n "${GW8R[$n]}" ] && pc $n ip route replace default via "${GW8R[$n]}" 2>/dev/null
+done
+for _ in $(seq 1 10); do [ "$(cli wan estat | head -1)" = ACTIVAT ] && break; sleep 1; done
+comprova "8r restaurado: WAN, LAN y Enrutar en marcha" bash -c "for m in wan lan enrutar; do [ \"\$(echo \"\$m estat\" | nc -U $SOCK | head -1)\" = ACTIVAT ] || exit 1; done"
 
 ######################################################################
 seccio "9. Reiniciar y detener"

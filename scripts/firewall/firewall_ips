@@ -31,8 +31,14 @@
 ###     Cada entrada dura 1 hora desde su última conexión.
 ###   - Listas: conf4 (nunca se bloquea), bloq_e4 (se descarta lo que VIENE de
 ###     ella), bloq_t4 (también lo que VA hacia ella) y auto4 (bloqueo automático).
-###   - Bloqueo automático: quien abre más de N conexiones nuevas por minuto
-###     desde la WAN entra en auto4 durante un tiempo.
+###   - Bloqueo automático: quien abre más de N conexiones TCP nuevas (SYN) por
+###     minuto hacia el propio router desde la WAN entra en auto4 durante un
+###     tiempo. auto4 solo se aplica a la entrada (input): nunca descarta
+###     respuestas que atraviesan el router. La puerta de enlace, los DNS y las
+###     IPs del router (conjunto noauto4) no se bloquean nunca: con un origen
+###     falsificado se cortaría el propio router.
+###   - Aislamiento entre VLANs (cadena aillament, forward, prioridad -5): ver
+###     «firewall vlans» al final.
 ###  Las entradas permanentes van en firewall.conf (Guardar Config, paquete
 ###  del TFTP); las temporales en /run (desaparecen al reiniciar).
 ######################################################################
@@ -44,8 +50,10 @@ FW_VISTES_TEMPS=3600
 FW_VISTES_MIDA=16384
 FW_MAX_ENTRADES=500
 FW_DURADA_MAX=2592000
-FW_AUTO_CLAUS="ACTIU AUTO AUTO_LIMIT AUTO_TEMPS"
-declare -A FW_DEFECTE=([ACTIU]=1 [AUTO]=0 [AUTO_LIMIT]=30 [AUTO_TEMPS]=3600)
+FW_AUTO_CLAUS="ACTIU AUTO AUTO_LIMIT AUTO_TEMPS AILLAMENT"
+declare -A FW_DEFECTE=([ACTIU]=1 [AUTO]=0 [AUTO_LIMIT]=30 [AUTO_TEMPS]=3600 [AILLAMENT]=1)
+# Excepciones del aislamiento entre VLANs: como mucho
+FW_MAX_VLAN_PERMES=200
 
 ######################################################################
 ###  Validación
@@ -53,7 +61,7 @@ declare -A FW_DEFECTE=([ACTIU]=1 [AUTO]=0 [AUTO_LIMIT]=30 [AUTO_TEMPS]=3600)
 
 fnc_fw_valida_auto() {
 	case "$1" in
-	ACTIU | AUTO) [[ "$2" =~ ^[01]$ ]] ;;
+	ACTIU | AUTO | AILLAMENT) [[ "$2" =~ ^[01]$ ]] ;;
 	AUTO_LIMIT) [[ "$2" =~ ^[1-9][0-9]{0,3}$ ]] && [ "$2" -ge 5 ] && [ "$2" -le 1000 ] ;;
 	AUTO_TEMPS) [[ "$2" =~ ^[1-9][0-9]{1,6}$ ]] && [ "$2" -ge 60 ] && [ "$2" -le "$FW_DURADA_MAX" ] ;;
 	*) return 1 ;;
@@ -141,16 +149,28 @@ fnc_fw_entrada_valida() {
 ###  firewall.conf y temporales
 ######################################################################
 
+# Excepción del aislamiento entre VLANs: origen|destino (interfaces <bridge>.<vid> distintas)
+fnc_fw_vlan_permes_valid() {
+	local o="${1%%|*}" d="${1#*|}"
+	[[ "$1" == *"|"* ]] && [[ "$d" != *"|"* ]] && fnc_valida_iface_bridge "$o" && fnc_valida_iface_bridge "$d" && [ "$o" != "$d" ]
+}
+
 fnc_fw_llegir_conf() {
 	local fitxer="${1:-$FW_CONF}" linia clau v
 	declare -gA FWC=()
 	FW_ENT=()
+	FW_VPERM=()
 	for clau in $FW_AUTO_CLAUS; do FWC[$clau]="${FW_DEFECTE[$clau]}"; done
 	[ -f "$fitxer" ] || return 0
 	while IFS= read -r linia || [ -n "$linia" ]; do
 		if [[ "$linia" =~ ^FW_ENTRADA=(.*)$ ]]; then
 			v=${BASH_REMATCH[1]}
 			fnc_fw_entrada_valida "$v" >/dev/null && FW_ENT+=("$v")
+			continue
+		fi
+		if [[ "$linia" =~ ^FW_VLAN_PERMES=([^[:space:]]*)[[:space:]]*$ ]]; then
+			v=${BASH_REMATCH[1]}
+			fnc_fw_vlan_permes_valid "$v" && [[ " ${FW_VPERM[*]} " != *" $v "* ]] && FW_VPERM+=("$v")
 			continue
 		fi
 		[[ "$linia" =~ ^FW_([A-Z_]+)=([0-9]*)[[:space:]]*$ ]] || continue
@@ -162,9 +182,16 @@ fnc_fw_llegir_conf() {
 
 # Comprueba un firewall.conf de fuera (paquete importado)
 fnc_fw_conf_valida() {
-	local linia err n=0
+	local linia err n=0 nv=0
 	while IFS= read -r linia || [ -n "$linia" ]; do
 		[[ "$linia" =~ ^[[:space:]]*(#.*)?$ ]] && continue
+		if [[ "$linia" =~ ^FW_VLAN_PERMES=(.*)$ ]]; then
+			err=${BASH_REMATCH[1]}
+			fnc_fw_vlan_permes_valid "$err" || { echo "excepción entre VLANs no válida: ${err:0:40}"; return 1; }
+			nv=$((nv + 1))
+			[ "$nv" -le "$FW_MAX_VLAN_PERMES" ] || { echo "demasiadas excepciones entre VLANs"; return 1; }
+			continue
+		fi
 		if [[ "$linia" =~ ^FW_ENTRADA=(.*)$ ]]; then
 			err=$(fnc_fw_entrada_valida "${BASH_REMATCH[1]}") || { echo "$err"; return 1; }
 			n=$((n + 1))
@@ -189,6 +216,7 @@ fnc_fw_escriure_conf() {
 	{
 		sed -n '/^#/p' "${DIR_FABRICA:-$DIR_SCRIPTS/config/fabrica}/firewall.conf" 2>/dev/null
 		for clau in $FW_AUTO_CLAUS; do echo "FW_$clau=${FWC[$clau]}"; done
+		for e in "${FW_VPERM[@]}"; do echo "FW_VLAN_PERMES=$e"; done
 		for e in "${FW_ENT[@]}"; do echo "FW_ENTRADA=$e"; done
 	} > "$tmp"
 	chmod 644 "$tmp"
@@ -265,7 +293,8 @@ fnc_fw_set_de() {
 }
 
 fnc_fw_wan() {
-	sed -n 's/^WAN_INT=//p' "$DIR_WAN/wan.conf" 2>/dev/null | tail -n 1
+	# Validada: solo un puerto físico del router (fnc_wan_llegir_conf)
+	fnc_interface_wan
 }
 
 # Elementos de un conjunto, uno por línea (salida numérica de nft)
@@ -275,10 +304,73 @@ fnc_fw_elements() {
 		sed -e 's/^.*elements = { *//' -e 's/ *}[ }]*$//' -e 's/,  */\n/g'
 }
 
+# Direcciones que el bloqueo automático no debe bloquear nunca (con un origen
+# falsificado se podría cortar el propio router): sus IPs, la puerta de enlace
+# de la WAN y los servidores DNS (de la WAN, del DHCP de la LAN y del DNS local)
+fnc_fw_no_auto() {
+	local wan_int x
+	{
+		command ip -4 -o addr show 2>/dev/null | awk '{sub(/\/.*/, "", $4); print $4}'
+		command ip -4 route show default 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "via") print $(i + 1)}'
+		(
+			fnc_wan_llegir_conf 2>/dev/null
+			echo "$WAN_PE"; echo "$WAN_DNS"
+			if [ -n "$WAN_INT" ] && command -v dhcpcd >/dev/null 2>&1; then
+				timeout 3 dhcpcd -U "$WAN_INT" 2>/dev/null | sed -n "s/^\(routers\|domain_name_servers\)='\{0,1\}\([^']*\)'\{0,1\}$/\2/p" | tr ' ' '\n'
+			fi
+		)
+		command resolvectl dns 2>/dev/null | cut -d: -f2- | tr ' ' '\n'
+		sed -n 's/^nameserver[[:space:]]\+//p' /etc/resolv.conf /run/systemd/resolve/resolv.conf 2>/dev/null
+		sqlite3 "$DIR_BD/$BD" "SELECT dns FROM dhcp;" 2>/dev/null | tr ',' '\n'
+		echo "1.1.1.1"; echo "8.8.8.8"
+		sed -n 's/^DNS_SERVIDORS=//p' "$DIR_SCRIPTS/gestio/dns.conf" 2>/dev/null | tr ',' '\n' | sed 's/#.*//'
+	} | while read -r x; do
+		fnc_valida_ip "$x" || continue
+		case "$x" in 0.* | 127.*) continue ;; esac
+		echo "$x"
+	done | sort -u
+}
+
+# Interfaces de las VLANs de la LAN: interfaz|vid|nombre|red
+fnc_fw_vlans_lan() {
+	local i vid nom xarxa
+	sqlite3 "$DIR_BD/$BD" "SELECT l.if_lan, v.vid, v.nom, l.ip_xarxa FROM lan l JOIN vlan v ON v.lan_id = l.id ORDER BY CAST(substr(v.bridge, 3) AS INTEGER), v.vid;" 2>/dev/null | \
+		while IFS='|' read -r i vid nom xarxa; do
+			fnc_valida_iface_bridge "$i" && echo "$i|$vid|$nom|$xarxa"
+		done
+}
+
+# VLAN Admin (llega a todas las VLANs): la VLAN 1 de br0 (Admins de fábrica)
+FW_VLAN_ADMIN="br0.1"
+
+# Reglas del aislamiento entre VLANs (cadena aillament). Entre dos VLANs de
+# la LAN solo pasa: lo que ya está establecido (respuestas), lo que sale de la
+# VLAN Admin y las excepciones origen → destino. Lo demás entre VLANs se
+# descarta. No afecta a la WAN (LAN → Internet), a la VPN (wg0, con su propio
+# cortafuegos) ni a lo que va al propio router (DHCP, DNS: cadena input)
+fnc_fw_script_aillament() {
+	local -a ifs=()
+	local i e llista
+	[ "${FWC[AILLAMENT]}" = 1 ] || return 0
+	mapfile -t ifs < <(fnc_fw_vlans_lan | cut -d'|' -f1)
+	[ "${#ifs[@]}" -ge 2 ] || return 0
+	llista=$(printf '"%s", ' "${ifs[@]}"); llista=${llista%, }
+	echo "add rule $FW_TAULA aillament ct state established,related accept"
+	echo "add rule $FW_TAULA aillament iifname \"$FW_VLAN_ADMIN\" accept comment \"VLAN Admin: llega a todas las VLANs\""
+	for e in "${FW_VPERM[@]}"; do
+		echo "add rule $FW_TAULA aillament iifname \"${e%%|*}\" oifname \"${e#*|}\" accept comment \"excepción entre VLANs\""
+	done
+	# Dentro de la misma VLAN (si algo se enruta por el router) no se corta
+	for i in "${ifs[@]}"; do
+		echo "add rule $FW_TAULA aillament iifname \"$i\" oifname \"$i\" accept"
+	done
+	echo "add rule $FW_TAULA aillament iifname { $llista } oifname { $llista } counter drop comment \"aislamiento entre VLANs\""
+}
+
 # Guion de nft que crea (o pone al día) la tabla. Las IPs vistas y los
 # bloqueos automáticos se conservan; las listas se vuelven a cargar
 fnc_fw_script() {
-	local wan="$1" e camps ara set t
+	local wan="$1" e camps ara set t no_auto
 	ara=$(date +%s)
 	echo "add table $FW_TAULA"
 	for set in vistes_r4 vistes_p4; do
@@ -289,7 +381,8 @@ fnc_fw_script() {
 	echo "add set $FW_TAULA bloq_e4 { type ipv4_addr; flags interval,timeout; counter; }"
 	echo "add set $FW_TAULA bloq_t4 { type ipv4_addr; flags interval,timeout; counter; }"
 	echo "add set $FW_TAULA conf4 { type ipv4_addr; flags interval,timeout; }"
-	for set in bloq_e4 bloq_t4 conf4; do echo "flush set $FW_TAULA $set"; done
+	echo "add set $FW_TAULA noauto4 { type ipv4_addr; }"
+	for set in bloq_e4 bloq_t4 conf4 noauto4; do echo "flush set $FW_TAULA $set"; done
 	for e in "${FW_ENT[@]}"; do
 		IFS='|' read -r -a camps <<< "$e|"
 		[ "${camps[3]}" = 1 ] || continue
@@ -300,10 +393,13 @@ fnc_fw_script() {
 		t=$((camps[3] - ara))
 		[ "$t" -gt 0 ] && echo "add element $FW_TAULA $(fnc_fw_set_de "${camps[0]}" "${camps[2]}") { ${camps[1]} timeout ${t}s }"
 	done
+	no_auto=${FW_NO_AUTO-$(fnc_fw_no_auto | paste -sd, -)}
+	[ -n "$no_auto" ] && echo "add element $FW_TAULA noauto4 { ${no_auto//,/, } }"
 	echo "add chain $FW_TAULA entrada { type filter hook input priority -10; policy accept; }"
 	echo "add chain $FW_TAULA pas { type filter hook forward priority -10; policy accept; }"
 	echo "add chain $FW_TAULA sortida { type filter hook output priority -10; policy accept; }"
-	for set in entrada pas sortida; do echo "flush chain $FW_TAULA $set"; done
+	echo "add chain $FW_TAULA aillament { type filter hook forward priority -5; policy accept; }"
+	for set in entrada pas sortida aillament; do echo "flush chain $FW_TAULA $set"; done
 
 	local cad vist
 	for cad in entrada pas; do
@@ -313,17 +409,24 @@ fnc_fw_script() {
 		echo "add rule $FW_TAULA $cad ct state new meta pkttype host meta l4proto { tcp, udp } update @$vist { ip saddr . iifname . meta l4proto . th dport } comment \"IPs vistas\""
 		echo "add rule $FW_TAULA $cad ct state new meta pkttype host meta l4proto != { tcp, udp } update @$vist { ip saddr . iifname . meta l4proto . 0 } comment \"IPs vistas\""
 		echo "add rule $FW_TAULA $cad ip saddr @conf4 return comment \"de confianza\""
-		[ "$cad" = pas ] && echo "add rule $FW_TAULA $cad ip daddr @conf4 return comment \"de confianza\""
+		# Lo que viene de una bloqueada se descarta antes de mirar si va a un equipo de confianza
 		echo "add rule $FW_TAULA $cad ip saddr @bloq_e4 drop comment \"bloqueadas (lo que viene de ellas)\""
 		echo "add rule $FW_TAULA $cad ip saddr @bloq_t4 drop comment \"bloqueadas del todo\""
-		[ "$cad" = pas ] && echo "add rule $FW_TAULA $cad ip daddr @bloq_t4 drop comment \"bloqueadas del todo\""
-		echo "add rule $FW_TAULA $cad ip saddr @auto4 drop comment \"bloqueo automático\""
-		if [ "${FWC[AUTO]}" = 1 ] && [ -n "$wan" ]; then
-			echo "add rule $FW_TAULA $cad iifname \"$wan\" ct state new update @flood4 { ip saddr limit rate over ${FWC[AUTO_LIMIT]}/minute burst ${FWC[AUTO_LIMIT]} packets } add @auto4 { ip saddr timeout ${FWC[AUTO_TEMPS]}s } drop comment \"bloqueo automático: más de ${FWC[AUTO_LIMIT]} conexiones/minuto\""
+		if [ "$cad" = pas ]; then
+			echo "add rule $FW_TAULA $cad ip daddr @bloq_t4 drop comment \"bloqueadas del todo\""
+			echo "add rule $FW_TAULA $cad ip daddr @conf4 return comment \"de confianza\""
 		fi
 	done
+	# Bloqueo automático: solo en la entrada al router (nunca descarta respuestas
+	# que atraviesan el router), contando solo los SYN de TCP que llegan por la
+	# WAN y nunca la puerta de enlace, los DNS ni las IPs del propio router
+	echo "add rule $FW_TAULA entrada ip saddr @auto4 drop comment \"bloqueo automático\""
+	if [ "${FWC[AUTO]}" = 1 ] && [ -n "$wan" ]; then
+		echo "add rule $FW_TAULA entrada tcp flags & (fin | syn | rst | ack) == syn ip saddr != @noauto4 iifname \"$wan\" ct state new update @flood4 { ip saddr limit rate over ${FWC[AUTO_LIMIT]}/minute burst ${FWC[AUTO_LIMIT]} packets } add @auto4 { ip saddr timeout ${FWC[AUTO_TEMPS]}s } drop comment \"bloqueo automático: más de ${FWC[AUTO_LIMIT]} conexiones/minuto\""
+	fi
 	echo "add rule $FW_TAULA sortida ip daddr @conf4 return comment \"de confianza\""
 	echo "add rule $FW_TAULA sortida ip daddr @bloq_t4 drop comment \"bloqueadas del todo\""
+	fnc_fw_script_aillament
 }
 
 fnc_fw_aplicar() {
@@ -338,13 +441,20 @@ fnc_fw_aplicar() {
 	fi
 	wan=$(fnc_fw_wan)
 	[[ "$wan" =~ ^[A-Za-z0-9_.-]{1,15}$ ]] || wan=""
+	# Puerta de enlace, DNS e IPs del router: nunca en el bloqueo automático
+	local FW_NO_AUTO ip
+	FW_NO_AUTO=$(fnc_fw_no_auto | paste -sd, -)
 	script=$(fnc_fw_script "$wan")
 	if ! err=$(command nft -c -f - <<< "$script" 2>&1); then
 		echo "Error: nftables no acepta las reglas del cortafuegos: $(head -n 1 <<< "$err")"
 		return 1
 	fi
 	command nft -f - <<< "$script" || { echo "Error: no se han podido cargar las reglas"; return 1; }
-	echo "OK Cortafuegos cargado: ${#FW_ENT[@]} entradas permanentes, ${#FW_TMP[@]} temporales; bloqueo automático $([ "${FWC[AUTO]}" = 1 ] && echo "activado (${FWC[AUTO_LIMIT]} conexiones/minuto)" || echo desactivado)"
+	# Las que ya estaban bloqueadas automáticamente (p. ej. con un origen falsificado) se sueltan
+	for ip in ${FW_NO_AUTO//,/ }; do
+		command nft delete element $FW_TAULA auto4 "{ $ip }" 2>/dev/null
+	done
+	echo "OK Cortafuegos cargado: ${#FW_ENT[@]} entradas permanentes, ${#FW_TMP[@]} temporales; bloqueo automático $([ "${FWC[AUTO]}" = 1 ] && echo "activado (${FWC[AUTO_LIMIT]} conexiones/minuto)" || echo desactivado); aislamiento entre VLANs $([ "${FWC[AILLAMENT]}" = 1 ] && echo "activado (${#FW_VPERM[@]} excepciones)" || echo desactivado)"
 }
 
 fnc_fw_activar() {
@@ -822,5 +932,97 @@ fnc_fw_auto() {
 		fi
 		;;
 	*) echo "Error: falta [ mostrar | guardar ]"; return 1 ;;
+	esac
+}
+
+######################################################################
+###  Aislamiento entre VLANs
+###
+###    firewall vlans mostrar               clave|valor:
+###        aillament|0/1  firewall|0/1  carregat|0/1  admin|br0.1
+###        vlan|interfaz|vid|nombre|red     (una por VLAN)
+###        permes|origen|destino            (una por excepción)
+###    firewall vlans aillament 0|1         apaga / enciende el aislamiento
+###    firewall vlans permetre <origen> <destino>   excepción: el origen
+###                                         puede abrir conexiones hacia el destino
+###    firewall vlans treure <origen> <destino>     quita la excepción
+###  Origen y destino: el VID (= br0.<vid>) o la interfaz (br1.10)
+######################################################################
+
+fnc_fw_vlans_mostrar() {
+	local e
+	fnc_fw_llegir_conf
+	echo "aillament|${FWC[AILLAMENT]}"
+	echo "firewall|${FWC[ACTIU]}"
+	echo "carregat|$(command nft list chain $FW_TAULA aillament 2>/dev/null | grep -q 'aislamiento entre VLANs' && echo 1 || echo 0)"
+	echo "admin|$FW_VLAN_ADMIN"
+	fnc_fw_vlans_lan | sed 's/^/vlan|/'
+	for e in "${FW_VPERM[@]}"; do echo "permes|$e"; done
+}
+
+# Interfaz de una VLAN que existe (a partir del VID o de la interfaz)
+fnc_fw_vlan_iface() {
+	local i
+	i=$(fnc_iface_de_clau "$1") || return 1
+	fnc_fw_vlans_lan | cut -d'|' -f1 | grep -qxF -- "$i" || return 1
+	echo "$i"
+}
+
+# Guarda firewall.conf y lo aplica (si el firewall está activado)
+fnc_fw_vlans_desa() {
+	fnc_fw_llegir_temps
+	fnc_fw_escriure_conf || { echo "Error: no se puede escribir firewall.conf"; return 1; }
+	if [ "${FWC[ACTIU]}" = 1 ]; then
+		fnc_fw_aplicar >/dev/null || { echo "Error: guardado, pero no se ha podido cargar en el cortafuegos"; return 1; }
+	else
+		echo "Aviso: el firewall está desactivado; el aislamiento se aplicará al activarlo"
+	fi
+	return 0
+}
+
+fnc_fw_vlans() {
+	local op="$1" o d e i nous=()
+	shift
+	case "$op" in
+	mostrar) fnc_fw_vlans_mostrar ;;
+	aillament)
+		[[ "$1" =~ ^[01]$ ]] || { echo "Error: falta 0 (desactivado) o 1 (activado)"; return 1; }
+		fnc_fw_llegir_conf
+		FWC[AILLAMENT]=$1
+		fnc_fw_vlans_desa || return 1
+		if [ "$1" = 1 ]; then
+			echo "OK Aislamiento entre VLANs activado: solo la VLAN Admin ($FW_VLAN_ADMIN) y las excepciones abren conexiones hacia otras VLANs"
+		else
+			echo "OK Aislamiento entre VLANs desactivado: todas las VLANs se ven entre ellas"
+		fi
+		;;
+	permetre | treure)
+		[ $# -ge 2 ] || { echo "Error: faltan la VLAN de origen y la de destino (VID o interfaz, p. ej. 10 2)"; return 1; }
+		fnc_fw_llegir_conf
+		if [ "$op" = permetre ]; then
+			o=$(fnc_fw_vlan_iface "$1") || { echo "Error: la VLAN de origen no existe: ${1:0:20}"; return 1; }
+			d=$(fnc_fw_vlan_iface "$2") || { echo "Error: la VLAN de destino no existe: ${2:0:20}"; return 1; }
+			[ "$o" != "$d" ] || { echo "Error: origen y destino son la misma VLAN"; return 1; }
+			[ "$o" != "$FW_VLAN_ADMIN" ] || { echo "Error: la VLAN Admin ($FW_VLAN_ADMIN) ya llega a todas las VLANs"; return 1; }
+			[[ " ${FW_VPERM[*]} " != *" $o|$d "* ]] || { echo "Error: la excepción $o → $d ya existe"; return 1; }
+			[ "${#FW_VPERM[@]}" -lt "$FW_MAX_VLAN_PERMES" ] || { echo "Error: como mucho $FW_MAX_VLAN_PERMES excepciones"; return 1; }
+			FW_VPERM+=("$o|$d")
+			fnc_fw_vlans_desa || return 1
+			echo "OK Excepción añadida: $o puede abrir conexiones hacia $d"
+		else
+			# Se quita aunque la VLAN ya no exista
+			o=$(fnc_iface_de_clau "$1") || { echo "Error: VLAN de origen no válida"; return 1; }
+			d=$(fnc_iface_de_clau "$2") || { echo "Error: VLAN de destino no válida"; return 1; }
+			for e in "${FW_VPERM[@]}"; do
+				[ "$e" = "$o|$d" ] && { i=1; continue; }
+				nous+=("$e")
+			done
+			[ "$i" = 1 ] || { echo "Error: no hay ninguna excepción $o → $d"; return 1; }
+			FW_VPERM=("${nous[@]}")
+			fnc_fw_vlans_desa || return 1
+			echo "OK Excepción quitada: $o ya no abre conexiones hacia $d"
+		fi
+		;;
+	*) echo "Error: falta [ mostrar | aillament 0|1 | permetre <origen> <destino> | treure <origen> <destino> ]"; return 1 ;;
 	esac
 }

@@ -3,17 +3,26 @@
 ######################################################################
 ###  Escudo de la WAN (nftables: tabla inet dvelazquez_wan)
 ###
-###  Lo que ENTRA por la interfaz WAN (hacia el router o hacia la LAN) se
-###  descarta salvo:
+###  Lista blanca: solo se acepta sin filtrar lo que entra por las
+###  interfaces de confianza:
+###    - lo
+###    - los bridges de la LAN y sus VLANs (br*)
+###    - la interfaz WireGuard, si la VPN está en marcha (tiene su propio
+###      cortafuegos: tabla inet dvelazquez_vpn)
+###    - las interfaces reservadas (INTERFICIES_RESERVADES, p. ej. la de WSL)
+###  Lo que entra por CUALQUIER otra interfaz (la WAN, un puerto sin
+###  configurar, una NIC que ha cambiado de nombre...) se trata como Internet
+###  y se descarta salvo:
 ###    - respuestas a conexiones abiertas desde dentro (established/related)
 ###    - DHCP / DHCPv6 del proveedor, ICMPv6 de vecinos y ping (limitado)
 ###    - el puerto UDP de la VPN WireGuard, si está activada
 ###    - la web de administración (443/80) SOLO si WAN_WEB=1 en wan.conf
 ###      (de fábrica 0: la web solo se abre desde la LAN o la VPN)
-###  Va siempre cargado, con la WAN iniciada o detenida (con la WAN detenida
-###  el IPv6 vuelve a estar activo y el escudo también lo cubre).
-###  Prioridad 0: el firewall de DVelázquez (-10) ve antes las conexiones
-###  (IPs vistas, listas, bloqueo automático).
+###  Antispoofing: por esas interfaces no entra nada con un origen que no se
+###  enrutaría de vuelta por la misma interfaz (p. ej. una IP de la LAN).
+###  Va siempre cargado, con la WAN iniciada o detenida y aunque no haya WAN
+###  configurada (falla cerrado). Prioridad 0: el firewall de DVelázquez (-10)
+###  ve antes las conexiones (IPs vistas, listas, bloqueo automático).
 ###
 ###    wan escut aplicar | treure | mostrar | web 0|1
 ######################################################################
@@ -32,22 +41,69 @@ fnc_escut_port_vpn() {
 	[ "$actiu" = 1 ] && [ -n "$port" ] && [ "$port" -ge 1 ] && [ "$port" -le 65535 ] && echo "$port"
 }
 
+# Interfaz WireGuard en marcha (la VPN la apunta al arrancar)
+fnc_escut_if_vpn() {
+	local ifc
+	ifc=$(cat /run/dvelazquez/vpn_if 2>/dev/null)
+	[[ "$ifc" =~ ^wg[0-9]{1,2}$ ]] && [ -e "$SYS_NET/$ifc" ] && echo "$ifc"
+}
+
 fnc_escut_web() {
 	local v
 	v=$(sed -n 's/^WAN_WEB=\([01]\)$/\1/p' "$DIR_WAN/wan.conf" 2>/dev/null | tail -n 1)
 	echo "${v:-0}"
 }
 
+# Interfaces de confianza (una por línea; "br*" = todos los bridges y sus VLANs)
+fnc_escut_confianca() {
+	local i
+	echo lo
+	echo "br*"
+	fnc_escut_if_vpn
+	for i in $INTERFICIES_RESERVADES; do
+		fnc_valida_iface "$i" && echo "$i"
+	done
+}
+
+# Redes propias (VLANs de la LAN y VPN): nunca pueden llegar por la WAN
+fnc_escut_xarxes_propies() {
+	local x v
+	{
+		sqlite3 "$DIR_BD/$BD" "SELECT ip_xarxa FROM lan;" 2>/dev/null
+		v=$(sed -n 's/^VPN_XARXA=\(.*\)$/\1/p' "$DIR_SCRIPTS/gestio/vpn.conf" 2>/dev/null | tail -n 1)
+		echo "${v:-10.8.0.0/24}"
+	} | while read -r x; do
+		fnc_valida_ip_cidr "$x" && fnc_xarxa_de "$x"
+	done | sort -u
+}
+
+# Antispoofing de las interfaces que no son de confianza: $1 = 1 con fib
+# (camino de vuelta por la misma interfaz, como rp_filter estricto); si el
+# núcleo no tiene fib para inet (p. ej. WSL) quedan las redes propias
+fnc_escut_antispoofing() {
+	local x
+	[ "$1" = 1 ] && echo "		meta nfproto ipv4 fib saddr . iif oif missing counter drop comment \"antispoofing: origen que no se enruta por esta interfaz\""
+	for x in $(fnc_escut_xarxes_propies); do
+		echo "		ip saddr $x counter drop comment \"antispoofing: red propia ($x)\""
+	done
+}
+
 fnc_escut_regles() {
-	local wan="$1" vpn="$2" web="$3"
+	local vpn="$1" web="$2" fib="$3" i accepta="" antispoof
+	while read -r i; do
+		[ -n "$i" ] && accepta+="		iifname \"$i\" accept comment \"de confianza\""$'\n'
+	done < <(fnc_escut_confianca | awk '!vist[$0]++')
+	antispoof=$(fnc_escut_antispoofing "$fib")
 	echo "table $ESCUT_TAULA {"
 	echo "	chain entrada {"
 	echo "		type filter hook input priority 0; policy accept;"
-	echo "		iifname != \"$wan\" accept"
+	printf '%s' "$accepta"
+	# A partir de aquí: cualquier interfaz que no es de confianza (la WAN y las desconocidas)
+	echo "		udp sport 67 udp dport 68 accept comment \"DHCP del proveedor\""
+	[ -n "$antispoof" ] && echo "$antispoof"
 	echo "		ct state established,related accept"
 	echo "		ct state invalid drop"
 	echo "		ip saddr 127.0.0.0/8 drop"
-	echo "		udp sport 67 udp dport 68 accept"
 	echo "		udp sport 547 udp dport 546 accept"
 	echo "		icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-advert, destination-unreachable, packet-too-big, time-exceeded, parameter-problem } accept"
 	echo "		icmp type echo-request limit rate 5/second burst 10 packets accept"
@@ -57,7 +113,8 @@ fnc_escut_regles() {
 	echo "	}"
 	echo "	chain pas {"
 	echo "		type filter hook forward priority 0; policy accept;"
-	echo "		iifname != \"$wan\" accept"
+	printf '%s' "$accepta"
+	[ -n "$antispoof" ] && echo "$antispoof"
 	echo "		ct state established,related accept"
 	echo "		ct status dnat accept"
 	echo "		counter drop comment \"escudo WAN: Internet no abre conexiones hacia la LAN\""
@@ -71,28 +128,36 @@ fnc_escut_treure() {
 }
 
 fnc_escut_aplicar() {
-	local wan vpn web regles
+	local wan vpn web regles err
+	command -v nft >/dev/null 2>&1 || { echo "Error: falta nftables (paquete nftables): el escudo WAN no se puede cargar"; return 1; }
 	wan=$(fnc_interface_wan)
-	if [ -z "$wan" ]; then
-		fnc_escut_treure
-		echo "Escudo WAN: no hay interfaz WAN configurada"
-		return 0
-	fi
 	vpn=$(fnc_escut_port_vpn)
 	web=$(fnc_escut_web)
-	regles=$(fnc_escut_regles "$wan" "$vpn" "$web")
-	# Se comprueba antes de cambiar nada; el cambio es atómico (un solo nft -f)
+	regles=$(fnc_escut_regles "$vpn" "$web" 1)
+	# Se comprueba antes de cambiar nada; el cambio es atómico (un solo nft -f).
+	# Sin fib en el núcleo (inet), el antispoofing se queda con las redes propias
 	if ! command nft -c -f - <<< "$regles" >/dev/null 2>&1; then
-		echo "Error: el escudo WAN no se ha podido cargar"
+		regles=$(fnc_escut_regles "$vpn" "$web" 0)
+		if ! err=$(command nft -c -f - <<< "$regles" 2>&1); then
+			echo "Error: el escudo WAN no se ha podido cargar: $(head -n 1 <<< "$err")"
+			return 1
+		fi
+	fi
+	if ! err=$({ command nft list table $ESCUT_TAULA >/dev/null 2>&1 && echo "delete table $ESCUT_TAULA"; echo "$regles"; } | nft -f - 2>&1); then
+		echo "Error: el escudo WAN no se ha podido cargar: $(head -n 1 <<< "$err")"
 		return 1
 	fi
-	{ command nft list table $ESCUT_TAULA >/dev/null 2>&1 && echo "delete table $ESCUT_TAULA"; echo "$regles"; } | nft -f -
-	# Antispoofing en la WAN: un paquete con origen de la LAN no entra por la WAN
-	sysctl -qw "net.ipv4.conf.$wan.rp_filter=1" 2>/dev/null
+	if [ -n "$wan" ]; then
+		# Sin redirecciones ICMP por la WAN. rp_filter de la interfaz se deja a 1,
+		# pero no basta (el núcleo usa el máximo con conf.all, 2 en Ubuntu):
+		# el antispoofing real es la regla de nftables
+		sysctl -qw "net/ipv4/conf/$wan/accept_redirects=0" "net/ipv4/conf/$wan/rp_filter=1" 2>/dev/null
+		sysctl -qw "net/ipv6/conf/$wan/accept_redirects=0" 2>/dev/null
+	fi
 	sysctl -qw net.ipv4.conf.all.accept_redirects=0 net.ipv4.conf.default.accept_redirects=0 \
 		net.ipv4.conf.all.send_redirects=0 net.ipv4.conf.all.accept_source_route=0 \
 		net.ipv6.conf.all.accept_redirects=0 2>/dev/null
-	echo "OK Escudo WAN en $wan$([ -n "$vpn" ] && echo ", VPN UDP $vpn")$([ "$web" = 1 ] && echo ", web abierta desde Internet" || echo ", web cerrada desde Internet")"
+	echo "OK Escudo WAN cargado: solo $(fnc_escut_confianca | awk '!vist[$0]++' | paste -sd' ' -) sin filtrar; el resto$([ -n "$wan" ] && echo " (WAN $wan)" || echo " (sin WAN configurada)") como Internet$([ -n "$vpn" ] && echo ", VPN UDP $vpn")$([ "$web" = 1 ] && echo ", web abierta desde Internet" || echo ", web cerrada desde Internet")"
 }
 
 fnc_escut_mostrar() {
@@ -100,6 +165,9 @@ fnc_escut_mostrar() {
 	echo "wan|$(fnc_interface_wan)"
 	echo "web|$(fnc_escut_web)"
 	echo "vpn|$(fnc_escut_port_vpn)"
+	echo "confianca|$(fnc_escut_confianca | awk '!vist[$0]++' | paste -sd, -)"
+	# fib (camino de vuelta) o solo las redes propias (núcleo sin fib para inet)
+	echo "antispoofing|$(command nft list table $ESCUT_TAULA 2>/dev/null | grep -q 'fib saddr' && echo fib || echo xarxes)"
 }
 
 # WAN_WEB=0|1 en wan.conf (se conserva al guardar la WAN)
@@ -117,5 +185,5 @@ aplicar) fnc_escut_aplicar ;;
 treure) fnc_escut_treure; echo "Escudo WAN quitado" ;;
 mostrar) fnc_escut_mostrar ;;
 web) fnc_escut_posa_web "$2" ;;
-*) echo "Error: opción desconocida, falta [ aplicar | treure | mostrar | web 0|1 ]" ;;
+*) echo "Error: opción desconocida, falta [ aplicar | treure | mostrar | web 0|1 ]"; exit 1 ;;
 esac

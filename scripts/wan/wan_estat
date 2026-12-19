@@ -3,21 +3,34 @@
 ######################################################################
 ###  Estado
 ######################################################################
+
+# ¿NetworkManager (si está en marcha) gestiona la interfaz WAN?
+fnc_wan_estat_nm() {
+	command -v nmcli >/dev/null 2>&1 || return 1
+	systemctl is-active --quiet NetworkManager 2>/dev/null || return 1
+	nmcli -t -f DEVICE,STATE device 2>/dev/null | grep -F -- "$WAN_INT:" | grep -qv ':unmanaged$'
+}
+
 fnc_wan_estat() {
 	#echo fnc_wan_estat
-		
-	if systemctl is-active --quiet NetworkManager; then
+	local dns
+
+	[ -n "$WAN_INT" ] && dns=$(resolvectl dns 2>/dev/null | grep -F -- "($WAN_INT):" | awk '{print $4}')
+	if [ -z "$WAN_INT" ]; then
 		echo "$DESACTIVAT"
-		echo "NetworkManager en funcionamiento"
-	elif [ "$(cat /proc/sys/net/ipv6/conf/all/disable_ipv6)" -eq 0 ]; then
+		echo "No hay ninguna interfaz WAN configurada (o no es un puerto físico del router)"
+	elif fnc_wan_estat_nm; then
 		echo "$DESACTIVAT"
-		echo "IPv6 en funcionamiento"
-	elif [[ "$WAN_MODE" == "manual" ]] && [[ $(resolvectl dns| grep $WAN_INT| awk '{print $4}') != "$WAN_DNS" ]]; then
+		echo "NetworkManager gestiona la interfaz WAN"
+	elif [ "$(cat "/proc/sys/net/ipv6/conf/$WAN_INT/disable_ipv6" 2>/dev/null)" != 1 ]; then
+		echo "$DESACTIVAT"
+		echo "IPv6 en funcionamiento en la WAN"
+	elif [[ "$WAN_MODE" == "manual" ]] && [[ "$dns" != "$WAN_DNS" ]]; then
 		echo "$DESACTIVAT"
 		echo "No es el servidor DNS de la configuración"
-	elif  ! ping -c 1 -W 2 "$(resolvectl dns| grep $WAN_INT| awk '{print $4}')" &>/dev/null ; then
+	elif ! ping -c 1 -W 2 "$dns" &>/dev/null ; then
 		echo "$DESACTIVAT"
-		echo "No responde el servidor DNS"	
+		echo "No responde el servidor DNS"
 	else
 		echo "$ACTIVAT"
 	fi

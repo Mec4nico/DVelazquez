@@ -47,20 +47,24 @@ fnc_lan_iniciar() {
 	###########################
 
 	# Se leen todos los puertos físicos (menos la WAN) y cada uno entra en su
-	# bridge. Los que no se han configurado nunca, en br0 sin etiquetar en la
-	# VLAN 1 (Admin); los que se han dejado sin ninguna VLAN (0|0), fuera.
+	# bridge. Los que no se han configurado nunca (sin fila en bridge_ports) y
+	# los que se han dejado sin ninguna VLAN (0|0) se quedan fuera: así la
+	# conexión a Internet nunca acaba dentro de la LAN (p. ej. si la tarjeta de
+	# la WAN cambia de nombre)
 	source "$DIR_LAN/lan_config_bridge"
-	local ports_lan interface vlan_untag vlans_tag br_port wan wan_ok=1
+	local ports_lan interface vlan_untag vlans_tag br_port wan rc=0 rc_dhcp i
 	ports_lan=$(fnc_ports_lan)
 
-	# Si la WAN no está configurada (o su interfaz no existe), no se sabe cuál
-	# es el puerto de Internet: los puertos sin configurar no se añaden, para
-	# no meter la conexión a Internet dentro de la LAN
 	wan=$(fnc_interface_wan)
-	if ! fnc_interfaces_fisiques | grep -qxF -- "${wan:-__cap__}"; then
-		wan_ok=0
-		echo "Aviso: la WAN (${wan:-sin configurar}) no es ningún puerto físico: los puertos sin configurar no se añaden al bridge. Configura la WAN primero."
-	fi
+	[ -n "$wan" ] || echo "Aviso: la WAN no está configurada (o no es ningún puerto físico). Configura la WAN."
+
+	# NetworkManager (si lo hay) deja de gestionar los puertos LAN (nunca las reservadas)
+	fnc_nm_gestiona no $ports_lan
+
+	# Comprobación: cada interfaz de bridge de la BD se ha creado
+	for i in $(sqlite3 "$DIR_BD/$BD" "SELECT if_lan FROM lan;"); do
+		ip link show "$i" &>/dev/null || { echo "Error: no se ha podido crear la interfaz $i"; rc=1; }
+	done
 
 	# Puertos guardados que ya no son puertos LAN (la WAN, una tarjeta quitada...)
 	for interface in $(sqlite3 "$DIR_BD/$BD" "SELECT interface FROM bridge_ports;"); do
@@ -68,10 +72,17 @@ fnc_lan_iniciar() {
 	done
 
 	for interface in $ports_lan; do
-		[ "$wan_ok" = 1 ] || fnc_lan_port_configurat "$interface" || continue
+		if ! fnc_lan_port_configurat "$interface"; then
+			echo "Aviso: $interface sin configurar: se queda fuera de la LAN (LAN → Switch → Puertos)"
+			continue
+		fi
 		IFS='|' read -r vlan_untag vlans_tag br_port <<< "$(fnc_lan_port_config "$interface")"
 		[ "$vlan_untag" = "0" ] && [ "$vlans_tag" = "0" ] && continue
-		ip l s "$interface" master "$br_port"
+		if ! ip l s "$interface" master "${br_port:-br0}"; then
+			echo "Error: no se ha podido añadir $interface a ${br_port:-br0}"
+			rc=1
+			continue
+		fi
 		ip l s dev "$interface" up
 		bridge vlan del dev "$interface" vid 1 pvid untagged
 		if [ "$vlan_untag" != "0" ]; then
@@ -91,7 +102,8 @@ fnc_lan_iniciar() {
 	# Servidor DHCP en las VLANs que lo tienen activado (LAN → Switch → DHCP)
 	source "$DIR_LAN/lan_dhcp"
 	fnc_dhcp_aplicar
-	local rc=$?
+	rc_dhcp=$?
+	[ "$rc_dhcp" = 0 ] || rc=$rc_dhcp
 
 	# Servidor TFTP de la VLAN Admin, si está activado (Gestión → TFTP)
 	source "$DIR_GESTIO/gestio_tftp"
@@ -103,6 +115,9 @@ fnc_lan_iniciar() {
 
 	# DNS local, si está activado (Gestión → DNS local): escucha en las IPs del router de las VLANs
 	"$DIR_GESTIO/gestio" dns aplicar | grep -v "^DNS local desactivado$"
+
+	# Firewall: el aislamiento entre VLANs usa las interfaces de la LAN
+	"$DIR_FIREWALL/firewall" aplicar 2>&1 | grep "^Error"
 	return $rc
 }
 

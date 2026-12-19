@@ -1,36 +1,65 @@
 #!/bin/bash
 
+# Solo se tocan la interfaz WAN (y, para NetworkManager, los puertos LAN):
+# nunca las interfaces reservadas (INTERFICIES_RESERVADES, p. ej. la de WSL)
+
 ######################################################################
 ###  Iniciar
 ######################################################################
 fnc_wan_iniciar() {
 	#echo fnc_wan_iniciar
-	
+	local rc=0 i
+
+	if [ -z "$WAN_MODE" ] || [ -z "$WAN_INT" ]; then
+		echo "Error: la WAN no está configurada o su interfaz no es un puerto físico del router"
+		return 1
+	fi
+	if fnc_es_reservada "$WAN_INT"; then
+		echo "Error: $WAN_INT es una interfaz reservada: no se puede usar como WAN"
+		return 1
+	fi
+	if fnc_iface_en_bridge "$WAN_INT"; then
+		echo "Error: $WAN_INT está dentro de un bridge de la LAN: sácalo primero de la LAN"
+		return 1
+	fi
+	if [ "$WAN_MODE" = manual ] && { [ -z "$WAN_IP_MASC" ] || [ -z "$WAN_PE" ] || [ -z "$WAN_DNS" ]; }; then
+		echo "Error: la WAN manual necesita IP/máscara, puerta de enlace y DNS"
+		return 1
+	fi
+
+	# NetworkManager (si lo hay) deja la WAN y los puertos LAN; el resto sigue igual
+	fnc_nm_gestiona no "$WAN_INT" $(fnc_ports_lan)
+	# Sin IPv6 en la WAN (ni en la LAN); el loopback (::1) se mantiene para la web local
+	fnc_wan_ipv6 1
+	sysctl -qw "net/ipv6/conf/$WAN_INT/disable_ipv6=1" 2>/dev/null
+
 	case "$WAN_MODE" in
 	dhcp)
-		nmcli networking off
-		systemctl stop NetworkManager
-		sysctl -w net.ipv6.conf.all.disable_ipv6=1
-		sysctl -w net.ipv6.conf.default.disable_ipv6=1
-		# El loopback (::1) no sale de la máquina: se mantiene para la web local
-		sysctl -w net.ipv6.conf.lo.disable_ipv6=0
 		dhcpcd "$WAN_INT"
+		# dhcpcd sigue en segundo plano aunque todavía no tenga dirección
+		if ! pgrep -x dhcpcd >/dev/null 2>&1; then
+			echo "Error: dhcpcd no ha arrancado en $WAN_INT"
+			rc=1
+		fi
 		;;
 	manual)
-		nmcli networking off
-		systemctl stop NetworkManager
-		sysctl -w net.ipv6.conf.all.disable_ipv6=1
-		sysctl -w net.ipv6.conf.default.disable_ipv6=1
-		# El loopback (::1) no sale de la máquina: se mantiene para la web local
-		sysctl -w net.ipv6.conf.lo.disable_ipv6=0
-		ip a a $WAN_IP_MASC dev $WAN_INT
-		ip l s dev $WAN_INT up
-		ip r a default via $WAN_PE
-		resolvectl dns $WAN_INT $WAN_DNS
-		resolvectl default-route $WAN_INT yes
+		ip a a "$WAN_IP_MASC" dev "$WAN_INT"
+		ip l s dev "$WAN_INT" up || rc=1
+		ip r a default via "$WAN_PE" dev "$WAN_INT" || rc=1
+		resolvectl dns "$WAN_INT" "$WAN_DNS"
+		resolvectl default-route "$WAN_INT" yes
 		resolvectl flush-caches
 		;;
 	esac
+
+	# Configuración con la que ha arrancado: "wan aturar" detiene con esta
+	mkdir -p "$(dirname "$WAN_MARCA")"
+	{
+		for i in WAN_MODE WAN_INT WAN_IP_MASC WAN_PE WAN_DNS; do
+			[ -n "${!i}" ] && echo "$i=${!i}"
+		done
+	} > "$WAN_MARCA"
+	return $rc
 }
 
 ######################################################################
@@ -39,28 +68,32 @@ fnc_wan_iniciar() {
 fnc_wan_aturar() {
 	#echo fnc_wan_aturar
 
-	case "$WAN_MODE" in
-	dhcp)
-		dhcpcd -k "$WAN_INT"  2>&1 
-		# Si el dhcpcd ya no estaba (p. ej. un reinicio antiguo de dvelazquez_srv lo había
-		# matado), la dirección se habría quedado en la interfaz
-		ip -4 addr flush dev "$WAN_INT" 2>/dev/null
-		sysctl -w net.ipv6.conf.all.disable_ipv6=0
-		sysctl -w net.ipv6.conf.default.disable_ipv6=0
-		systemctl start NetworkManager
-		nmcli networking on		
-		;;
-	manual)
+	# Se detiene con la configuración con la que se inició (aunque wan.conf
+	# haya cambiado después)
+	[ -f "$WAN_MARCA" ] && fnc_wan_llegir_conf "$WAN_MARCA"
 
-		resolvectl revert $WAN_INT
-		ip r d default via $WAN_PE
-		ip a d $WAN_IP_MASC dev $WAN_INT
-		ip l s dev $WAN_INT down
-		sysctl -w net.ipv6.conf.all.disable_ipv6=0
-		sysctl -w net.ipv6.conf.default.disable_ipv6=0
-		systemctl start NetworkManager
-		nmcli networking on		
-		;;
-	esac
-
+	if [ -z "$WAN_INT" ] || fnc_es_reservada "$WAN_INT"; then
+		echo "Aviso: no hay ninguna interfaz WAN válida: solo se vuelve a activar el IPv6"
+	else
+		case "$WAN_MODE" in
+		dhcp)
+			dhcpcd -k "$WAN_INT"  2>&1
+			# Si el dhcpcd ya no estaba (p. ej. un reinicio antiguo de dvelazquez_srv lo había
+			# matado), la dirección se habría quedado en la interfaz
+			ip -4 addr flush dev "$WAN_INT" 2>/dev/null
+			;;
+		manual)
+			resolvectl revert "$WAN_INT"
+			[ -n "$WAN_PE" ] && ip r d default via "$WAN_PE" dev "$WAN_INT"
+			[ -n "$WAN_IP_MASC" ] && ip a d "$WAN_IP_MASC" dev "$WAN_INT"
+			ip l s dev "$WAN_INT" down
+			;;
+		esac
+		sysctl -qw "net/ipv6/conf/$WAN_INT/disable_ipv6=0" 2>/dev/null
+		# NetworkManager (si lo hay) vuelve a gestionar la interfaz WAN
+		fnc_nm_gestiona yes "$WAN_INT"
+	fi
+	fnc_wan_ipv6 0
+	rm -f "$WAN_MARCA"
+	return 0
 }

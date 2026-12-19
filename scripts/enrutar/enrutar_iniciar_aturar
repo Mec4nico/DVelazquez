@@ -17,6 +17,18 @@ fnc_enrutar_esborra_nat() {
 	if [ -n "$WAN_INT" ]; then
 		while iptables -t nat -D POSTROUTING -o "$WAN_INT" -j MASQUERADE 2>/dev/null; do :; done
 	fi
+	return 0
+}
+
+# ¿Hay alguna regla NAT de DVelázquez? (con cualquier interfaz WAN)
+fnc_enrutar_te_nat() {
+	iptables -t nat -S POSTROUTING 2>/dev/null | grep -q -- "--comment $ENRUTAR_COMENTARI"
+}
+
+fnc_enrutar_posa_nat() {
+	# Una sola regla: se quitan las que pudiera haber (WAN anterior, duplicadas)
+	fnc_enrutar_esborra_nat
+	iptables -t nat -A POSTROUTING -o "$WAN_INT" -m comment --comment "$ENRUTAR_COMENTARI" -j MASQUERADE
 }
 
 fnc_enrutar_iniciar() {
@@ -29,25 +41,42 @@ fnc_enrutar_iniciar() {
 	fnc_wan_llegir_conf
 	if [ -z "$WAN_INT" ] || ! ip link show "$WAN_INT" >/dev/null 2>&1; then
 		echo "Error: la interfaz WAN '${WAN_INT}' no existe. Configura la WAN primero."
-		exit 1
+		return 1
 	fi
 
 	sysctl -w net.ipv4.ip_forward=1
-	# Una sola regla: se quitan las que pudiera haber (WAN anterior, duplicadas)
-	fnc_enrutar_esborra_nat
-	iptables -t nat -A POSTROUTING -o "$WAN_INT" -m comment --comment "$ENRUTAR_COMENTARI" -j MASQUERADE
+	fnc_enrutar_posa_nat || { echo "Error: no se ha podido poner la regla NAT"; return 1; }
 	echo "NAT (MASQUERADE) activo: salida por $WAN_INT"
 }
 
+# Siempre deja el router sin reenvío y sin ninguna regla NAT de DVelázquez,
+# aunque "enrutar estat" diga que ya estaba desactivado (p. ej. con la regla
+# apuntando a una WAN anterior)
 fnc_enrutar_aturar() {
-	RESULTAT=$("$DIR_ENRUTAR/enrutar" estat | head -n 1)
-	if [ "$RESULTAT" = "$DESACTIVAT" ]; then
-		echo "Ya está desactivado"
-		exit 1
-	fi
-
+	local abans
+	abans=$("$DIR_ENRUTAR/enrutar" estat | head -n 1)
 	fnc_wan_llegir_conf
 	sysctl -w net.ipv4.ip_forward=0
 	fnc_enrutar_esborra_nat
+	if [ "$abans" = "$DESACTIVAT" ]; then
+		echo "Ya estaba desactivado: se asegura que no quede reenvío ni NAT"
+	fi
 	echo "NAT (MASQUERADE) desactivado"
+}
+
+# Pone la NAT al día con la WAN actual si el enrutamiento está en marcha
+# (después de cambiar la WAN). Si no está en marcha no hace nada
+fnc_enrutar_aplicar() {
+	fnc_wan_llegir_conf
+	if [ "$(sysctl -n net.ipv4.ip_forward 2>/dev/null)" != 1 ] && ! fnc_enrutar_te_nat; then
+		echo "Enrutar detenido: nada que poner al día"
+		return 0
+	fi
+	if [ -z "$WAN_INT" ] || ! ip link show "$WAN_INT" >/dev/null 2>&1; then
+		fnc_enrutar_esborra_nat
+		echo "Error: la interfaz WAN '${WAN_INT}' no existe: NAT quitada"
+		return 1
+	fi
+	fnc_enrutar_posa_nat || { echo "Error: no se ha podido poner la regla NAT"; return 1; }
+	echo "OK NAT (MASQUERADE) al día: salida por $WAN_INT"
 }

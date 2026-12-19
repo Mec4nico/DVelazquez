@@ -143,6 +143,18 @@ fnc_dhcp_mostrar() {
 		ORDER BY CAST(substr(vlan.bridge, 3) AS INTEGER), vlan.vid;")
 }
 
+# Después de guardar: aplica la configuración al servidor. Escribe $1 (el OK)
+# si se ha aplicado; si no, el error y devuelve 1 (lo guardado se queda)
+fnc_dhcp_resultat() {
+	local r
+	if r=$(fnc_dhcp_aplicar); then
+		echo "$1"
+	else
+		echo "Error: guardado, pero el servidor DHCP no lo ha podido aplicar: $(grep -m1 '^Error' <<< "$r" | sed 's/^Error: //')"
+		return 1
+	fi
+}
+
 # guardar <iface|vid> <0|1> <inici> <fi> <hores> <dns>
 fnc_dhcp_guardar() {
 	local iface actiu="$2" inici="$3" fi="$4" hores="$5" dns="$6" dades xarxa_cidr gw
@@ -181,8 +193,7 @@ fnc_dhcp_guardar() {
 
 	sqlite3 "$DIR_BD/$BD" "INSERT OR REPLACE INTO dhcp (iface, actiu, inici, fi, hores, dns)
 		VALUES ('$iface', $actiu, '$inici', '$fi', $hores, '$dns');"
-	echo "OK DHCP $iface: $([ "$actiu" = 1 ] && echo "activado $inici - $fi" || echo desactivado)"
-	fnc_dhcp_aplicar >/dev/null
+	fnc_dhcp_resultat "OK DHCP $iface: $([ "$actiu" = 1 ] && echo "activado $inici - $fi" || echo desactivado)"
 }
 
 fnc_dhcp_reserves() {
@@ -228,8 +239,7 @@ fnc_dhcp_reservar() {
 		return 1
 	fi
 	sqlite3 "$DIR_BD/$BD" "INSERT OR REPLACE INTO dhcp_reserva (mac, ip, nom) VALUES ('$mac', '$ip', '$nom');"
-	echo "OK reserva: $mac → $ip ($iface)"
-	fnc_dhcp_aplicar >/dev/null
+	fnc_dhcp_resultat "OK reserva: $mac → $ip ($iface)"
 }
 
 # alliberar <mac>
@@ -244,8 +254,7 @@ fnc_dhcp_alliberar() {
 		return 1
 	fi
 	sqlite3 "$DIR_BD/$BD" "DELETE FROM dhcp_reserva WHERE mac = '$mac';"
-	echo "OK reserva borrada: $mac"
-	fnc_dhcp_aplicar >/dev/null
+	fnc_dhcp_resultat "OK reserva borrada: $mac"
 }
 
 # Cuando una interfaz cambia de red: si el rango ya no cabe, se pone el de por defecto
