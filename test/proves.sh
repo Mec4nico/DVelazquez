@@ -3028,9 +3028,9 @@ wait "$T_FL" 2>/dev/null
 T_EQ=$(mktemp -d)
 t_flood() {
 	bash -c 'source "$1/scripts/utils/variables.conf"; source "$DIR_SCRIPTS/utils/utils"
-		EQUIPS_DIR="$2"; EQUIPS_BLOQUEIG="$2/lock"; source "$DIR_SCRIPTS/monitor/monitor_equips"; ESDEV_FITXER="$2/esdev"
+		EQUIPS_DIR="$2"; EQUIPS_BLOQUEIG="$2/lock"; source "$DIR_SCRIPTS/monitor/monitor_equips"; ESDEV_FITXER="$2/esdev"; T_N="$3"
 		fnc_equips_font_neigh() { :; }; fnc_equips_font_leases() { :; }; fnc_equips_font_reserves() { :; }
-		fnc_equips_font_fdb() { local i; for ((i = 0; i < $3; i++)); do printf "02:f1:00:00:%02x:%02x dev port3 vlan 3 master br0\n" $((i / 256)) $((i % 256)); done; }
+		fnc_equips_font_fdb() { local i; for ((i = 0; i < T_N; i++)); do printf "02:f1:00:00:%02x:%02x dev port3 vlan 3 master br0\n" $((i / 256)) $((i % 256)); done; }
 		fnc_equips_recollir' _ "$DVELAZQUEZ" "$T_EQ" "$1"
 }
 t_flood 0 >/dev/null; t_flood 2 >/dev/null

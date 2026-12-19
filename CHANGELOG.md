@@ -13,6 +13,68 @@ Cada versión tiene su etiqueta git `v<versión>`. Las versiones publicadas ante
 
 ---
 
+## 0.26.0 — 2026-12-19
+
+**Segunda auditoría de todo el código** (fallos de funcionamiento, seguridad que no estaba en el informe de la 0.25.0 y formas de saltarse sus correcciones) y arreglo de todo lo encontrado.
+
+- **Firma de los paquetes de configuración**:
+  - La clave HMAC ya no pasa por los argumentos de `openssl`; antes cualquier usuario local la leía en `ps` y podía firmar paquetes falsos.
+  - Falla en cerrado: una firma vacía o corta nunca vale.
+  - Cada paquete lleva un **número de secuencia** y un **uso** (`guardar` / `descarga`) dentro de la firma. La aplicación automática por TFTP rechaza los paquetes antiguos, los ya aplicados y los publicados para descarga, así que ya no se puede reenviar un paquete viejo para resucitar un cliente VPN revocado. A mano se aceptan con aviso.
+  - La clave cambia con «Configuración de fábrica».
+  - Subidas por TFTP con menos de 15 s de diferencia: ignoradas.
+- **Guardar / importar / exportar**:
+  - Bloqueo (`flock`) para que dos operaciones no se pisen.
+  - Guardado atómico, con recuperación de la copia anterior si se corta a medias.
+  - Esquema de la base de datos importada en lista blanca (cualquier error de sqlite3 rechaza el paquete).
+  - Nombres del paquete comparados exactos.
+  - La ruta de exportación no admite `/./` ni enlaces.
+  - Importar vuelve a aplicar el escudo WAN.
+  - Un `WAN_INT` que no sea un puerto físico (`br0.1`, `lo`, una interfaz reservada) se rechaza.
+- **Escudo WAN en lista blanca**: solo `lo`, los bridges de la LAN, la VPN y las interfaces reservadas pasan sin filtrar. Cualquier otra interfaz recibe las reglas de Internet. Antes se filtraba solo el nombre exacto de la WAN, y sin WAN, o con la tarjeta renombrada, no protegía nada. El escudo también:
+  - Falla en cerrado y `wan iniciar` no levanta la WAN si no carga.
+  - Antispoofing con nftables (el `rp_filter=1` no tenía efecto en Ubuntu).
+  - Sin redirecciones ICMP en la WAN.
+- **WAN**:
+  - Cambiarla con ella en marcha para la antigua (dhcpcd, IP, ruta) y arranca la nueva, con su NAT y su escudo.
+  - No puede ser un puerto que esté en el bridge.
+  - NetworkManager ya no se para entero: solo deja de gestionar la WAN y los puertos de la LAN.
+- **Aislamiento entre VLANs** (de fábrica activado):
+  - Admin llega a todas, pero Usuarios, SCADA y Cámaras ya no se ven entre sí.
+  - Se pueden añadir excepciones origen → destino desde Firewall → Resumen o con `firewall vlans mostrar | aillament 0|1 | permetre <o> <d> | treure <o> <d>`.
+- **Puertos sin configurar fuera del bridge**: antes entraban en Admin; si la tarjeta de la WAN cambiaba de nombre, el cable de Internet acababa en la VLAN de administración.
+- **Bloqueo automático**: solo cuenta conexiones TCP nuevas hacia el router, solo bloquea la entrada (nunca respuestas reenviadas) y nunca bloquea la puerta de enlace, los DNS ni las IPs del router. Antes se podía usar con un origen falsificado para dejar a la LAN sin DNS.
+- **Firewall**: una IP de confianza ya no deja pasar hacia ella el tráfico de las IPs bloqueadas.
+- **Enrutar**: `enrutar aturar` para siempre (antes podía negarse y dejar el reenvío y la NAT).
+- **Códigos de salida**: WAN, LAN, enrutar, DHCP y escudo devuelven el código de la operación principal (antes, el de una llamada auxiliar).
+- **Web**:
+  - XSS reflejado en LAN → Nueva VLAN cerrado: todos los atributos se escapan y los nombres de bridge se validan.
+  - Cada campo de los formularios se valida antes de mandarlo al servicio, y ningún valor puede añadir cabeceras a una redirección.
+  - Si el servicio no responde, la página lo dice (antes mostraba «guardado» o «Hecho.»).
+  - Iniciar / detener / reiniciar WAN, LAN y enrutar son botones POST (F5 ya no repite la acción).
+  - El DEBUG-LOG comprueba en la propia página que el usuario sea admin.
+  - Una cuenta normal ya no puede crear clientes VPN ni cambiar sus claves.
+  - Ya no se puede bloquear la IP propia escribiéndola como `10.0.1.50a`.
+  - Los textos con 16 o más caracteres repetidos ya no se estropean (`od -v`).
+- **DNS dinámico**: el token queda ligado a su destino (proveedor, servidor y usuario); si `ddns.conf` cambia por una importación, no se envía.
+- **DNS local**:
+  - Los nombres que dan los equipos por DHCP solo se publican desde las VLANs de confianza (`DNS_FIABLES`, de fábrica Admin). Las reservas valen siempre y ninguna concesión les quita el nombre.
+  - El dominio local tiene que ser privado (`lan`, `home.arpa`, `internal`, `localdomain` o subdominios de ellos).
+  - No se queda con el puerto 53 de otro programa.
+  - No deja carpetas temporales.
+- **VPN**: las redes remotas de un cliente no pueden tapar los DNS ni la puerta de enlace de la WAN, y sus rutas van con métrica alta. `vpn guardar port=53` con el DNS local en marcha da error sin tocar nada.
+- **Alertas**: la cola usa el mismo bloqueo en todas las órdenes (no se pierden mensajes ni vuelve la cola vaciada).
+- **Monitor → Equipos**:
+  - Límite de equipos nuevos por recogida: una inundación de MAC da un solo aviso y no llena el inventario.
+  - Los equipos no aprobados caducan a los 30 días (`monitor equips caducitat`).
+  - Fabricantes en una sola pasada.
+- **Instalador**:
+  - Las exclusiones del tar funcionan (no se instala la base de datos que haya en la copia del repositorio).
+  - Al actualizar se conservan `INTERFICIES_RESERVADES` e `INTERFICIES_FISIQUES`.
+  - La jaula de fail2ban usa los puertos configurados de Apache.
+  - La frase de desinstalar se decodifica si lleva tildes.
+- **Pruebas**: secciones 8q (configuración), 8r (red), 8s (web) y 8t (servicios).
+
 ## 0.25.0 — 2026-12-15
 
 **Auditoría de seguridad y bastionado** antes de la 1.0 (OWASP Top 10 2021, revisión de todo el código y pruebas de concepto en un Ubuntu 24.04 aislado). Informe: `docs/Auditoria_seguridad_DVelazquez_0.25.0.pdf`.
