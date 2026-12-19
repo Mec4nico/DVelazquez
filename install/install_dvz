@@ -16,11 +16,59 @@ umask 022
 ###  Funciones
 ######################################################################
 
+# Empaqueta lo que se instala (tar por la salida estándar): $1 origen, resto
+# partes (cgi-bin scripts ...). tar guarda los nombres sin «./» (scripts/bd/...):
+# los patrones van igual y anclados al principio (--anchored), o no excluirían
+# nada (p. ej. una dvelazquez.db que haya quedado en el repositorio)
+fnc_tar_instalacio() {
+	local origen="$1"
+	shift
+	tar -C "$origen" --exclude=.git --exclude='*(Còpia)*' --exclude='*~' \
+		--anchored --exclude=scripts/bd/dvelazquez.db --exclude='scripts/bd/*.db-*' \
+		--exclude=cgi-bin/lan/bak --exclude='cgi-bin/scr_*' --exclude='scripts/scr_*' \
+		-cf - "$@"
+}
+
+# Variables de scripts/utils/variables.conf que pone el usuario o el
+# laboratorio (puertos fijos y reservados): se conservan al reinstalar.
+# $1 variables.conf → escribe las líneas CLAVE="valor" (solo valores normales)
+fnc_vars_conservades() {
+	[ -f "$1" ] && grep -E '^INTERFICIES_(RESERVADES|FISIQUES)="[A-Za-z0-9._: -]*"$' "$1"
+	return 0
+}
+
+# Vuelve a poner las líneas de fnc_vars_conservades: $1 variables.conf, $2 líneas
+fnc_vars_restaura() {
+	local l clau
+	[ -f "$1" ] || return 0
+	while IFS= read -r l; do
+		[[ "$l" =~ ^(INTERFICIES_(RESERVADES|FISIQUES))=\"[A-Za-z0-9._:\ -]*\"$ ]] || continue
+		clau=${BASH_REMATCH[1]}
+		grep -q "^$clau=" "$1" || continue
+		sed -i "s|^$clau=.*|$l|" "$1"
+		echo "   conservado: $l"
+	done <<< "$2"
+}
+
+# Añade interfaces a INTERFICIES_RESERVADES (sin quitar las que ya hay ni
+# repetirlas): $1 variables.conf, resto interfaces
+fnc_vars_reserva() {
+	local f="$1" act n
+	shift
+	act=$(sed -n 's/^INTERFICIES_RESERVADES="\(.*\)"[[:space:]]*$/\1/p' "$f" | tail -n 1)
+	for n in "$@"; do
+		[[ "$n" =~ ^[A-Za-z0-9._-]{1,15}$ ]] || continue
+		[[ " $act " == *" $n "* ]] || act+="${act:+ }$n"
+	done
+	sed -i "s|^INTERFICIES_RESERVADES=.*|INTERFICIES_RESERVADES=\"$act\"|" "$f"
+	echo "$act"
+}
+
 fnc_copia_fitxers() {
 
 	echo "📁 Copiando ficheros a $DESTI_FINAL..."
 
-	local origen_abs desti_abs tmp f
+	local origen_abs desti_abs tmp f vars
 	origen_abs=$(readlink -f "$ORIGEN")
 	desti_abs=$(readlink -f "$DESTI_FINAL" 2>/dev/null)
 
@@ -32,6 +80,9 @@ fnc_copia_fitxers() {
 		for f in $FITXERS_CONSERVAR; do
 			[ -f "$DESTI_FINAL/$f" ] && install -D -m 600 "$DESTI_FINAL/$f" "$tmp/$f"
 		done
+		# variables.conf sí se sobrescribe (trae variables nuevas), pero sin perder
+		# las interfaces fijas y reservadas de esta máquina
+		vars=$(fnc_vars_conservades "$DESTI_FINAL/scripts/utils/variables.conf")
 
 		# Solo se copia lo que forma parte de DVelázquez (nada del .git, de la base de
 		# datos del repositorio, de copias antiguas ni de ficheros sin seguimiento como
@@ -44,10 +95,9 @@ fnc_copia_fitxers() {
 		for p in cgi-bin scripts system install test README.md CHANGELOG.md; do
 			[ -e "$origen_abs/$p" ] && parts+=("$p")
 		done
-		tar -C "$origen_abs" --exclude=.git --exclude=./scripts/bd/dvelazquez.db \
-			--exclude='./scripts/bd/*.db-*' --exclude=./cgi-bin/lan/bak --exclude='./cgi-bin/scr_*' \
-			--exclude='./scripts/scr_*' --exclude='*(Còpia)*' --exclude='*~' -cf - "${parts[@]}" \
+		fnc_tar_instalacio "$origen_abs" "${parts[@]}" \
 			| tar -C "$DESTI_FINAL" --no-same-owner --no-same-permissions -xf -
+		fnc_vars_restaura "$DESTI_FINAL/scripts/utils/variables.conf" "$vars"
 
 		for f in $FITXERS_CONSERVAR; do
 			if [ -f "$tmp/$f" ]; then
@@ -65,17 +115,23 @@ fnc_copia_fitxers() {
 	fi
 
 	# WSL: su conexión con Windows (driver hv_netvsc) nunca puede ser un puerto
-	# del router (si se usara como WAN o LAN, WSL se quedaría sin red)
+	# del router (si se usara como WAN o LAN, WSL se quedaría sin red). Se añade a
+	# las reservadas que ya hubiera (no las sustituye)
 	if grep -qi microsoft /proc/sys/kernel/osrelease 2>/dev/null; then
-		local res="" n
+		local res=() n
 		for n in /sys/class/net/*; do
-			[ "$(basename "$(readlink -f "$n/device/driver" 2>/dev/null)")" = hv_netvsc ] && res+="${res:+ }$(basename "$n")"
+			[ "$(basename "$(readlink -f "$n/device/driver" 2>/dev/null)")" = hv_netvsc ] && res+=("$(basename "$n")")
 		done
-		if [ -n "$res" ]; then
-			sed -i "s/^INTERFICIES_RESERVADES=.*/INTERFICIES_RESERVADES=\"$res\"/" "$DESTI_FINAL/scripts/utils/variables.conf"
-			echo "   WSL: $res reservada (conexión con Windows: no se usa como puerto del router)"
+		if [ ${#res[@]} -gt 0 ]; then
+			n=$(fnc_vars_reserva "$DESTI_FINAL/scripts/utils/variables.conf" "${res[@]}")
+			echo "   WSL: ${res[*]} reservada (conexión con Windows: no se usa como puerto del router); reservadas: $n"
 		fi
 	fi
+
+	# DNS dinámico: el token va con su destino (proveedor|servidor|usuario) y solo
+	# se manda ahí. Un token de una versión anterior, sin destino: el de la
+	# configuración en uso al actualizar
+	fnc_ddns_migra_desti
 
 	# Saltos de línea de Windows (CRLF) si se ha editado desde Windows
 	find "$DESTI_FINAL" -type f -not -name '*.db' \
@@ -106,6 +162,24 @@ fnc_copia_fitxers() {
 	fi
 
 	echo "✅ Ficheros copiados"
+}
+
+# Destino del token del DNS dinámico guardado por una versión anterior
+fnc_ddns_migra_desti() {
+	local dir=/etc/dvelazquez/ddns conf="$DESTI_FINAL/scripts/gestio/ddns.conf" prov serv usu desti=""
+	[ -s "$dir/token" ] && [ ! -e "$dir/desti" ] && [ -f "$conf" ] || return 0
+	prov=$(sed -n 's/^DDNS_PROVEIDOR=//p' "$conf" | tail -n 1)
+	serv=$(sed -n 's/^DDNS_SERVIDOR=//p' "$conf" | tail -n 1)
+	usu=$(sed -n 's/^DDNS_USUARI=//p' "$conf" | tail -n 1)
+	case "$prov" in
+	duckdns) desti="duckdns||" ;;
+	dyndns2)
+		[[ "$serv" =~ ^[a-z0-9.-]{1,253}$ ]] && [[ "$usu" =~ ^[A-Za-z0-9._@+-]{1,64}$ ]] && desti="dyndns2|$serv|$usu" ;;
+	esac
+	[ -n "$desti" ] || return 0
+	(umask 077 && printf '%s\n' "$desti" > "$dir/desti")
+	chmod 600 "$dir/desti"
+	echo "   DNS dinámico: el token guardado queda ligado a $prov${serv:+ ($serv)}"
 }
 
 ######################################################################
@@ -534,7 +608,7 @@ enabled = true
 backend = auto
 filter = dvelazquez-web
 logpath = /var/log/apache2/auth_dvelazquez.log
-port = http,https
+port = $APACHE_PORT_HTTP,$APACHE_PORT_HTTPS
 banaction = nftables-multiport
 maxretry = $F2B_INTENTS
 findtime = $F2B_FINESTRA
