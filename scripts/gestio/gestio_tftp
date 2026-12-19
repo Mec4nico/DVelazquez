@@ -57,6 +57,10 @@ TFTP_DIR_DADES="/var/lib/dvelazquez/tftp"
 TFTP_REBUT="$TFTP_DIR_DADES/rebut.tgz"
 TFTP_HISTORIAL="$TFTP_DIR_DADES/importats"
 TFTP_DARRERA="$TFTP_DIR_DADES/darrera_importacio"
+# Aplicación automática: hora (epoch) de la última subida que se ha cargado y
+# segundos que hay que esperar entre una y la siguiente (las demás se ignoran)
+TFTP_DARRERA_PUJADA="$TFTP_DIR_DADES/darrera_pujada"
+TFTP_PUJADA_INTERVAL=15
 # Opciones de TFTP (RFC 2347-2349) que se pueden rechazar
 TFTP_OPCIONS="blksize blksize2 tsize timeout utimeout rollover"
 # Dónde puede estar la carpeta del TFTP: dentro de /srv (la carpeta de los datos
@@ -254,18 +258,56 @@ fnc_tftp_resol() {
 	fi
 }
 
+# ¿Está libre la IP manual $1 para el TFTP? No puede ser del rango DHCP de la VLAN
+# Admin, ni de una reserva DHCP, ni de otro equipo que ya la use (responde a ARP o
+# a ping; con arping -D si está instalado). Una IP que ya es del router (la del
+# propio TFTP) vale. Escribe el error y devuelve 1
+fnc_tftp_ip_lliure() {
+	local ip="$1" n inici final
+	command ip -4 addr show dev "$TFTP_IFACE_ADMIN" 2>/dev/null | grep -q " $ip/" && return 0
+	n=$(fnc_ip2n "$ip")
+	while IFS='|' read -r inici final; do
+		fnc_valida_ip "$inici" && fnc_valida_ip "$final" || continue
+		if [ "$n" -ge "$(fnc_ip2n "$inici")" ] && [ "$n" -le "$(fnc_ip2n "$final")" ]; then
+			echo "Error: la IP $ip es del rango DHCP de la VLAN Admin ($inici - $final): el servidor DHCP se la podría dar a un equipo. Elige una fuera del rango"
+			return 1
+		fi
+	done < <(sqlite3 "$DIR_BD/$BD" "SELECT inici, fi FROM dhcp WHERE iface = '$TFTP_IFACE_ADMIN';" 2>/dev/null)
+	if [ "$(sqlite3 "$DIR_BD/$BD" "SELECT COUNT(*) FROM dhcp_reserva WHERE ip = '$ip';" 2>/dev/null)" != 0 ]; then
+		echo "Error: la IP $ip está reservada en el DHCP para un equipo: elige otra"
+		return 1
+	fi
+	# ¿La usa otro equipo? (solo si la VLAN Admin está creada)
+	command ip link show "$TFTP_IFACE_ADMIN" &>/dev/null || return 0
+	# arping -D (detección de direcciones duplicadas) solo el de iputils: devuelve 1
+	# si alguien responde. Si no está, ping y la tabla de vecinos (ARP)
+	if command -v arping >/dev/null 2>&1 && arping -V 2>&1 | grep -q iputils; then
+		if ! timeout 4 arping -D -q -c 2 -w 3 -I "$TFTP_IFACE_ADMIN" "$ip" >/dev/null 2>&1; then
+			echo "Error: la IP $ip ya la usa otro equipo de la VLAN Admin (responde a ARP): elige otra"
+			return 1
+		fi
+	fi
+	if timeout 3 ping -n -c 1 -W 1 -I "$TFTP_IFACE_ADMIN" "$ip" >/dev/null 2>&1 ||
+		command ip neigh show to "$ip" dev "$TFTP_IFACE_ADMIN" 2>/dev/null | grep -qw REACHABLE; then
+		echo "Error: la IP $ip ya la usa otro equipo de la VLAN Admin (responde a ping o a ARP): elige otra"
+		return 1
+	fi
+	return 0
+}
+
 ######################################################################
 ###  Guardar parámetros
 ######################################################################
 
 # gestio tftp guardar clave=valor [clave=valor...]
 fnc_tftp_guardar() {
-	local parell clau v
+	local parell clau v baixada_abans
 	if [ $# -eq 0 ]; then
 		echo "Error: falta clave=valor (claves: ${TFTP_CLAUS,,})"
 		return 1
 	fi
 	fnc_tftp_llegir_conf
+	baixada_abans="${TFTP[CARPETA]}/${TFTP[FITXER_BAIXADA]}"
 	for parell in "$@"; do
 		[[ "$parell" == *=* ]] || { echo "Error: '$parell' no es clave=valor"; return 1; }
 		clau=${parell%%=*}; clau=${clau^^}; v=${parell#*=}
@@ -279,9 +321,18 @@ fnc_tftp_guardar() {
 	fi
 	# La IP y la red permitida deben ser de la VLAN Admin
 	fnc_tftp_resol >/dev/null || { fnc_tftp_resol; return 1; }
+	# IP manual: que no la use (ni la pueda recibir) otro equipo
+	if [ "${TFTP[IP]}" != auto ]; then
+		fnc_tftp_ip_lliure "$TFTP_IP_EF" || return 1
+	fi
 
 	fnc_tftp_escriure_conf
 	echo "OK Configuración del TFTP guardada"
+	# El archivo de descarga con el nombre (o en la carpeta) de antes ya no se publica:
+	# fuera (si no, la carpeta tendría archivos que no son del TFTP)
+	if [ "$baixada_abans" != "${TFTP[CARPETA]}/${TFTP[FITXER_BAIXADA]}" ] && [ -f "$baixada_abans" ] && [ ! -L "$baixada_abans" ]; then
+		rm -f "$baixada_abans"
+	fi
 	fnc_tftp_aplicar
 }
 
@@ -356,10 +407,30 @@ fnc_tftp_mapa() {
 	} > "$TFTP_MAPA"
 }
 
-# Prepara la carpeta: si se puede subir, el usuario tftp debe poder crear archivos
+# Prepara la carpeta: si se puede subir, el usuario tftp debe poder crear archivos.
+# Solo se crea si no existe, y una carpeta que ya existe solo se usa si está vacía
+# o solo tiene los archivos del TFTP (nunca se cambian el dueño ni los permisos de
+# una carpeta con otras cosas: no es nuestra). Escribe el error y devuelve 1
 fnc_tftp_carpeta() {
-	local c="${TFTP[CARPETA]}"
-	mkdir -p "$c" || return 1
+	local c="${TFTP[CARPETA]}" real altres
+	# Sin enlaces simbólicos en el camino (ni la carpeta ni ninguna de las de encima)
+	real=$(realpath -m -- "$c" 2>/dev/null)
+	if [ "$real" != "$c" ] || [ -L "$c" ]; then
+		echo "Error: la carpeta ${TFTP[CARPETA]} pasa por un enlace simbólico (o tiene /./): elige otra"
+		return 1
+	fi
+	if [ -e "$c" ]; then
+		[ -d "$c" ] || { echo "Error: ${TFTP[CARPETA]} ya existe y no es una carpeta"; return 1; }
+		# Los nuestros: el archivo de descarga, el de subida, los temporales de la
+		# publicación y lo que haya subido el usuario tftp
+		altres=$(find "$c" -mindepth 1 -maxdepth 1 ! \( -type f \( -name "${TFTP[FITXER_BAIXADA]}" -o -name "${TFTP[FITXER_PUJADA]}" -o -name '.publica.*' -o -user "$TFTP_USUARI" \) \) -printf '%f\n' 2>/dev/null | head -n 1)
+		if [ -n "$altres" ]; then
+			echo "Error: la carpeta ${TFTP[CARPETA]} ya existe y tiene otros archivos (${altres:0:40}): no es del TFTP de DVelázquez. Elige otra carpeta o vacíala"
+			return 1
+		fi
+	else
+		mkdir -p "$c" || { echo "Error: no se ha podido crear la carpeta ${TFTP[CARPETA]}"; return 1; }
+	fi
 	if [ "${TFTP[PUJADA]}" = 1 ]; then
 		chown "$TFTP_USUARI:" "$c"
 	else
@@ -370,7 +441,7 @@ fnc_tftp_carpeta() {
 
 # Arranca (o para) el servidor según la configuración
 fnc_tftp_aplicar() {
-	local args i o vius
+	local args i o vius err
 	fnc_tftp_llegir_conf
 	fnc_tftp_aturar >/dev/null
 
@@ -398,12 +469,18 @@ fnc_tftp_aplicar() {
 	fi
 
 	mkdir -p "$TFTP_DIR_RUN" "$TFTP_DIR_DADES"
-	# IP propia del TFTP dentro de la VLAN Admin
+	# IP propia del TFTP dentro de la VLAN Admin (si otro equipo la usa, no se pone:
+	# habría dos equipos con la misma IP)
 	if ! command ip -4 addr show dev "$TFTP_IFACE_ADMIN" | grep -q " $TFTP_IP_EF/"; then
+		fnc_tftp_ip_lliure "$TFTP_IP_EF" || { fnc_tftp_aturar >/dev/null; return 1; }
 		ip addr add "$TFTP_IP_EF/$TFTP_PREFIX" dev "$TFTP_IFACE_ADMIN" || return 1
 		echo "$TFTP_IP_EF/$TFTP_PREFIX" > "$TFTP_IP_AFEGIDA"
 	fi
-	fnc_tftp_carpeta || { echo "Error: no se ha podido crear la carpeta ${TFTP[CARPETA]}"; return 1; }
+	if ! err=$(fnc_tftp_carpeta); then
+		echo "${err:-Error: no se ha podido preparar la carpeta ${TFTP[CARPETA]}}"
+		fnc_tftp_aturar >/dev/null
+		return 1
+	fi
 	fnc_tftp_mapa
 	fnc_tftp_tallafocs_posa
 
@@ -508,7 +585,9 @@ fnc_tftp_exportar() {
 	# nunca escribe a través de un enlace que haya dejado el usuario tftp)
 	local d t
 	d=$(mktemp -d) || return 1
-	if ! "$DIR_SCRIPTS/config/config" exportar "$d/paquet.tgz" >/dev/null; then
+	# "descarga": lo puede bajar cualquiera de la VLAN Admin, así que si alguien lo
+	# vuelve a subir nunca se aplica solo
+	if ! "$DIR_SCRIPTS/config/config" exportar "$d/paquet.tgz" descarga >/dev/null; then
 		rm -rf "$d"; echo "Error: no se ha podido exportar la configuración"; return 1
 	fi
 	t=$(mktemp "${TFTP[CARPETA]}/.publica.XXXXXX") && cat "$d/paquet.tgz" > "$t" && chmod 644 "$t" && mv -fT "$t" "$f"
@@ -590,11 +669,33 @@ fnc_tftp_importar() {
 # a través de dvelazquez_srv (queda en el DEBUG-LOG). La carga reinicia la LAN, y
 # con ella el propio TFTP: por eso no se hace desde esta unidad
 fnc_tftp_rebut() {
-	local f
+	local f ara darrera=0 text
 	fnc_tftp_llegir_conf
 	f="${TFTP[CARPETA]}/${TFTP[FITXER_PUJADA]}"
 	[ -s "$f" ] || return 0
 	mkdir -p "$TFTP_DIR_DADES"
+	# Ya se está cargando otro paquete: este se deja en la carpeta (se puede cargar
+	# desde la web), no se pisa el que se está cargando
+	case "$(systemctl is-active "$TFTP_UNITAT_IMPORTACIO" 2>/dev/null)" in
+	active | activating | reloading | deactivating)
+		text="Ya se está cargando otro paquete: el archivo subido no se aplica solo (se queda en la carpeta para cargarlo desde la web)"
+		fnc_tftp_apunta auto error "$text"
+		fnc_esdeveniment tftp avis "Subida por TFTP ignorada: $text"
+		return 0
+		;;
+	esac
+	# Como mucho una carga cada TFTP_PUJADA_INTERVAL segundos (cada carga para y
+	# vuelve a arrancar todos los módulos)
+	ara=$(date +%s)
+	[ -f "$TFTP_DARRERA_PUJADA" ] && read -r darrera < "$TFTP_DARRERA_PUJADA"
+	[[ "$darrera" =~ ^[0-9]{1,12}$ ]] || darrera=0
+	if [ "$ara" -ge "$darrera" ] && [ $((ara - darrera)) -lt "$TFTP_PUJADA_INTERVAL" ]; then
+		text="Subida demasiado seguida (menos de $TFTP_PUJADA_INTERVAL s desde la anterior): el archivo subido no se aplica solo (se queda en la carpeta para cargarlo desde la web)"
+		fnc_tftp_apunta auto error "$text"
+		fnc_esdeveniment tftp avis "Subida por TFTP ignorada: $text"
+		return 0
+	fi
+	echo "$ara" > "$TFTP_DARRERA_PUJADA"
 	mv -f "$f" "$TFTP_REBUT" || return 1
 	chown root:root "$TFTP_REBUT"; chmod 600 "$TFTP_REBUT"
 	systemctl reset-failed "$TFTP_UNITAT_IMPORTACIO" 2>/dev/null

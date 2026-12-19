@@ -86,6 +86,20 @@ fnc_fabrica_esborra_dades() {
 	rm -rf /var/lib/dvelazquez/dns /var/log/dvelazquez/dns
 	# Alertas por Telegram: sin token, cola ni historial
 	rm -rf /etc/dvelazquez/alertes /var/lib/dvelazquez/alertes
+	# Paquetes de configuración: clave de firma nueva (los paquetes exportados antes
+	# ya no se aplican solos por TFTP)
+	fnc_fabrica_rota_clau
+}
+
+# Cambia la clave de firma de los paquetes de configuración por una nueva
+fnc_fabrica_rota_clau() {
+	if ! fnc_config_clau_nova; then
+		# Sin clave nueva, ninguna: la siguiente exportación la vuelve a crear y la
+		# anterior ya no firma nada
+		rm -f "$CONFIG_CLAU_FIRMA"
+		return 1
+	fi
+	return 0
 }
 
 fnc_fabrica_escriu() {
@@ -113,12 +127,14 @@ fnc_fabrica_escriu() {
 fnc_fabrica_desa() {
 	local tmp
 	mkdir -p "$(dirname "$DIR_CONFIG_GUARDADA")"
-	tmp=$(mktemp -d "$(dirname "$DIR_CONFIG_GUARDADA")/.config.XXXXXX")
+	tmp=$(mktemp -d "$(dirname "$DIR_CONFIG_GUARDADA")/.config.XXXXXX") || { echo "Error: no se ha podido guardar la configuración"; return 1; }
 	fnc_config_copia "$tmp" || { rm -rf "$tmp"; return 1; }
-	echo "$1" > "$tmp/moduls"
-	fnc_config_empremta_guardada "$tmp" > "$tmp/empremta"
-	chmod 600 "$tmp"/*
-	fnc_config_instal_guardada "$tmp"
+	if ! { echo "$1" > "$tmp/moduls" && fnc_config_empremta_guardada "$tmp" > "$tmp/empremta" && chmod 600 "$tmp"/*; } ||
+		! fnc_config_instal_guardada "$tmp"; then
+		rm -rf "$tmp"
+		echo "Error: no se ha podido guardar la configuración"
+		return 1
+	fi
 }
 
 # config fabrica pla | preparar | aplicar
@@ -148,6 +164,9 @@ fnc_config_fabrica() {
 		"$DIR_SCRIPTS/gestio/gestio" tftp exportar auto >/dev/null 2>&1
 		fnc_fabrica_text_pla "$pla"
 		if [ "$1" = aplicar ]; then
+			# Escudo WAN: como al arrancar, antes de arrancar nada (de fábrica, la web
+			# no se abre por la WAN)
+			"$DIR_WAN/wan_escut" aplicar 2>&1 | grep -i "error"
 			fnc_config_arrenca_moduls "$FABRICA_MODULS"
 			"$DIR_FIREWALL/firewall" aplicar 2>&1 | grep -i "error"
 			"$DIR_SCRIPTS/monitor/monitor" vigila aplicar 2>&1 | grep -i "error"
@@ -236,17 +255,19 @@ fnc_diag_comprova() {
 		fi
 	done < <(sqlite3 "$DIR_BD/$BD" "SELECT interface, vlan_untag, vlans_tag, bridge FROM bridge_ports;")
 
-	# Admins (br0.1) con algún puerto: sin él no se entra a la web desde la LAN
+	# Admins (br0.1) con algún puerto: sin él no se entra a la web desde la LAN.
+	# Un puerto que no se ha configurado nunca no está en ninguna VLAN (no cuenta
+	# como Admin); solo se propone ponerlo en ella si la WAN es un puerto físico (si
+	# no, podría ser la tarjeta de Internet)
 	nom=$(sqlite3 "$DIR_BD/$BD" "SELECT nom FROM vlan v JOIN lan l ON l.id = v.lan_id WHERE l.if_lan='br0.1';")
 	for port in $(grep -vxF -- "${wan:-__cap__}" <<< "$fisics"); do
-		IFS='|' read -r untag tags br <<< "$(fnc_diag_port "$port")"
+		IFS='|' read -r untag tags br _ <<< "$(fnc_diag_port "$port")"
 		[ "$br" = br0 ] || continue
 		if [ "$untag" = 1 ] || [[ ",$tags," == *",1,"* ]]; then
 			admin=1
-		elif [ "$untag" = 0 ] && [ "$tags" = 0 ]; then
-			lliures+="$port "
 		fi
 	done
+	lliures=$(fnc_diag_candidats_admin "$wan" "$fisics" | tr '\n' ' ')
 	if [ "$admin" = 0 ] && [ "$n" -gt 1 ]; then
 		if [ -n "$lliures" ]; then
 			fnc_diag error admins_sense_port 1 "Ningún puerto está en la VLAN ${nom:-Admins} (br0.1): no se podrá entrar a la web desde la LAN. Se puede poner ${lliures%% *} (sin VLANs) en ella."
@@ -318,11 +339,25 @@ fnc_diag_comprova() {
 	fi
 }
 
-# Configuración efectiva de un puerto LAN: untag|tags|bridge (sin fila: VLAN 1 de br0)
+# Configuración de un puerto LAN: untag|tags|bridge|configurat. Sin fila (nunca
+# configurado): fuera del bridge, sin VLANs (0|0|br0|0), como al iniciar la LAN
 fnc_diag_port() {
 	local fila
 	fila=$(sqlite3 "$DIR_BD/$BD" "SELECT vlan_untag, vlans_tag, bridge FROM bridge_ports WHERE interface='$1';")
-	echo "${fila:-1|0|br0}"
+	if [ -n "$fila" ]; then echo "$fila|1"; else echo "0|0|br0|0"; fi
+}
+
+# Puertos LAN de br0 sin ninguna VLAN que se pueden poner en Admins ($1 WAN,
+# $2 puertos físicos). Los nunca configurados, solo si la WAN es un puerto físico
+fnc_diag_candidats_admin() {
+	local wan="$1" fisics="$2" port untag tags br conf wan_fisica=0
+	[ -n "$wan" ] && grep -qxF -- "$wan" <<< "$fisics" && wan_fisica=1
+	for port in $(grep -vxF -- "${wan:-__cap__}" <<< "$fisics"); do
+		IFS='|' read -r untag tags br conf <<< "$(fnc_diag_port "$port")"
+		[ "$br" = br0 ] && [ "$untag" = 0 ] && [ "$tags" = 0 ] || continue
+		[ "$conf" = 1 ] || [ "$wan_fisica" = 1 ] || continue
+		echo "$port"
+	done
 }
 
 fnc_diag_repara() {
@@ -368,14 +403,13 @@ fnc_diag_repara() {
 		done < <(sqlite3 "$DIR_BD/$BD" "SELECT interface, vlan_untag, vlans_tag, bridge FROM bridge_ports;")
 		;;
 	admins_sense_port)
-		for port in $(grep -vxF -- "${wan:-__cap__}" <<< "$fisics"); do
-			IFS='|' read -r untag tags br <<< "$(fnc_diag_port "$port")"
-			if [ "$br" = br0 ] && [ "$untag" = 0 ] && [ "$tags" = 0 ]; then
-				sqlite3 "$DIR_BD/$BD" "UPDATE bridge_ports SET vlan_untag=1 WHERE interface='$port';"
-				echo "reparat|$codi|$port pasa a la VLAN 1 (br0.1) sin etiquetar"
-				return 0
-			fi
-		done
+		port=$(fnc_diag_candidats_admin "$wan" "$fisics" | head -n 1)
+		if [ -n "$port" ]; then
+			# El puerto puede no tener fila (nunca configurado): se crea
+			sqlite3 "$DIR_BD/$BD" "INSERT OR IGNORE INTO bridge_ports (interface, vlan_untag, vlans_tag, bridge) VALUES ('$port', 0, '0', 'br0');
+				UPDATE bridge_ports SET vlan_untag=1 WHERE interface='$port';"
+			echo "reparat|$codi|$port pasa a la VLAN 1 (br0.1) sin etiquetar"
+		fi
 		;;
 	dhcp_sense_vlan)
 		sqlite3 "$DIR_BD/$BD" "DELETE FROM dhcp WHERE iface NOT IN (SELECT if_lan FROM lan);"

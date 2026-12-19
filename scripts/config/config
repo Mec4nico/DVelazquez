@@ -16,11 +16,16 @@
 ###    config arrencar  lo ejecuta dvelazquez-arranque.service al encender el PC:
 ###                     carga la configuración guardada (o la de fábrica si
 ###                     no se ha guardado nunca) y arranca los módulos
-###    config exportar <archivo.tgz>
-###                     paquete con la configuración en uso (Gestión → TFTP)
-###    config importar <comprovar|ara|guardada> <archivo.tgz>
+###    config exportar <archivo.tgz> [guardar|descarga]
+###                     paquete con la configuración en uso, firmado y numerado
+###                     (descarga: el que se publica en Gestión → TFTP; nunca se
+###                     aplica solo si se vuelve a subir)
+###    config importar <comprovar|ara|guardada|auto> <archivo.tgz>
 ###                     comprueba un paquete y lo carga: ara = ahora (configuración
-###                     en uso, sin guardar), guardada = al reiniciar el router
+###                     en uso, sin guardar), guardada = al reiniciar el router,
+###                     auto = aplicación automática por TFTP (solo paquetes firmados
+###                     por este router, para guardar y más nuevos que el último aplicado)
+###  Guardar, importar, exportar, arrancar y fábrica van de uno en uno (flock)
 ######################################################################
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -35,10 +40,18 @@ DIR_FABRICA="$DIR_CONFIG/fabrica"
 # Ficheros de configuración (relativos a $DIR_SCRIPTS)
 CONFIG_FITXERS="wan/wan.conf lan/bridge.conf gestio/tftp.conf gestio/vpn.conf firewall/firewall.conf gestio/ddns.conf monitor/vigila.conf gestio/dns.conf gestio/alertes.conf"
 # Contenido de un paquete exportado (config exportar / importar)
-CONFIG_PAQUET="$BD wan.conf bridge.conf tftp.conf vpn.conf firewall.conf ddns.conf vigila.conf dns.conf alertes.conf moduls data versio firma"
+CONFIG_PAQUET="$BD wan.conf bridge.conf tftp.conf vpn.conf firewall.conf ddns.conf vigila.conf dns.conf alertes.conf moduls data versio sequencia us firma"
 # Firma de los paquetes exportados (HMAC-SHA256 con una clave de este router, que
-# nunca sale de él): la aplicación automática por TFTP solo acepta paquetes firmados
+# nunca sale de él): la aplicación automática por TFTP solo acepta paquetes firmados.
+# Se cambia con «Configuración de fábrica»
 CONFIG_CLAU_FIRMA="/etc/dvelazquez/config-firma.key"
+# Número de secuencia (dentro de la firma): el último que se ha dado a un paquete
+# exportado y el del último paquete aplicado. La aplicación automática solo acepta
+# paquetes más nuevos que el último aplicado (nadie puede volver a subir uno viejo)
+CONFIG_SEQ_EXPORTADA="/etc/dvelazquez/config-sequencia"
+CONFIG_SEQ_APLICADA="/etc/dvelazquez/config-sequencia-aplicada"
+# Guardar, importar, exportar, arrancar y fábrica: de una en una
+CONFIG_BLOQUEIG="/etc/dvelazquez/config.lock"
 # Base de datos de los paquetes exportados con el nombre anterior (JSBach)
 CONFIG_BD_ANTIGA="jsbach.db"
 CONFIG_PAQUET_MAX=5242880
@@ -148,35 +161,70 @@ fnc_config_copia() {
 		return 1
 	fi
 	for f in $CONFIG_FITXERS; do
-		cp "$DIR_SCRIPTS/$f" "$dir/"
+		if ! cp "$DIR_SCRIPTS/$f" "$dir/"; then
+			echo "Error: no se ha podido copiar $(basename "$f")"
+			return 1
+		fi
 	done
-	fnc_config_moduls > "$dir/moduls"
-	date '+%Y-%m-%d %H:%M:%S' > "$dir/data"
-	echo "$VERSIO" > "$dir/versio"
-	fnc_config_empremta_guardada "$dir" > "$dir/empremta"
-	chmod 700 "$dir"; chmod 600 "$dir"/*
+	if ! { fnc_config_moduls > "$dir/moduls" && date '+%Y-%m-%d %H:%M:%S' > "$dir/data" &&
+		echo "$VERSIO" > "$dir/versio" && fnc_config_empremta_guardada "$dir" > "$dir/empremta" &&
+		[ -s "$dir/empremta" ] && chmod 700 "$dir" && chmod 600 "$dir"/*; }; then
+		echo "Error: no se ha podido preparar la configuración (¿disco lleno?)"
+		return 1
+	fi
 }
 
-# Pone una configuración preparada en $1 como la guardada (de golpe: nunca
-# queda una configuración guardada a medias)
+# ¿Es una configuración guardada completa? (si se corta la luz a medias, puede no serlo)
+fnc_config_completa() {
+	[ -d "$1" ] && [ -f "$1/empremta" ] && [ -s "$1/$BD" ] && [ -f "$1/moduls" ]
+}
+
+# Si un guardado se ha cortado entre los dos cambios de nombre, la configuración
+# guardada buena es la anterior (.antiga): se vuelve a poner en su sitio
+fnc_config_recupera() {
+	if ! fnc_config_completa "$DIR_CONFIG_GUARDADA" && fnc_config_completa "$DIR_CONFIG_GUARDADA.antiga"; then
+		rm -rf "$DIR_CONFIG_GUARDADA" && mv "$DIR_CONFIG_GUARDADA.antiga" "$DIR_CONFIG_GUARDADA"
+	fi
+	return 0
+}
+
+# Pone una configuración preparada en $1 como la guardada. Entre los dos cambios
+# de nombre la anterior queda en .antiga (el arranque la usa si hace falta)
 fnc_config_instal_guardada() {
+	local nova="$1"
+	fnc_config_completa "$nova" || { echo "Error: la configuración preparada está incompleta"; return 1; }
+	# Lo escrito, al disco antes de cambiar nombres
+	sync
+	fnc_config_recupera
 	rm -rf "$DIR_CONFIG_GUARDADA.antiga"
-	[ -d "$DIR_CONFIG_GUARDADA" ] && mv "$DIR_CONFIG_GUARDADA" "$DIR_CONFIG_GUARDADA.antiga"
-	mv "$1" "$DIR_CONFIG_GUARDADA"
+	if [ -d "$DIR_CONFIG_GUARDADA" ] && ! mv "$DIR_CONFIG_GUARDADA" "$DIR_CONFIG_GUARDADA.antiga"; then
+		echo "Error: no se ha podido apartar la configuración guardada anterior"
+		return 1
+	fi
+	if ! mv "$nova" "$DIR_CONFIG_GUARDADA"; then
+		[ -d "$DIR_CONFIG_GUARDADA.antiga" ] && mv "$DIR_CONFIG_GUARDADA.antiga" "$DIR_CONFIG_GUARDADA"
+		echo "Error: no se ha podido guardar la configuración"
+		return 1
+	fi
+	sync
 	rm -rf "$DIR_CONFIG_GUARDADA.antiga"
+	return 0
 }
 
 fnc_config_guardar() {
 	local tmp moduls
 	mkdir -p "$(dirname "$DIR_CONFIG_GUARDADA")"
-	tmp=$(mktemp -d "$(dirname "$DIR_CONFIG_GUARDADA")/.config.XXXXXX")
+	tmp=$(mktemp -d "$(dirname "$DIR_CONFIG_GUARDADA")/.config.XXXXXX") || { echo "Error: no se ha podido preparar la configuración"; exit 1; }
 	if ! fnc_config_copia "$tmp"; then
 		rm -rf "$tmp"
 		exit 1
 	fi
 	moduls=$(cat "$tmp/moduls")
 
-	fnc_config_instal_guardada "$tmp"
+	if ! fnc_config_instal_guardada "$tmp"; then
+		rm -rf "$tmp"
+		exit 1
+	fi
 
 	echo "OK Configuración guardada: se cargará al reiniciar el router ($(fnc_config_text_moduls "$moduls"))"
 	# Gestión → TFTP: el archivo de descarga se pone al día
@@ -203,6 +251,7 @@ fnc_config_text_moduls() {
 ###  Estado
 ######################################################################
 fnc_config_estat() {
+	fnc_config_recupera
 	fnc_config_al_dia "$DIR_BD"
 	# Una configuración guardada con una versión anterior se pone al día (base de
 	# datos y .conf que no tenía): si no, contaría como cambios sin guardar
@@ -250,9 +299,9 @@ fnc_config_atura_tot() {
 # Copia la configuración de la carpeta $1 a la de uso (los .conf que no tenga, de fábrica)
 fnc_config_instal_us() {
 	local f
-	install -m 600 "$1/$BD" "$DIR_BD/$BD"
+	install -m 600 "$1/$BD" "$DIR_BD/$BD" || return 1
 	for f in $CONFIG_FITXERS; do
-		install -m 644 "$(fnc_config_fitxer_de "$1" "$f")" "$DIR_SCRIPTS/$f"
+		install -m 644 "$(fnc_config_fitxer_de "$1" "$f")" "$DIR_SCRIPTS/$f" || return 1
 	done
 }
 
@@ -273,9 +322,10 @@ fnc_config_arrencar() {
 	# Normalmente no hay nada en marcha; si se ejecuta a mano, primero se para todo
 	fnc_config_atura_tot
 
-	if [ -f "$DIR_CONFIG_GUARDADA/empremta" ] && [ -f "$DIR_CONFIG_GUARDADA/$BD" ]; then
+	# Un guardado cortado a medias: vale la configuración guardada anterior
+	fnc_config_recupera
+	if fnc_config_completa "$DIR_CONFIG_GUARDADA" && fnc_config_instal_us "$DIR_CONFIG_GUARDADA"; then
 		echo "Cargando la configuración guardada el $(cat "$DIR_CONFIG_GUARDADA/data")"
-		fnc_config_instal_us "$DIR_CONFIG_GUARDADA"
 		moduls=$(cat "$DIR_CONFIG_GUARDADA/moduls")
 	else
 		echo "No hay configuración guardada: se carga la configuración de fábrica"
@@ -304,104 +354,278 @@ fnc_config_arrencar() {
 ###  Exportar e importar (Gestión → TFTP)
 ######################################################################
 
-# config exportar <archivo.tgz>: la configuración en uso en un paquete
-# Firma (HMAC-SHA256) del contenido de un paquete preparado en $1 (sin "firma")
-fnc_config_firma() {
-	local dir="$1" f
-	if [ ! -s "$CONFIG_CLAU_FIRMA" ]; then
-		mkdir -p "${CONFIG_CLAU_FIRMA%/*}"
-		(umask 077; openssl rand -hex 32 > "$CONFIG_CLAU_FIRMA.nou") && mv -f "$CONFIG_CLAU_FIRMA.nou" "$CONFIG_CLAU_FIRMA" || return 1
+# Clave nueva para la firma (32 bytes al azar en hexadecimal, solo la lee root)
+fnc_config_clau_nova() {
+	local nou
+	mkdir -p "${CONFIG_CLAU_FIRMA%/*}" || return 1
+	nou=$(umask 077; mktemp "$CONFIG_CLAU_FIRMA.XXXXXX") || return 1
+	if openssl rand -hex 32 > "$nou" 2>/dev/null && grep -qxE '[0-9a-f]{64}' "$nou" && mv -f "$nou" "$CONFIG_CLAU_FIRMA"; then
+		return 0
 	fi
-	for f in $(cd "$dir" && LC_ALL=C ls -1 | grep -vx firma); do
-		printf '%s %s\n' "$f" "$(sha256sum < "$dir/$f" | cut -d' ' -f1)"
-	done | openssl dgst -sha256 -mac HMAC -macopt "hexkey:$(cat "$CONFIG_CLAU_FIRMA")" -r | cut -d' ' -f1
+	rm -f "$nou"
+	return 1
 }
 
+# HMAC-SHA256 (hexadecimal) de la entrada estándar con la clave del router. La
+# clave la lee python3 del archivo: nunca va en la línea de órdenes (cualquier
+# usuario del PC puede leer /proc/<pid>/cmdline)
+fnc_config_hmac() {
+	python3 -I -c '
+import sys, hmac, hashlib
+with open(sys.argv[1], "rb") as f:
+    clau = bytes.fromhex(f.read(200).decode("ascii").strip())
+if len(clau) < 32:
+    sys.exit(1)
+print(hmac.new(clau, sys.stdin.buffer.read(), hashlib.sha256).hexdigest())
+' "$CONFIG_CLAU_FIRMA" 2>/dev/null
+}
+
+# Firma (HMAC-SHA256) del contenido de un paquete preparado en $1 (sin "firma"):
+# por cada archivo, en orden, "nombre sha256". Devuelve 1 si no se puede calcular
+fnc_config_firma() {
+	local dir="$1" f nom h
+	local LC_ALL=C
+	if [ ! -s "$CONFIG_CLAU_FIRMA" ]; then
+		fnc_config_clau_nova || return 1
+	fi
+	h=$(for f in "$dir"/*; do
+		[ -f "$f" ] || continue
+		nom=${f##*/}
+		[ "$nom" = firma ] && continue
+		printf '%s %s\n' "$nom" "$(sha256sum < "$f" | cut -d' ' -f1)"
+	done | fnc_config_hmac) || return 1
+	[[ "$h" =~ ^[0-9a-f]{64}$ ]] || return 1
+	echo "$h"
+}
+
+# ¿El paquete preparado en $1 lleva una firma válida de este router? Nunca vale una
+# firma vacía o corta, ni una que no se haya podido calcular
+fnc_config_firma_ok() {
+	local dir="$1" esperada="" calculada
+	[ -f "$dir/firma" ] && [ ! -L "$dir/firma" ] || return 1
+	IFS= read -r esperada < "$dir/firma"
+	[[ "$esperada" =~ ^[0-9a-f]{64}$ ]] || return 1
+	calculada=$(fnc_config_firma "$dir") || return 1
+	[[ "$calculada" =~ ^[0-9a-f]{64}$ ]] && [ "$calculada" = "$esperada" ]
+}
+
+# Número de secuencia guardado en un archivo (0 si no hay)
+fnc_config_seq_llegir() {
+	local n=""
+	[ -f "$1" ] && IFS= read -r n < "$1"
+	if [[ "$n" =~ ^[0-9]{1,15}$ ]]; then echo "$((10#$n))"; else echo 0; fi
+}
+
+# Escribe un número de secuencia (cambio atómico, solo root)
+fnc_config_seq_escriu() {
+	local f="$1" t
+	mkdir -p "${f%/*}" || return 1
+	t=$(umask 077; mktemp "$f.XXXXXX") || return 1
+	if echo "$2" > "$t" && mv -f "$t" "$f"; then
+		return 0
+	fi
+	rm -f "$t"
+	return 1
+}
+
+# Número para un paquete nuevo: siempre más alto que el último exportado y que el
+# último aplicado
+fnc_config_seq_nova() {
+	local a b
+	a=$(fnc_config_seq_llegir "$CONFIG_SEQ_EXPORTADA")
+	b=$(fnc_config_seq_llegir "$CONFIG_SEQ_APLICADA")
+	[ "$b" -gt "$a" ] && a=$b
+	a=$((a + 1))
+	fnc_config_seq_escriu "$CONFIG_SEQ_EXPORTADA" "$a" || return 1
+	echo "$a"
+}
+
+# Apunta que se ha aplicado el paquete número $1 (nunca baja)
+fnc_config_seq_aplicada() {
+	[[ "$1" =~ ^[0-9]{1,15}$ ]] || return 0
+	[ "$1" -gt "$(fnc_config_seq_llegir "$CONFIG_SEQ_APLICADA")" ] || return 0
+	fnc_config_seq_escriu "$CONFIG_SEQ_APLICADA" "$1"
+}
+
+# ¿Se puede escribir el paquete en $1 como root? Ruta absoluta .tgz, sin
+# componentes . o .. ni //, en una carpeta real (ningún enlace simbólico en el
+# camino) y con todas las carpetas del camino de root y sin que nadie más pueda
+# escribir en ellas (salvo con el bit sticky, como /tmp): nadie puede cambiar
+# ninguna por un enlace mientras se escribe
+fnc_config_desti_ok() {
+	local desti="$1" dir real c perm
+	[[ "$desti" == /* && "$desti/" != */./* && "$desti/" != */../* && "$desti" != *//* ]] || return 1
+	dir=${desti%/*}; dir=${dir:-/}
+	real=$(realpath -e -- "$dir" 2>/dev/null) || return 1
+	[ "$real" = "$dir" ] && [ -d "$dir" ] || return 1
+	[ -L "$desti" ] && return 1
+	[ -e "$desti" ] && [ ! -f "$desti" ] && return 1
+	c=$dir
+	while :; do
+		[ "$(stat -c %u -- "$c")" = 0 ] || return 1
+		perm=$(stat -c %a -- "$c")
+		if (( (8#$perm & 8#022) != 0 && (8#$perm & 8#1000) == 0 )); then
+			return 1
+		fi
+		[ "$c" = / ] && break
+		c=${c%/*}; c=${c:-/}
+	done
+	return 0
+}
+
+# config exportar <archivo.tgz> [guardar|descarga]: la configuración en uso en un
+# paquete firmado y numerado. "us" (dentro de la firma) dice para qué es: el de
+# descarga lo publica el TFTP y lo puede bajar cualquiera de la VLAN Admin, por eso
+# nunca se aplica solo si alguien lo vuelve a subir
 fnc_config_exportar() {
-	local desti="$1" dir tmp part firma
+	local desti="$1" us="${2:-guardar}" dir tmp part firma seq
 	if [[ ! "$desti" =~ ^/[A-Za-z0-9._/-]+\.tgz$ ]] || [[ "$desti" == *..* ]]; then
 		echo "Error: falta el archivo de destino (ruta absoluta .tgz)"
 		return 1
 	fi
-	# Se escribe como root: solo en una carpeta de root (que no sea un enlace) y
-	# nunca a través de un enlace simbólico que haya dejado otro usuario
-	dir=${desti%/*}; dir=${dir:-/}
-	if [ -L "$dir" ] || [ ! -d "$dir" ] || [ "$(stat -c %u "$dir")" != 0 ] || [ -L "$desti" ]; then
-		echo "Error: el destino debe estar en una carpeta de root"
+	if [ "$us" != guardar ] && [ "$us" != descarga ]; then
+		echo "Error: uso no válido: guardar o descarga"
 		return 1
 	fi
-	tmp=$(mktemp -d)
+	# Se escribe como root: solo en una carpeta de root de verdad (sin enlaces en
+	# el camino) y nunca a través de un enlace simbólico que haya dejado otro usuario
+	if ! fnc_config_desti_ok "$desti"; then
+		echo "Error: el destino debe estar en una carpeta de root (ruta real, sin enlaces simbólicos ni /./, /../ o //)"
+		return 1
+	fi
+	dir=${desti%/*}; dir=${dir:-/}
+	tmp=$(mktemp -d) || { echo "Error: no se ha podido preparar el paquete"; return 1; }
 	if ! fnc_config_copia "$tmp"; then
 		rm -rf "$tmp"
 		return 1
 	fi
 	rm -f "$tmp/empremta"
+	if ! seq=$(fnc_config_seq_nova) || ! echo "$seq" > "$tmp/sequencia" || ! echo "$us" > "$tmp/us"; then
+		rm -rf "$tmp"
+		echo "Error: no se ha podido numerar el paquete ($CONFIG_SEQ_EXPORTADA)"
+		return 1
+	fi
+	chmod 600 "$tmp/sequencia" "$tmp/us"
 	# La firma se calcula antes de crear el fichero (si no, entraría en la firma)
-	firma=$(fnc_config_firma "$tmp") && [ -n "$firma" ] && (umask 077; printf '%s\n' "$firma" > "$tmp/firma")
+	if ! firma=$(fnc_config_firma "$tmp") || ! (umask 077; printf '%s\n' "$firma" > "$tmp/firma"); then
+		rm -rf "$tmp"
+		echo "Error: no se ha podido firmar el paquete (clave $CONFIG_CLAU_FIRMA)"
+		return 1
+	fi
 	# Nombre temporal aleatorio en la misma carpeta (umask 077) y cambio atómico
-	part=$(umask 077; mktemp "$dir/.dvelazquez-config.XXXXXX") || { rm -rf "$tmp"; return 1; }
-	(cd "$tmp" && tar --owner=0 --group=0 -czf "$part" -- *) && mv -fT "$part" "$desti"
-	rm -rf "$tmp"; rm -f "$part"
-	[ -f "$desti" ] && echo "OK Configuración exportada a $desti"
+	part=$(umask 077; mktemp "$dir/.dvelazquez-config.XXXXXX") || { rm -rf "$tmp"; echo "Error: no se puede escribir en $dir"; return 1; }
+	if ! (cd "$tmp" && tar --owner=0 --group=0 -czf "$part" -- *) || ! mv -fT "$part" "$desti"; then
+		rm -rf "$tmp"; rm -f "$part"
+		echo "Error: no se ha podido escribir el paquete en $desti"
+		return 1
+	fi
+	rm -rf "$tmp"
+	echo "OK Configuración exportada a $desti (n.º $seq, para $us)"
 }
 
-# Comprueba que una fila de la base de datos de un paquete tenga valores válidos
-# (los valores se usan en órdenes del sistema: un paquete subido por TFTP no es
-# de fiar). $1 tabla. Escribe el error y devuelve 1
+# sqlite3 sobre la base de datos de un paquete (no es de fiar): sin las funciones
+# peligrosas del CLI ni funciones en el esquema. Cualquier error devuelve 1
+fnc_config_sql() {
+	command sqlite3 -safe -bail -cmd 'PRAGMA trusted_schema=OFF;' "$1" "$2" 2>/dev/null
+}
+
+# Esquema de una base de datos (tablas e índices), normalizado para compararlo:
+# tipo|nombre|tabla|sql con los espacios unificados. Las tablas renombradas por la
+# migración de la 0.10 (CREATE TABLE "vlan") cuentan igual
+fnc_config_esquema() {
+	local sortida
+	sortida=$(fnc_config_sql "$1" "SELECT type || '|' || name || '|' || tbl_name || '|' ||
+		COALESCE(replace(replace(replace(sql, char(13), ' '), char(10), ' '), char(9), ' '), '')
+		FROM sqlite_master ORDER BY type, name;") || return 1
+	sed -E 's/ +/ /g; s/ ?([(),]) ?/\1/g; s/ $//; s/^(table\|[a-z_]+\|[a-z_]+\|CREATE TABLE )"([a-z_]+)"/\1\2/' <<< "$sortida"
+}
+
+# El esquema exacto que crea lan_bd (en una base de datos nueva, aparte)
+fnc_config_esquema_ref() {
+	local t rc=0
+	t=$(mktemp -d) || return 1
+	( DIR_BD="$t"; fnc_lan_inici_bd ) >/dev/null 2>&1
+	fnc_config_esquema "$t/$BD" || rc=1
+	rm -rf "$t"
+	return $rc
+}
+
+# Comprueba que los valores de la base de datos de un paquete sean válidos (los
+# valores se usan en órdenes del sistema: un paquete subido por TFTP no es de
+# fiar). El esquema ya se ha comprobado. Escribe el error y devuelve 1; cualquier
+# error de sqlite3 también es un error
 fnc_config_valida_bd() {
-	local bd="$1" a b c d e f n=0 t col
+	local bd="$1" a b c d e f n=0 t col cols files
 	local REGEX_IF='^[A-Za-z0-9._-]{1,15}$' REGEX_MAC='^[0-9a-f]{2}(:[0-9a-f]{2}){5}$' REGEX_NOM='^[A-Za-z0-9_.-]{0,63}$'
 
 	# Ningún valor puede tener caracteres raros (separadores, saltos de línea,
 	# comillas...): todos los valores de DVelázquez son nombres, números, IPs y listas
 	for t in lan vlan bridge_ports dhcp dhcp_reserva; do
-		for col in $(sqlite3 "$bd" "SELECT name FROM pragma_table_info('$t');"); do
+		cols=$(fnc_config_sql "$bd" "SELECT name FROM pragma_table_info('$t');") && [ -n "$cols" ] ||
+			{ echo "no se puede leer la tabla $t"; return 1; }
+		for col in $cols; do
 			[[ "$col" =~ ^[a-z_]+$ ]] || { echo "columna no válida en $t"; return 1; }
-			a=$(sqlite3 "$bd" "SELECT COUNT(*) FROM $t WHERE CAST($col AS TEXT) GLOB '*[^A-Za-z0-9._:/,-]*';")
+			a=$(fnc_config_sql "$bd" "SELECT COUNT(*) FROM $t WHERE CAST($col AS TEXT) GLOB '*[^A-Za-z0-9._:/,-]*';") ||
+				{ echo "no se puede leer $t.$col"; return 1; }
 			[ "$a" = 0 ] || { echo "valores no válidos en $t.$col"; return 1; }
 		done
 	done
 
+	files=$(fnc_config_sql "$bd" "SELECT ip_xarxa, ip_gateway, if_lan FROM lan;") || { echo "no se puede leer la tabla lan"; return 1; }
 	while IFS='|' read -r a b c; do
 		n=$((n + 1))
 		fnc_valida_ip_cidr "$a" && fnc_valida_ip_cidr "$b" && fnc_valida_iface_bridge "$c" ||
 			{ echo "red no válida: $a $b $c"; return 1; }
 		[ "$(fnc_xarxa_de "$a")" = "$a" ] || { echo "red no válida: $a"; return 1; }
-	done < <(sqlite3 "$bd" "SELECT ip_xarxa, ip_gateway, if_lan FROM lan;")
+	done < <([ -n "$files" ] && printf '%s\n' "$files")
 	[ "$n" -gt 0 ] || { echo "no hay ninguna red"; return 1; }
 
+	files=$(fnc_config_sql "$bd" "SELECT v.vid, v.nom, v.bridge, l.if_lan FROM vlan v LEFT JOIN lan l ON l.id = v.lan_id;") || { echo "no se puede leer la tabla vlan"; return 1; }
 	while IFS='|' read -r a b c d; do
 		fnc_valida_vid "$a" && fnc_valida_nom_vlan "$b" && fnc_valida_bridge "$c" && [ "$d" = "$c.$a" ] ||
 			{ echo "VLAN no válida: $b ($c.$a)"; return 1; }
-	done < <(sqlite3 "$bd" "SELECT v.vid, v.nom, v.bridge, l.if_lan FROM vlan v LEFT JOIN lan l ON l.id = v.lan_id;")
+	done < <([ -n "$files" ] && printf '%s\n' "$files")
 	for c in br0.1 br0.2; do
-		[ "$(sqlite3 "$bd" "SELECT COUNT(*) FROM vlan v JOIN lan l ON l.id = v.lan_id WHERE l.if_lan = '$c';")" = 1 ] ||
+		[ "$(fnc_config_sql "$bd" "SELECT COUNT(*) FROM vlan v JOIN lan l ON l.id = v.lan_id WHERE l.if_lan = '$c';")" = 1 ] ||
 			{ echo "falta la interfaz protegida $c"; return 1; }
 	done
 
+	files=$(fnc_config_sql "$bd" "SELECT interface, vlan_untag, vlans_tag, bridge FROM bridge_ports;") || { echo "no se puede leer la tabla bridge_ports"; return 1; }
 	while IFS='|' read -r a b c d; do
 		[[ "$a" =~ $REGEX_IF ]] && fnc_valida_vid_o_zero "$b" && fnc_valida_llista_vids "$c" && fnc_valida_bridge "$d" ||
 			{ echo "puerto no válido: $a"; return 1; }
-	done < <(sqlite3 "$bd" "SELECT interface, vlan_untag, vlans_tag, bridge FROM bridge_ports;")
+	done < <([ -n "$files" ] && printf '%s\n' "$files")
 
+	files=$(fnc_config_sql "$bd" "SELECT iface, actiu, inici, fi, hores, dns FROM dhcp;") || { echo "no se puede leer la tabla dhcp"; return 1; }
 	while IFS='|' read -r a b c d e f; do
 		fnc_valida_iface_bridge "$a" && [[ "$b" =~ ^[01]$ ]] && fnc_valida_ip "$c" && fnc_valida_ip "$d" &&
 			[[ "$e" =~ ^[1-9][0-9]{0,3}$ ]] && [[ "$f" =~ ^[0-9.,]{7,50}$ ]] ||
 			{ echo "DHCP no válido: $a"; return 1; }
-	done < <(sqlite3 "$bd" "SELECT iface, actiu, inici, fi, hores, dns FROM dhcp;")
+	done < <([ -n "$files" ] && printf '%s\n' "$files")
 
+	files=$(fnc_config_sql "$bd" "SELECT mac, ip, nom FROM dhcp_reserva;") || { echo "no se puede leer la tabla dhcp_reserva"; return 1; }
 	while IFS='|' read -r a b c; do
 		[[ "$a" =~ $REGEX_MAC ]] && fnc_valida_ip "$b" && [[ "$c" =~ $REGEX_NOM ]] ||
 			{ echo "reserva DHCP no válida: $a"; return 1; }
-	done < <(sqlite3 "$bd" "SELECT mac, ip, nom FROM dhcp_reserva;")
+	done < <([ -n "$files" ] && printf '%s\n' "$files")
 	return 0
+}
+
+# ¿Es $1 uno de los nombres que puede llevar un paquete? (nombre exacto)
+fnc_config_nom_paquet() {
+	local n
+	for n in $CONFIG_PAQUET $CONFIG_BD_ANTIGA; do
+		[ "$1" = "$n" ] && return 0
+	done
+	return 1
 }
 
 # Comprueba un paquete y lo deja preparado en la carpeta $2 (configuración completa:
 # lo que no traiga se toma de la configuración en uso). Escribe el error y devuelve 1
 fnc_config_prepara_paquet() {
-	local paquet="$1" dir="$2" llista linia permisos mida nom original noms="" f obj err esq
+	local paquet="$1" dir="$2" llista linia permisos mida nom original f obj err esq ref fisics v
 	local originals=() copia
+	local -A noms=()
 	if [ ! -s "$paquet" ]; then
 		echo "Error: el archivo está vacío o no existe"
 		return 1
@@ -431,19 +655,20 @@ fnc_config_prepara_paquet() {
 		nom=${original#./}
 		# La carpeta "./" (paquetes hechos con tar -C carpeta .)
 		[ -z "$nom" ] && [[ "$permisos" == d* ]] && continue
-		if [[ "$permisos" != -* ]] || [[ "$nom" == */* ]] || [[ " $CONFIG_PAQUET $CONFIG_BD_ANTIGA " != *" $nom "* ]] || [[ " $noms " == *" $nom "* ]]; then
+		# Nombre exacto (nunca un trozo: "moduls data" no es "moduls" ni "data") y una sola vez
+		if [[ "$permisos" != -* ]] || ! fnc_config_nom_paquet "$nom" || [ -n "${noms[$nom]}" ]; then
 			echo "Error: el paquete contiene algo que no es de una configuración de DVelázquez: ${nom:0:60}"
 			return 1
 		fi
-		[ "$mida" -le "$CONFIG_PAQUET_MAX" ] || { echo "Error: $nom es demasiado grande"; return 1; }
-		noms+=" $nom"
+		[[ "$mida" =~ ^[0-9]+$ ]] && [ "$mida" -le "$CONFIG_PAQUET_MAX" ] || { echo "Error: $nom es demasiado grande"; return 1; }
+		noms[$nom]=1
 		originals+=("$original")
 	done <<< "$llista"
-	if [[ " $noms " == *" $BD "* ]] && [[ " $noms " == *" $CONFIG_BD_ANTIGA "* ]]; then
+	if [ -n "${noms[$BD]}" ] && [ -n "${noms[$CONFIG_BD_ANTIGA]}" ]; then
 		echo "Error: el paquete tiene dos bases de datos ($BD y $CONFIG_BD_ANTIGA)"
 		return 1
 	fi
-	if [[ " $noms " != *" $BD "* ]] && [[ " $noms " != *" $CONFIG_BD_ANTIGA "* ]]; then
+	if [ -z "${noms[$BD]}" ] && [ -z "${noms[$CONFIG_BD_ANTIGA]}" ]; then
 		echo "Error: el paquete no tiene la base de datos ($BD)"
 		return 1
 	fi
@@ -457,35 +682,52 @@ fnc_config_prepara_paquet() {
 	fi
 	find "$dir" -maxdepth 1 -type f -exec chmod 600 {} +
 	# Firma: ¿lo ha exportado este router y nadie lo ha cambiado?
-	if [ -f "$dir/firma" ] && [ "$(head -c 64 "$dir/firma")" = "$(fnc_config_firma "$dir" 2>/dev/null)" ]; then
+	if fnc_config_firma_ok "$dir"; then
 		echo ok > "$dir/.firma"
 	else
 		echo no > "$dir/.firma"
 	fi
 	rm -f "$dir/firma"
+	# Número de secuencia y uso (paquetes de la 0.25.1 en adelante)
+	if [ -f "$dir/sequencia" ]; then
+		v=$(head -c 20 "$dir/sequencia")
+		if ! [[ "$v" =~ ^[0-9]{1,15}$ ]] || [ "$(stat -c %s "$dir/sequencia")" -gt 16 ]; then
+			echo "Error: número de secuencia no válido"
+			return 1
+		fi
+	fi
+	if [ -f "$dir/us" ]; then
+		v=$(head -c 20 "$dir/us")
+		if ! [[ "$v" =~ ^(guardar|descarga)$ ]] || [ "$(stat -c %s "$dir/us")" -gt 9 ]; then
+			echo "Error: uso del paquete no válido"
+			return 1
+		fi
+	fi
 	# Paquete de JSBach: la base de datos se llama ahora $BD
 	[ -f "$dir/$CONFIG_BD_ANTIGA" ] && mv "$dir/$CONFIG_BD_ANTIGA" "$dir/$BD"
 
-	# Base de datos: antes de abrirla de verdad, el esquema (texto) no puede tener
-	# expresiones que SQLite evalúe al leer (CHECK, columnas generadas, DEFAULT con
-	# funciones): una base de datos preparada podría ejecutar funciones del CLI
-	if ! esq=$(command sqlite3 -safe "$dir/$BD" "SELECT sql FROM sqlite_master WHERE sql IS NOT NULL;" 2>/dev/null) ||
-		grep -qiE 'check|generated|default *\(|[^a-z_]as *\(|collate' <<< "$esq"; then
-		echo "Error: la base de datos del paquete tiene un esquema que no es de DVelázquez"
+	# Base de datos: antes de leer ningún valor, el esquema debe ser exactamente el
+	# de DVelázquez (lista blanca: el que crea lan_bd). Así no puede tener
+	# expresiones que SQLite evalúe (CHECK, columnas generadas, DEFAULT con
+	# funciones), ni le pueden faltar columnas. Cualquier error de sqlite3 = rechazado
+	if ! obj=$(fnc_config_sql "$dir/$BD" "SELECT type || ' ' || name FROM sqlite_master WHERE NOT (type = 'table' AND name IN ('lan', 'vlan', 'bridge_ports', 'dhcp', 'dhcp_reserva', 'sqlite_sequence')) AND NOT (type = 'index' AND name LIKE 'sqlite_autoindex_%');"); then
+		echo "Error: la base de datos del paquete tiene un esquema que no es de DVelázquez (no se puede leer)"
 		return 1
 	fi
-	# Íntegra, solo las tablas de DVelázquez, sin disparadores ni vistas
-	if [ "$(command sqlite3 -safe "$dir/$BD" 'PRAGMA trusted_schema=OFF; PRAGMA integrity_check;' 2>/dev/null)" != ok ]; then
-		echo "Error: la base de datos del paquete está dañada"
-		return 1
-	fi
-	obj=$(sqlite3 "$dir/$BD" "SELECT type || ' ' || name FROM sqlite_master WHERE NOT (type = 'table' AND name IN ('lan', 'vlan', 'bridge_ports', 'dhcp', 'dhcp_reserva', 'sqlite_sequence')) AND NOT (type = 'index' AND name LIKE 'sqlite_autoindex_%');")
+	# Solo las tablas de DVelázquez, sin disparadores ni vistas
 	if [ -n "$obj" ]; then
 		echo "Error: la base de datos del paquete tiene objetos que no son de DVelázquez: $(head -n 1 <<< "$obj")"
 		return 1
 	fi
-	# Paquetes de versiones anteriores: se pone al día
-	fnc_config_al_dia "$dir"
+	if ! esq=$(fnc_config_esquema "$dir/$BD") || ! ref=$(fnc_config_esquema_ref) || [ -z "$ref" ] || [ "$esq" != "$ref" ]; then
+		echo "Error: la base de datos del paquete tiene un esquema que no es de DVelázquez"
+		return 1
+	fi
+	# Íntegra
+	if [ "$(fnc_config_sql "$dir/$BD" 'PRAGMA integrity_check;')" != ok ]; then
+		echo "Error: la base de datos del paquete está dañada"
+		return 1
+	fi
 	if ! err=$(fnc_config_valida_bd "$dir/$BD"); then
 		echo "Error: base de datos no válida: $err"
 		return 1
@@ -493,10 +735,19 @@ fnc_config_prepara_paquet() {
 
 	# .conf: solo claves conocidas con valores válidos
 	if [ -f "$dir/wan.conf" ]; then
+		fisics=$(fnc_interfaces_fisiques)
 		while IFS= read -r linia || [ -n "$linia" ]; do
 			[[ "$linia" =~ ^[[:space:]]*(#.*)?$ ]] && continue
 			[[ "$linia" =~ ^WAN_MODE=(dhcp|manual)$ ]] && continue
-			[[ "$linia" =~ ^WAN_INT=[A-Za-z0-9][A-Za-z0-9._-]{0,14}$ ]] && continue
+			if [[ "$linia" =~ ^WAN_INT=(.*)$ ]]; then
+				# Solo un puerto físico de este PC (nunca un bridge, lo ni una interfaz reservada)
+				v=${BASH_REMATCH[1]}
+				if fnc_valida_iface "$v" && grep -qxF -- "$v" <<< "$fisics"; then
+					continue
+				fi
+				echo "Error: wan.conf no válido: WAN_INT=${v:0:20} no es un puerto físico de este router"
+				return 1
+			fi
 			[[ "$linia" =~ ^WAN_WEB=[01]$ ]] && continue
 			[[ "$linia" =~ ^WAN_IP_MASC=(.*)$ ]] && fnc_valida_ip_cidr "${BASH_REMATCH[1]}" && continue
 			[[ "$linia" =~ ^WAN_(PE|DNS)=(.*)$ ]] && fnc_valida_ip "${BASH_REMATCH[2]}" && continue
@@ -553,9 +804,17 @@ fnc_config_resum() {
 	echo "$n interfaces bridge; WAN $(sed -n 's/^WAN_MODE=//p' "$dir/wan.conf" | tail -n 1) en $(sed -n 's/^WAN_INT=//p' "$dir/wan.conf" | tail -n 1); $(fnc_config_text_moduls "$(cat "$dir/moduls")")$([ -f "$dir/data" ] && echo "; exportada el $(head -c 19 "$dir/data" | tr -cd '0-9: -')")$([ -f "$dir/versio" ] && echo " (v$(head -c 12 "$dir/versio" | tr -cd '0-9.'))")"
 }
 
-# config importar <comprovar|ara|guardada> <archivo.tgz>
+# Rechazo de la aplicación automática: mensaje, alerta y limpieza
+fnc_config_rebutja_auto() {
+	echo "Error: $2"
+	rm -rf "$1"
+	fnc_esdeveniment config avis "Paquete de configuración rechazado en la aplicación automática por TFTP ($3): $(cut -c1-200 <<< "$2")"
+	return 1
+}
+
+# config importar <comprovar|ara|guardada|auto> <archivo.tgz>
 fnc_config_importar() {
-	local mode="$1" paquet="$2" tmp moduls resum sortida signat
+	local mode="$1" paquet="$2" tmp moduls resum sortida signat seq="" us="" aplicada exportada data abans
 	case "$mode" in
 	comprovar | ara | guardada | auto) ;;
 	*) echo "Error: falta [ comprovar | ara | guardada | auto ] <archivo.tgz>"; return 1 ;;
@@ -565,7 +824,7 @@ fnc_config_importar() {
 		return 1
 	fi
 	mkdir -p "$(dirname "$DIR_CONFIG_GUARDADA")"
-	tmp=$(mktemp -d "$(dirname "$DIR_CONFIG_GUARDADA")/.importa.XXXXXX")
+	tmp=$(mktemp -d "$(dirname "$DIR_CONFIG_GUARDADA")/.importa.XXXXXX") || { echo "Error: no se ha podido preparar el paquete"; return 1; }
 	if ! sortida=$(fnc_config_prepara_paquet "$paquet" "$tmp"); then
 		echo "$sortida"
 		rm -rf "$tmp"
@@ -574,8 +833,22 @@ fnc_config_importar() {
 		return 1
 	fi
 	[ -n "$sortida" ] && echo "$sortida"
-	signat=$(cat "$tmp/.firma" 2>/dev/null); rm -f "$tmp/.firma"
-	# Aplicación automática (TFTP, sin nadie delante): solo paquetes firmados por este router
+	signat=$(cat "$tmp/.firma" 2>/dev/null)
+	# Número de secuencia y uso: solo valen si el paquete está firmado (si no, se
+	# pueden haber cambiado)
+	if [ "$signat" = ok ]; then
+		seq=$(cat "$tmp/sequencia" 2>/dev/null)
+		us=$(cat "$tmp/us" 2>/dev/null)
+	fi
+	data=$([ -f "$tmp/data" ] && head -c 19 "$tmp/data" | tr -cd '0-9: -')
+	rm -f "$tmp/.firma" "$tmp/sequencia" "$tmp/us"
+	aplicada=$(fnc_config_seq_llegir "$CONFIG_SEQ_APLICADA")
+	exportada=$(fnc_config_seq_llegir "$CONFIG_SEQ_EXPORTADA")
+
+	# Aplicación automática (TFTP, sin nadie delante): solo paquetes firmados por
+	# este router, exportados para guardarlos (nunca el de descarga, que puede bajar
+	# cualquiera de la VLAN Admin) y más nuevos que el último aplicado (nadie puede
+	# volver a subir uno antiguo, ni el mismo una y otra vez)
 	if [ "$mode" = auto ]; then
 		if [ "$signat" != ok ]; then
 			echo "Error: el paquete no está firmado por este router: no se aplica solo (cárgalo desde la web)"
@@ -583,9 +856,28 @@ fnc_config_importar() {
 			fnc_esdeveniment config avis "Paquete de configuración sin firma rechazado en la aplicación automática por TFTP ($(basename "$paquet"))"
 			return 1
 		fi
+		if [ "$us" = descarga ]; then
+			fnc_config_rebutja_auto "$tmp" "es el archivo de descarga que publica el router por TFTP (lo puede bajar cualquiera de la VLAN Admin): no se aplica solo (cárgalo desde la web)" "$(basename "$paquet")"
+			return 1
+		fi
+		if [ "$us" != guardar ] || [ -z "$seq" ]; then
+			fnc_config_rebutja_auto "$tmp" "el paquete es de una versión anterior (sin número de secuencia): no se aplica solo (cárgalo desde la web)" "$(basename "$paquet")"
+			return 1
+		fi
+		if [ "$seq" -le "$aplicada" ]; then
+			fnc_config_rebutja_auto "$tmp" "paquete antiguo o ya aplicado (n.º $seq${data:+, exportado el $data}; el último aplicado es el n.º $aplicada): no se aplica solo (si de verdad quieres volver a él, cárgalo desde la web)" "$(basename "$paquet")"
+			return 1
+		fi
 		mode=ara
 	elif [ "$signat" != ok ]; then
 		echo "Aviso: el paquete no lo ha exportado este router (o se ha modificado): revisa que sea de confianza"
+	elif [ -z "$seq" ]; then
+		echo "Aviso: el paquete es de una versión anterior (sin número de secuencia): no se sabe si es antiguo"
+	elif [ "$seq" -lt "$exportada" ] || [ "$seq" -lt "$aplicada" ]; then
+		# A mano se puede volver a una configuración anterior (a propósito), pero se avisa
+		echo "Aviso: paquete ANTIGUO: es el n.º $seq${data:+ (exportado el $data)} y este router ya ha exportado o aplicado otros más nuevos (último exportado: n.º $exportada; último aplicado: n.º $aplicada): cargarlo vuelve a una configuración anterior"
+	elif [ "$seq" = "$aplicada" ]; then
+		echo "Aviso: este paquete (n.º $seq) ya se ha aplicado antes"
 	fi
 	resum=$(fnc_config_resum "$tmp")
 	moduls=$(cat "$tmp/moduls")
@@ -599,9 +891,20 @@ fnc_config_importar() {
 		# Como al encender el PC, pero con la configuración del paquete (queda
 		# como configuración en uso: para conservarla hay que pulsar Guardar Config)
 		echo "Cargando la configuración del paquete: $resum"
+		abans=$(fnc_config_moduls)
 		fnc_config_atura_tot
-		fnc_config_instal_us "$tmp"
+		if ! fnc_config_instal_us "$tmp"; then
+			rm -rf "$tmp"
+			echo "Error: no se ha podido instalar la configuración del paquete (¿disco lleno?)"
+			"$DIR_WAN/wan_escut" aplicar 2>&1 | grep -i "error"
+			fnc_config_arrenca_moduls "$abans"
+			return 1
+		fi
 		rm -rf "$tmp"
+		fnc_config_seq_aplicada "$seq"
+		# Escudo WAN: como al arrancar, antes de arrancar nada (el paquete puede
+		# cambiar la WAN o WAN_WEB)
+		"$DIR_WAN/wan_escut" aplicar 2>&1 | grep -i "error"
 		fnc_config_arrenca_moduls "$moduls"
 		"$DIR_FIREWALL/firewall" aplicar 2>&1 | grep -i "error"
 		"$DIR_SCRIPTS/monitor/monitor" vigila aplicar 2>&1 | grep -i "error"
@@ -609,11 +912,14 @@ fnc_config_importar() {
 		echo "OK Configuración importada y aplicada ($(fnc_config_text_moduls "$moduls")): pulsa Guardar Config para conservarla al reiniciar"
 		;;
 	guardada)
-		date '+%Y-%m-%d %H:%M:%S' > "$tmp/data"
-		echo "$VERSIO" > "$tmp/versio"
-		fnc_config_empremta_guardada "$tmp" > "$tmp/empremta"
-		chmod 700 "$tmp"; chmod 600 "$tmp"/*
-		fnc_config_instal_guardada "$tmp"
+		if ! { date '+%Y-%m-%d %H:%M:%S' > "$tmp/data" && echo "$VERSIO" > "$tmp/versio" &&
+			fnc_config_empremta_guardada "$tmp" > "$tmp/empremta" && chmod 700 "$tmp" && chmod 600 "$tmp"/*; } ||
+			! fnc_config_instal_guardada "$tmp"; then
+			rm -rf "$tmp"
+			echo "Error: no se ha podido guardar la configuración del paquete"
+			return 1
+		fi
+		fnc_config_seq_aplicada "$seq"
 		echo "OK Configuración importada como configuración guardada: se cargará al reiniciar el router ($resum)"
 		;;
 	esac
@@ -628,6 +934,24 @@ MSG="Error: opción desconocida, falta [ guardar | estat | arrencar | exportar |
 # Configuración de fábrica y diagnóstico
 source "$DIR_CONFIG/config_fabrica"
 
+# Guardar, importar, exportar, arrancar y fábrica: de una en una. El bloqueo lo
+# tiene flock (-o: los programas que se arranquen no se lo quedan); lo que se
+# lance desde dentro (p. ej. el TFTP publicando la configuración al guardar) ya
+# va dentro del bloqueo (DVZ_CONFIG_BLOQUEIG)
+case "$1 $2" in
+"guardar "* | "arrencar "* | "exportar "* | "importar ara" | "importar guardada" | "importar auto" | "fabrica preparar" | "fabrica aplicar")
+	if [ -z "$DVZ_CONFIG_BLOQUEIG" ]; then
+		mkdir -p "${CONFIG_BLOQUEIG%/*}"
+		[ -e "$CONFIG_BLOQUEIG" ] || (umask 077; : >> "$CONFIG_BLOQUEIG")
+		chmod 600 "$CONFIG_BLOQUEIG" 2>/dev/null
+		DVZ_CONFIG_BLOQUEIG=1 flock -o -E 75 -w 300 "$CONFIG_BLOQUEIG" /bin/bash "$SCRIPT_DIR/config" "$@"
+		rc=$?
+		[ "$rc" = 75 ] && echo "Error: hay otra operación con la configuración en curso (guardar, importar, exportar o fábrica): vuelve a intentarlo dentro de un momento"
+		exit "$rc"
+	fi
+	;;
+esac
+
 case "$1" in
 guardar)
 	fnc_config_guardar
@@ -639,7 +963,7 @@ arrencar)
 	fnc_config_arrencar
 	;;
 exportar)
-	fnc_config_exportar "$2"
+	fnc_config_exportar "$2" "$3"
 	;;
 importar)
 	fnc_config_importar "$2" "$3"
