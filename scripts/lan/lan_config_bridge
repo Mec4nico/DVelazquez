@@ -159,10 +159,11 @@ fnc_lan_config_bridge_mostrar_interfaces() {
 ###  Puertos físicos y pertenencia a VLANs (interfaz gráfica)
 ######################################################################
 
-# Como un switch de fábrica: los puertos LAN que no se han configurado nunca
-# (sin fila en bridge_ports) entran en el bridge br0 sin etiquetar en la VLAN 1
-# (Admin). Un puerto sacado del bridge a propósito se guarda como 0|0.
-PORT_VLAN_DEFECTE=1
+# Un puerto LAN que no se ha configurado nunca (sin fila en bridge_ports) se
+# queda FUERA de los bridges (como 0|0): si la tarjeta de Internet cambia de
+# nombre no acaba dentro de la VLAN Admins. El plan de fábrica escribe una
+# fila para cada puerto, así que de fábrica todos los puertos LAN tienen su VLAN.
+PORT_VLAN_DEFECTE=0
 PORT_BRIDGE_DEFECTE=br0
 
 # ¿Se ha configurado alguna vez el puerto? (tiene fila en bridge_ports)
@@ -170,18 +171,20 @@ fnc_lan_port_configurat() {
 	[ "$(sqlite3 "$DIR_BD/$BD" "SELECT COUNT(*) FROM bridge_ports WHERE interface='$1';")" != "0" ]
 }
 
-# Configuración de un puerto LAN: "untag|tags|bridge"
+# Configuración de un puerto LAN: "untag|tags|bridge". Sin configurar:
+# "0|0|" (fuera de los bridges y sin bridge: «sin configurar»)
 fnc_lan_port_config() {
 	local fila
 	fila=$(sqlite3 "$DIR_BD/$BD" "SELECT vlan_untag, vlans_tag, bridge FROM bridge_ports WHERE interface='$1';")
 	if [ -n "$fila" ]; then
 		echo "$fila"
 	else
-		echo "$PORT_VLAN_DEFECTE|0|$PORT_BRIDGE_DEFECTE"
+		echo "$PORT_VLAN_DEFECTE|0|"
 	fi
 }
 
 # Una línea por puerto físico: interfaz|rol(wan/lan)|estado|velocidad|untag|tags|bridge
+# (un puerto LAN sin configurar sale con 0|0 y el bridge vacío)
 fnc_lan_config_bridge_mostrar_ports() {
 	local wan iface rol estat vel untag tags bridge
 
@@ -208,7 +211,7 @@ fnc_lan_config_bridge_mostrar_ports() {
 }
 
 # Guarda la configuración de un puerto. Sin ninguna VLAN (0|0) queda fuera del
-# bridge: se guarda igualmente, porque sin fila volvería a la VLAN por defecto
+# bridge: se guarda igualmente (con fila queda claro que se ha sacado a propósito)
 fnc_lan_port_desar() {
 	local iface="$1" untag="$2" tags="$3" bridge="${4:-$PORT_BRIDGE_DEFECTE}"
 
@@ -256,6 +259,8 @@ fnc_lan_config_bridge_establir() {
 	fi
 	# Sin bridge: se queda en el que tenía
 	[ -z "$bridge" ] && bridge=$(fnc_lan_port_config "$iface" | cut -d'|' -f3)
+	# Un puerto sin configurar entra en br0
+	bridge=${bridge:-$PORT_BRIDGE_DEFECTE}
 
 	# Una VLAN no puede ser a la vez untagged y tagged en el mismo puerto
 	tags=$(fnc_lan_normalitza_tags "$(echo "$tags" | tr ',' '\n' | grep -vx -- "$untag" | paste -sd, -)")

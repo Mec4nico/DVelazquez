@@ -1,27 +1,55 @@
 #!/bin/bash
 
-# Firewall → Resumen: motor (nftables), tablas cargadas y reglas activas.
-# Solo consulta (los bloqueos se gestionan en Firewall → Conexiones)
+# Firewall → Resumen: estado, aislamiento entre VLANs, motor (nftables),
+# tablas cargadas y reglas activas.
+# (los bloqueos se gestionan en Firewall → Conexiones)
 
 source ../../scripts/utils/web_comu
 
 h() { fnc_web_html "$1"; }
 
-# Encender / apagar el firewall de DVelázquez (POST con comprobación de origen)
+# VLAN del formulario: el VID (= br0.<vid>) o la interfaz (br1.10); si no, vacía
+fnc_camp_vlan() {
+	local v
+	v=$(fnc_web_camp "$1" | tr -d '[:space:]')
+	[[ "$v" =~ ^(br[0-9]{1,2}\.)?[1-9][0-9]{0,3}$ ]] && echo "$v"
+}
+
+# Encender / apagar el firewall de DVelázquez y aislamiento entre VLANs
+# (POST con comprobación de origen)
 RESPOSTA=""
 if [ "$REQUEST_METHOD" = "POST" ]; then
 	fnc_web_llegir_post
 	if ! fnc_web_mateix_origen; then
 		RESPOSTA="Error: petición rechazada: origen no válido."
 	else
+		ancora=estat
 		case "$(fnc_web_camp accio)" in
 		activar) RESPOSTA=$(fnc_dvelazquez firewall activar) ;;
 		desactivar) RESPOSTA=$(fnc_dvelazquez firewall desactivar) ;;
+		vlans_aillament)
+			ancora=vlans
+			v=$(fnc_web_camp valor)
+			if [[ "$v" =~ ^[01]$ ]]; then
+				RESPOSTA=$(fnc_dvelazquez firewall vlans aillament "$v")
+			else
+				RESPOSTA="Error: valor no válido."
+			fi
+			;;
+		vlans_permetre | vlans_treure)
+			ancora=vlans
+			o=$(fnc_camp_vlan origen); d=$(fnc_camp_vlan desti)
+			if [ -n "$o" ] && [ -n "$d" ]; then
+				RESPOSTA=$(fnc_dvelazquez firewall vlans "$([ "$(fnc_web_camp accio)" = vlans_permetre ] && echo permetre || echo treure)" "$o" "$d")
+			else
+				RESPOSTA="Error: elige la VLAN de origen y la de destino."
+			fi
+			;;
 		*) RESPOSTA="Error: acción desconocida." ;;
 		esac
 		# Post/Redirect/Get: recargar la página no repite la acción
 		echo "Status: 303 See Other"
-		echo "Location: firewall.cgi?m=$(printf '%s' "$RESPOSTA" | head -c 900 | od -An -tx1 | tr -d ' \n' | sed 's/../%&/g')#estat"
+		echo "Location: firewall.cgi?m=$(printf '%s' "$RESPOSTA" | head -c 900 | od -An -v -tx1 | tr -d ' \n' | sed 's/../%&/g')#$ancora"
 		echo ""
 		exit 0
 	fi
@@ -82,6 +110,63 @@ if [ "${E[instalat]}" = 1 ]; then
 <p class="muted">Apagarlo solo quita el firewall de DVelázquez (tabla <span class="mono">inet dvelazquez</span>): la NAT de Enrutar y los cortafuegos de la VPN y del TFTP siguen, porque son parte de esos servicios.</p></div>
 <div>$boto</div></div></div>
 EOM
+fi
+
+######################################################################
+###  Aislamiento entre VLANs
+######################################################################
+if [ "${E[instalat]}" = 1 ]; then
+	declare -A V=() V_NOM=()
+	V_IFS=(); V_PERM=()
+	while IFS='|' read -r k a b c d; do
+		case "$k" in
+		vlan) [[ "$a" =~ ^br[0-9]{1,2}\.[0-9]{1,4}$ ]] || continue; V_IFS+=("$a"); V_NOM[$a]="$c" ;;
+		permes) [[ "$a|$b" =~ ^br[0-9]{1,2}\.[0-9]{1,4}\|br[0-9]{1,2}\.[0-9]{1,4}$ ]] && V_PERM+=("$a|$b") ;;
+		aillament | firewall | carregat | admin) V[$k]=$a ;;
+		esac
+	done < <(fnc_dvelazquez firewall vlans mostrar)
+	# "Usuarios (br0.10)"
+	nom_vlan() { echo "$(h "${V_NOM[$1]:-VLAN}") <span class=\"mono muted\">($(h "$1"))</span>"; }
+	opcions_vlan() {
+		local i
+		for i in "${V_IFS[@]}"; do
+			[ "$1" = origen ] && [ "$i" = "${V[admin]}" ] && continue
+			echo -n "<option value=\"$(h "$i")\">$(h "${V_NOM[$i]:-VLAN}") ($(h "$i"))</option>"
+		done
+	}
+	if [ "${V[aillament]}" = 1 ] && [ "${V[firewall]}" = 1 ]; then
+		badge="<span class=\"badge badge-ok\">Activado</span>"
+		boto="<form method=\"post\" class=\"form-inline\" data-confirm=\"¿Desactivar el aislamiento? Todas las VLANs podrán abrir conexiones hacia las demás (también hacia Admins).\"><input type=\"hidden\" name=\"accio\" value=\"vlans_aillament\"><input type=\"hidden\" name=\"valor\" value=\"0\"><button type=\"submit\" class=\"btn-danger\">Desactivar aislamiento</button></form>"
+	elif [ "${V[aillament]}" = 1 ]; then
+		badge="<span class=\"badge badge-warn\">Sin aplicar</span>"
+		boto=""
+	else
+		badge="<span class=\"badge badge-off\">Desactivado</span>"
+		boto="<form method=\"post\" class=\"form-inline\"><input type=\"hidden\" name=\"accio\" value=\"vlans_aillament\"><input type=\"hidden\" name=\"valor\" value=\"1\"><button type=\"submit\">Activar aislamiento</button></form>"
+	fi
+	echo "<div class=\"card\" id=\"vlans\"><div class=\"card-head\"><h3>Aislamiento entre VLANs</h3>$badge</div>"
+	echo "<div class=\"fw-estat-cos\"><div><p>Con el aislamiento activado, una VLAN no puede abrir conexiones hacia otra: solo la VLAN Admin (<span class=\"mono\">$(h "${V[admin]}")</span>) llega a todas, y entre las demás solo pasan las excepciones de abajo. Las respuestas siempre vuelven. No afecta a la salida a Internet, a la VPN (tiene sus propias reglas por cliente) ni al DHCP y al DNS del router.</p>"
+	[ "${V[firewall]}" = 1 ] || echo "<p class=\"muted\">El firewall está desactivado: el aislamiento se aplicará al activarlo.</p>"
+	echo "</div><div>$boto</div></div>"
+	if [ "${#V_PERM[@]}" = 0 ]; then
+		echo "<p class=\"muted\">No hay ninguna excepción.</p>"
+	else
+		echo "<table><thead><tr><th>Desde (origen)</th><th></th><th>Hacia (destino)</th><th></th></tr></thead><tbody>"
+		for p in "${V_PERM[@]}"; do
+			o=${p%%|*}; d=${p#*|}
+			echo "<tr><td>$(nom_vlan "$o")</td><td>&rarr;</td><td>$(nom_vlan "$d")</td>"
+			echo "<td class=\"accions\"><form method=\"post\" class=\"form-inline\"><input type=\"hidden\" name=\"accio\" value=\"vlans_treure\"><input type=\"hidden\" name=\"origen\" value=\"$(h "$o")\"><input type=\"hidden\" name=\"desti\" value=\"$(h "$d")\"><button type=\"submit\" class=\"btn btn-sm btn-danger\">Quitar</button></form></td></tr>"
+		done
+		echo "</tbody></table>"
+	fi
+	if [ "${#V_IFS[@]}" -ge 2 ]; then
+		echo "<form method=\"post\" class=\"form-inline\"><input type=\"hidden\" name=\"accio\" value=\"vlans_permetre\">"
+		echo "<label for=\"origen\">Desde</label><select name=\"origen\" id=\"origen\">$(opcions_vlan origen)</select>"
+		echo "<label for=\"desti\">hacia</label><select name=\"desti\" id=\"desti\">$(opcions_vlan desti)</select>"
+		echo "<button type=\"submit\">Añadir excepción</button></form>"
+		echo "<p class=\"muted\">Una excepción deja que los equipos de la VLAN de origen abran conexiones hacia la de destino (p. ej. Usuarios → SCADA), no al revés.</p>"
+	fi
+	echo "</div>"
 fi
 
 ######################################################################

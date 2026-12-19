@@ -7,7 +7,7 @@
 ###    firewall taules                  tablas cargadas: familia|nombre|cadenas|reglas|gestor
 ###    firewall regles [familia taula]  reglas cargadas (todas o las de una tabla)
 ###    firewall activar | desactivar        enciende / apaga el firewall de DVelázquez
-###    firewall aplicar | aturar | vistes | oblidar | llistes | llista ... | auto ...
+###    firewall aplicar | aturar | vistes | oblidar | llistes | llista ... | auto ... | vlans ...
 ###                                     Conexiones: IPs vistas y listas de bloqueo /
 ###                                     confianza (ver firewall_ips)
 ###
@@ -26,7 +26,7 @@ FW_NOM_TAULA="dvelazquez"
 FW_TAULA="$FW_FAMILIA $FW_NOM_TAULA"
 FW_FAMILIES="ip ip6 inet arp bridge netdev"
 
-MSG="Error: opción desconocida, falta [ estat | taules | regles [familia taula] | aplicar | activar | desactivar | aturar | vistes | oblidar | llistes | llista | auto ]"
+MSG="Error: opción desconocida, falta [ estat | taules | regles [familia taula] | aplicar | activar | desactivar | aturar | vistes | oblidar | llistes | llista | auto | vlans ]"
 
 fnc_fw_instalat() {
 	command -v nft >/dev/null 2>&1
@@ -79,6 +79,7 @@ fnc_fw_estat() {
 	fnc_fw_llegir_conf
 	echo "actiu|${FWC[ACTIU]}"
 	echo "auto|${FWC[AUTO]}"
+	echo "aillament|${FWC[AILLAMENT]}"
 	echo "llista|$(printf '%s\n' "${FW_ENT[@]}" | grep -c '^bloqueig|[^|]*|[^|]*|1|')|$(printf '%s\n' "${FW_ENT[@]}" | grep -c '^confianca|[^|]*|[^|]*|1|')"
 	if fnc_fw_carregada; then
 		echo "vistes|$({ fnc_fw_elements vistes_r4; fnc_fw_elements vistes_p4; } | awk '{print $1}' | sort -u | grep -c .)"
@@ -128,9 +129,10 @@ activar) fnc_fw_activar 1; fnc_esdeveniment_modul firewall iniciar $? ;;
 desactivar) fnc_fw_activar 0; fnc_esdeveniment_modul firewall aturar $? ;;
 aturar) fnc_fw_aturar ;;
 vistes) fnc_fw_vistes ;;
+vlans) shift; fnc_fw_vlans "$@" ;;
 oblidar) fnc_fw_oblidar ;;
 llistes) fnc_fw_llistes ;;
 llista) shift; fnc_fw_llista "$@" ;;
 auto) shift; fnc_fw_auto "$@" ;;
-*) echo "$MSG" ;;
+*) echo "$MSG"; exit 1 ;;
 esac

@@ -14,7 +14,7 @@ h() { fnc_web_html "$1"; }
 
 # Texto para la URL o para el CLI (%XX de cada byte: el CLI separa por espacios)
 fnc_url() {
-	printf '%s' "$1" | head -c 900 | od -An -tx1 | tr -d ' \n' | sed 's/../%&/g'
+	printf '%s' "$1" | head -c 900 | od -An -v -tx1 | tr -d ' \n' | sed 's/../%&/g'
 }
 
 fnc_resposta() {
@@ -93,7 +93,7 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
 			if [ "$llista" != confianca ] && fnc_es_meva "$adreca"; then
 				fnc_resposta "$ERR_MEVA" "" afegir
 			fi
-			r=$(fnc_dvelazquez firewall llista afegir "adreca=$(camp adreca | tr -cd '0-9./')" "llista=$llista" \
+			r=$(fnc_dvelazquez firewall llista afegir "adreca=${adreca:-x}" "llista=$llista" \
 				"abast=$(camp abast)" "durada=${durada:-0}" "comentari=$(fnc_url "$(fnc_web_camp comentari)")")
 			if grep -q '^OK' <<< "$r"; then fnc_resposta "$r" "" llistes; else fnc_resposta "$r" "nou=1" afegir; fi ;;
 		editar)
@@ -462,7 +462,7 @@ fi
 ######################################################################
 cat << EOM
 <div class="card" id="auto"><div class="card-head"><h3>Bloqueo automático</h3>$([ "${A[actiu]}" = 1 ] && echo "<span class=\"badge badge-ok\">Activado</span>" || echo "<span class=\"badge badge-off\">Desactivado</span>")</div>
-<p>Si una IP de Internet abre demasiadas conexiones nuevas por minuto (un escaneo de puertos, alguien probando contraseñas...), se bloquea sola durante un tiempo. Solo mira lo que entra por la WAN$([ -n "${A[wan]}" ] && echo " (<span class=\"mono\">$(h "${A[wan]}")</span>)"); las de confianza nunca se bloquean. Ahora hay <b>$(h "${A[bloquejades]:-0}")</b> bloqueadas de forma automática.</p>
+<p>Si una IP de Internet abre demasiadas conexiones nuevas por minuto (un escaneo de puertos, alguien probando contraseñas...), se bloquea sola durante un tiempo. Solo cuenta las conexiones TCP nuevas (SYN) hacia el propio router que entran por la WAN$([ -n "${A[wan]}" ] && echo " (<span class=\"mono\">$(h "${A[wan]}")</span>)"); solo corta lo que va al router (no las respuestas que lo atraviesan) y nunca bloquea las de confianza, la puerta de enlace, los DNS ni las IPs del router. Ahora hay <b>$(h "${A[bloquejades]:-0}")</b> bloqueadas de forma automática.</p>
 <form method="post" class="form-depen"><input type="hidden" name="accio" value="auto"><div class="form-grid">
 <label>Estado</label>$(fnc_segn actiu "${A[actiu]:-0}" 0 "Desactivado" 1 "Activado")
 <label for="limit" data-si="actiu=1">Límite</label><div data-si="actiu=1"><input type="number" id="limit" name="limit" min="5" max="1000" value="$(h "${A[limit]:-30}")" class="fw-num"> conexiones nuevas por minuto</div>

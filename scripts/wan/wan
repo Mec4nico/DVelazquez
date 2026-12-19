@@ -99,6 +99,31 @@ fnc_wan_config_mostrar() {
 }
 
 ######################################################################
+###  Arrancar y poner al día
+######################################################################
+
+# Escudo + inicio. Si el escudo no se puede cargar, la WAN NO se inicia:
+# sin él quedaría abierta a Internet
+fnc_wan_arrenca() {
+	local r
+	if ! r=$("$DIR_WAN/wan_escut" aplicar 2>&1); then
+		[ -n "$r" ] && echo "$r"
+		echo "Error: el escudo WAN no se ha podido cargar: la WAN no se inicia"
+		return 1
+	fi
+	source "$DIR_WAN/wan_iniciar_aturar"
+	fnc_wan_iniciar
+}
+
+# Lo que depende de la interfaz WAN se pone al día: la NAT de Enrutar (si
+# está en marcha) y el firewall (bloqueo automático, puerta de enlace y DNS)
+fnc_wan_posa_al_dia() {
+	"$DIR_ENRUTAR/enrutar" aplicar >/dev/null 2>&1
+	command nft list table inet dvelazquez >/dev/null 2>&1 && "$DIR_FIREWALL/firewall" aplicar >/dev/null 2>&1
+	return 0
+}
+
+######################################################################
 ###  MAIN
 ######################################################################
 
@@ -120,35 +145,50 @@ shift
 
 case "$OPCIO_1" in
 iniciar)
-	source "$DIR_WAN/wan_iniciar_aturar"
-	fnc_wan_iniciar "$@"
-	"$DIR_WAN/wan_escut" aplicar >/dev/null 2>&1
-	# El bloqueo automático del firewall mira la interfaz WAN: se pone al día
-	command nft list table inet dvelazquez >/dev/null 2>&1 && "$DIR_FIREWALL/firewall" aplicar >/dev/null 2>&1
-	# El DNS dinámico va con la WAN
-	"$DIR_GESTIO/gestio" ddns aplicar >/dev/null 2>&1
-	# Alertas «módulos» ("wan iniciar" desactiva el IPv6); se conserva el código de salida
+	fnc_wan_arrenca "$@"
 	rc=$?
-	[ "$(cat /proc/sys/net/ipv6/conf/all/disable_ipv6 2>/dev/null)" = 1 ]
+	fnc_wan_posa_al_dia
+	# El DNS dinámico va con la WAN
+	[ "$rc" = 0 ] && "$DIR_GESTIO/gestio" ddns aplicar >/dev/null 2>&1
+	# Alertas «módulos»; se conserva el código de salida de fnc_wan_iniciar
+	[ "$rc" = 0 ] && fnc_wan_iniciada
 	fnc_esdeveniment_modul wan iniciar $?
-	[ "$rc" = 0 ]
+	exit "$rc"
 	;;
 aturar)
 	source "$DIR_WAN/wan_iniciar_aturar"
 	fnc_wan_aturar "$@"
+	rc=$?
 	# El escudo sigue con la WAN detenida (vuelve el IPv6 por la interfaz WAN)
 	"$DIR_WAN/wan_escut" aplicar >/dev/null 2>&1
 	"$DIR_GESTIO/gestio" ddns aturar >/dev/null 2>&1
-	rc=$?
-	[ "$(cat /proc/sys/net/ipv6/conf/all/disable_ipv6 2>/dev/null)" != 1 ]
+	[ "$rc" = 0 ] && ! fnc_wan_iniciada
 	fnc_esdeveniment_modul wan aturar $?
-	[ "$rc" = 0 ]
+	exit "$rc"
 	;;
 configurar)
+	WAN_REINICIAR=0
 	fnc_wan_configurar "$@"
 	rc=$?
-	# Si cambia la interfaz WAN, el escudo pasa a la nueva
-	[ "$1" = guardar ] && "$DIR_WAN/wan_escut" aplicar >/dev/null 2>&1
+	if [ "$1" = guardar ] && [ "$rc" = 0 ]; then
+		if [ "$WAN_REINICIAR" = 1 ]; then
+			# Estaba en marcha con otra configuración: ya se ha detenido con la
+			# anterior; ahora se inicia con la nueva (escudo incluido)
+			fnc_wan_llegir_conf
+			if fnc_wan_arrenca; then
+				echo "OK WAN iniciada con la configuración nueva ($WAN_MODE en $WAN_INT)"
+				"$DIR_GESTIO/gestio" ddns aplicar >/dev/null 2>&1
+			else
+				echo "Error: la configuración se ha guardado, pero la WAN no ha arrancado con ella: queda detenida"
+				"$DIR_GESTIO/gestio" ddns aturar >/dev/null 2>&1
+				rc=1
+			fi
+		else
+			# El escudo, la NAT y el firewall pasan a la interfaz nueva
+			"$DIR_WAN/wan_escut" aplicar >/dev/null 2>&1
+		fi
+		fnc_wan_posa_al_dia
+	fi
 	exit "$rc"
 	;;
 escut)

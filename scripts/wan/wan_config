@@ -5,10 +5,17 @@
 ######################################################################
 
 # La interfaz WAN debe ser un puerto físico del router (nunca texto libre:
-# wan.conf la guarda y se usa en órdenes que se ejecutan como root)
+# wan.conf la guarda y se usa en órdenes que se ejecutan como root) y no puede
+# estar dentro de la LAN: ni metida ahora en un bridge ni con VLANs guardadas
 fnc_wan_config_valida_int() {
+	local vlans
 	if ! fnc_valida_iface "$1" || ! fnc_interfaces_fisiques | grep -qxF -- "$1"; then
 		echo "Error: la interfaz WAN no es un puerto físico del router"
+		return 1
+	fi
+	vlans=$(sqlite3 "$DIR_BD/$BD" "SELECT COUNT(*) FROM bridge_ports WHERE interface='$1' AND (vlan_untag <> '0' OR vlans_tag <> '0');" 2>/dev/null)
+	if fnc_iface_en_bridge "$1" || [ "${vlans:-0}" != 0 ]; then
+		echo "Error: $1 es un puerto de la LAN (está en el bridge o tiene VLANs guardadas): sácalo primero de la LAN (LAN → Switch → Puertos: sin ninguna VLAN) y luego elígelo como WAN"
 		return 1
 	fi
 }
@@ -16,6 +23,47 @@ fnc_wan_config_valida_int() {
 # Se conserva WAN_WEB (escudo WAN: web abierta desde Internet, de fábrica 0)
 fnc_wan_config_web() {
 	sed -n 's/^WAN_WEB=\([01]\)$/WAN_WEB=\1/p' "$DIR_WAN/wan.conf" 2>/dev/null | tail -n 1
+}
+
+# Configuración de la WAN cargada (WAN_MODE...) en una línea, para comparar
+fnc_wan_config_resum() {
+	echo "$WAN_MODE|$WAN_INT|$WAN_IP_MASC|$WAN_PE|$WAN_DNS"
+}
+
+# Guarda la configuración nueva: modo interfaz [ip/másc puerta_enlace dns].
+# Si la WAN está en marcha y la configuración cambia, primero se detiene con la
+# configuración ANTERIOR (la de la marca de "wan iniciar" o la de wan.conf) y
+# se deja WAN_REINICIAR=1 para que "wan" la vuelva a iniciar con la nueva
+fnc_wan_config_desa() {
+	local mode="$1" int="$2" ip_masc="$3" pe="$4" dns="$5" vell nou
+	WAN_REINICIAR=0
+	nou="$mode|$int|$ip_masc|$pe|$dns"
+	if fnc_wan_iniciada; then
+		vell=$(
+			fnc_wan_llegir_conf "$WAN_MARCA" >/dev/null 2>&1 || fnc_wan_llegir_conf >/dev/null 2>&1
+			fnc_wan_config_resum
+		)
+		if [ "$vell" != "$nou" ]; then
+			source "$DIR_WAN/wan_iniciar_aturar"
+			echo "La WAN está en marcha: se detiene con la configuración anterior ($(tr '|' ' ' <<< "$vell" | xargs))"
+			fnc_wan_aturar >/dev/null 2>&1
+			WAN_REINICIAR=1
+		fi
+	fi
+	{
+		echo "WAN_MODE=$mode"
+		echo "WAN_INT=$int"
+		if [ "$mode" = manual ]; then
+			echo "WAN_IP_MASC=$ip_masc"
+			echo "WAN_PE=$pe"
+			echo "WAN_DNS=$dns"
+		fi
+		fnc_wan_config_web
+	} > "$DIR_WAN/wan.conf.nou" && mv -f "$DIR_WAN/wan.conf.nou" "$DIR_WAN/wan.conf" || {
+		echo "Error: no se puede escribir wan.conf"
+		return 1
+	}
+	echo "OK Configuración de la WAN guardada"
 }
 
 fnc_wan_config_guardar_dhcp() {
@@ -29,19 +77,14 @@ fnc_wan_config_guardar_dhcp() {
 		exit 1
 	fi
 
-	WAN_INT=$1
-	fnc_wan_config_valida_int "$WAN_INT" || exit 1
-	(
-		echo "WAN_MODE=dhcp"
-		echo "WAN_INT=$WAN_INT"
-		fnc_wan_config_web
-	) > "$DIR_WAN/wan.conf.nou" && mv -f "$DIR_WAN/wan.conf.nou" "$DIR_WAN/wan.conf"
-	
+	local int=$1
+	fnc_wan_config_valida_int "$int" || exit 1
+	fnc_wan_config_desa dhcp "$int"
 }
 
 fnc_wan_config_guardar_manual() {
 	#echo fnc_wan_config_guardar_manual
-	
+
 	MSG="Error: opción desconocida, falta int ip/másc p.e dns"
 
 	# Comprobamos que haya al menos un argumento
@@ -50,33 +93,23 @@ fnc_wan_config_guardar_manual() {
 		exit 1
 	fi
 
-	WAN_INT=$1
-	WAN_IP_MASC=$2
-	WAN_PE=$3
-	WAN_DNS=$4
+	local int=$1 ip_masc=$2 pe=$3 dns=$4
 
-	fnc_wan_config_valida_int "$WAN_INT" || exit 1
-	if ! fnc_valida_ip_cidr "$WAN_IP_MASC"; then
+	fnc_wan_config_valida_int "$int" || exit 1
+	if ! fnc_valida_ip_cidr "$ip_masc"; then
 		echo "Error: IP/máscara no válida. Formato: 192.168.1.10/24"
 		exit 1
 	fi
-	if ! fnc_valida_ip "$WAN_PE"; then
+	if ! fnc_valida_ip "$pe"; then
 		echo "Error: puerta de enlace no válida. Formato: 192.168.1.1"
 		exit 1
 	fi
-	if ! fnc_valida_ip "$WAN_DNS"; then
+	if ! fnc_valida_ip "$dns"; then
 		echo "Error: DNS no válido. Formato: 8.8.8.8"
 		exit 1
 	fi
 
-	(
-		echo "WAN_MODE=manual"
-		echo "WAN_INT=$WAN_INT"
-		echo "WAN_IP_MASC=$WAN_IP_MASC"
-		echo "WAN_PE=$WAN_PE"
-		echo "WAN_DNS=$WAN_DNS"
-		fnc_wan_config_web
-	) > "$DIR_WAN/wan.conf.nou" && mv -f "$DIR_WAN/wan.conf.nou" "$DIR_WAN/wan.conf"
+	fnc_wan_config_desa manual "$int" "$ip_masc" "$pe" "$dns"
 }
 
 ######################################################################

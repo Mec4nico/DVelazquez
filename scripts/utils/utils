@@ -122,9 +122,20 @@ fnc_valida_iface() {
 	[[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,14}$ ]]
 }
 
+# ¿Es una interfaz reservada (INTERFICIES_RESERVADES)? El router nunca la toca
+fnc_es_reservada() {
+	[ -n "$1" ] && printf '%s\n' $INTERFICIES_RESERVADES | grep -qxF -- "$1"
+}
+
+# ¿Está la interfaz dentro de un bridge ahora mismo? (/sys/class/net/<if>/master)
+fnc_iface_en_bridge() {
+	[ -e "$SYS_NET/$1/brport" ] || [ -d "$SYS_NET/$1/master/bridge" ]
+}
+
 # Lee wan.conf SIN ejecutarlo (nunca con source: se ejecuta como root).
 # Deja WAN_MODE, WAN_INT, WAN_IP_MASC, WAN_PE y WAN_DNS; un valor que no
-# es válido se ignora (queda vacío)
+# es válido se ignora (queda vacío). WAN_INT debe ser un puerto físico del
+# router (fnc_interfaces_fisiques): nunca br0.1, lo ni una reservada
 fnc_wan_llegir_conf() {
 	local f="${1:-$DIR_WAN/wan.conf}" linia clau valor
 	WAN_MODE=""; WAN_INT=""; WAN_IP_MASC=""; WAN_PE=""; WAN_DNS=""
@@ -134,7 +145,7 @@ fnc_wan_llegir_conf() {
 		clau="${BASH_REMATCH[1]}"; valor="${BASH_REMATCH[2]}"
 		case "$clau" in
 		WAN_MODE) [[ "$valor" =~ ^(dhcp|manual)$ ]] || continue ;;
-		WAN_INT) fnc_valida_iface "$valor" || continue ;;
+		WAN_INT) fnc_valida_iface "$valor" && fnc_interfaces_fisiques | grep -qxF -- "$valor" || continue ;;
 		WAN_IP_MASC) fnc_valida_ip_cidr "$valor" || continue ;;
 		WAN_PE|WAN_DNS) fnc_valida_ip "$valor" || continue ;;
 		esac
@@ -160,4 +171,68 @@ fnc_ports_lan() {
 
 fnc_es_port_lan() {
 	fnc_ports_lan | grep -qxF -- "$1"
+}
+
+######################################################################
+###  WAN en marcha
+######################################################################
+
+# "wan iniciar" guarda aquí la configuración con la que ha arrancado: "wan
+# aturar" (y el cambio de WAN en marcha) detiene con ESA configuración aunque
+# wan.conf ya sea otra
+WAN_MARCA="${WAN_MARCA:-/run/dvelazquez/wan_iniciada}"
+
+# ¿Está la WAN iniciada? ("wan iniciar" deja la marca y desactiva el IPv6)
+fnc_wan_iniciada() {
+	[ -f "$WAN_MARCA" ] || [ "$(cat /proc/sys/net/ipv6/conf/all/disable_ipv6 2>/dev/null)" = 1 ]
+}
+
+# ¿Es una interfaz del router? (WAN, puertos LAN, bridges y sus VLANs, VPN)
+fnc_iface_del_router() {
+	local i="$1"
+	[ -n "$i" ] || return 1
+	fnc_es_reservada "$i" && return 1
+	[[ "$i" =~ ^br[0-9]{1,2}(\.[0-9]{1,4})?$ ]] && return 0
+	[[ "$i" =~ ^wg[0-9]{1,2}$ ]] && return 0
+	fnc_interfaces_fisiques | grep -qxF -- "$i"
+}
+
+# IPv6 de la WAN: $1 = 1 lo desactiva ("wan iniciar"), 0 lo vuelve a activar.
+# conf.all sigue siendo la señal de «WAN iniciada» para el resto de
+# DVelázquez (config, serveis, ddns, vigila), pero las interfaces que no son
+# del router (las reservadas, como la de WSL, Wi-Fi...) quedan como estaban.
+# El loopback (::1) siempre activo: la web local lo usa
+fnc_wan_ipv6() {
+	local v="$1" f i
+	local -A abans=()
+	for f in /proc/sys/net/ipv6/conf/*/disable_ipv6; do
+		[ -e "$f" ] || continue
+		i=${f%/disable_ipv6}; i=${i##*/}
+		case "$i" in all | default | lo) continue ;; esac
+		fnc_iface_del_router "$i" && continue
+		abans[$i]=$(cat "$f" 2>/dev/null)
+	done
+	sysctl -qw "net.ipv6.conf.all.disable_ipv6=$v" "net.ipv6.conf.default.disable_ipv6=$v"
+	sysctl -qw net.ipv6.conf.lo.disable_ipv6=0
+	for i in "${!abans[@]}"; do
+		[[ "${abans[$i]}" =~ ^[01]$ ]] || continue
+		[ "$(cat "/proc/sys/net/ipv6/conf/$i/disable_ipv6" 2>/dev/null)" = "${abans[$i]}" ] && continue
+		sysctl -qw "net/ipv6/conf/$i/disable_ipv6=${abans[$i]}"
+	done
+	return 0
+}
+
+# NetworkManager (si está en marcha) deja de gestionar ($1 = no) o vuelve a
+# gestionar ($1 = yes) solo las interfaces indicadas; nunca una reservada.
+# Sin NetworkManager (WSL, Ubuntu Server) no hace nada
+fnc_nm_gestiona() {
+	local v="$1" i
+	shift
+	command -v nmcli >/dev/null 2>&1 || return 0
+	systemctl is-active --quiet NetworkManager 2>/dev/null || return 0
+	for i in "$@"; do
+		fnc_valida_iface "$i" && ! fnc_es_reservada "$i" && [ -e "$SYS_NET/$i" ] || continue
+		nmcli device set "$i" managed "$v" >/dev/null 2>&1
+	done
+	return 0
 }
