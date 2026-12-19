@@ -485,6 +485,9 @@ body.sidebar { background: var(--surface); padding: 16px 12px; min-height: 100vh
 .nav-item:hover { background: var(--bg); color: var(--text); text-decoration: none; }
 .nav-item.actiu { background: var(--primary-soft); color: var(--primary); box-shadow: inset 3px 0 0 var(--primary); }
 .nav-item .ico { width: 18px; text-align: center; opacity: .8; }
+/* Acciones del menú (iniciar, detener...): botones de un formulario POST con el aspecto de un enlace */
+.nav-form { margin: 0; }
+button.nav-item { width: 100%; border: 0; background: transparent; text-align: left; justify-content: flex-start; }
 .nav-sep { height: 1px; background: var(--border); margin: 12px 10px; }
 /* Secciones del menú LAN: LAN (interfaces bridge) / Switch (puertos físicos) / Acciones */
 .nav-grup { margin: 0 0 6px; padding: 6px 4px 8px; border-radius: 8px; border: 1px solid var(--border-soft); border-left: 3px solid var(--border-strong); }

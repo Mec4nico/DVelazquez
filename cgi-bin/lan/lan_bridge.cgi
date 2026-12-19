@@ -21,12 +21,24 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
 	else
 		case "$(fnc_web_camp accio)" in
 		desar)
-			resposta=$(fnc_dvelazquez lan bridge configurar "$(fnc_web_camp stp)" "$(fnc_web_camp ageing)")
-			grep -qi "error" <<< "$resposta" && ERROR="$resposta" || fnc_web_redirigeix "lan_bridge.cgi?ok=desat"
+			stp=$(fnc_web_camp stp)
+			ageing=$(fnc_web_camp ageing)
+			if ! [[ "$stp" =~ ^[01]$ ]]; then
+				ERROR="Error: STP debe ser 0 (desactivado) o 1 (activado)."
+			elif ! fnc_web_valida_enter "$ageing" 10 1000000; then
+				ERROR="Error: el tiempo de memoria de las MAC debe estar entre 10 y 1000000 segundos."
+			elif fnc_web_ordre text lan bridge configurar "$stp" "$ageing"; then
+				fnc_web_redirigeix "lan_bridge.cgi?ok=desat"
+			else
+				ERROR="$ERROR_ORDRE"
+			fi
 			;;
 		buidar)
-			resposta=$(fnc_dvelazquez lan bridge buidar)
-			grep -qi "error" <<< "$resposta" && ERROR="$resposta" || fnc_web_redirigeix "lan_bridge.cgi?ok=buidat"
+			if fnc_web_ordre text lan bridge buidar; then
+				fnc_web_redirigeix "lan_bridge.cgi?ok=buidat"
+			else
+				ERROR="$ERROR_ORDRE"
+			fi
 			;;
 		iface_desar)
 			antiga=$(fnc_web_camp iface)
@@ -37,26 +49,35 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
 			ED[ip]=$(fnc_web_camp ip | tr -d ' ')
 			ED[cidr]=$(fnc_web_camp cidr | tr -d ' ')
 			nova="${ED[bridge]}.${ED[vid]}"
-			resposta=$(fnc_dvelazquez lan configurar vlan editar "$ED_CLAU" "${ED[bridge]:-?}" "${ED[vid]:-?}" "${ED[nom]:-?}" "${ED[ip]:-?}/${ED[cidr]:-?}" 2>&1)
-			if ! grep -q "^OK" <<< "$resposta" || grep -q "^Error" <<< "$resposta"; then
-				ERROR="${resposta:-No se ha podido guardar la interfaz.}"
+			if [ -n "$antiga" ] && ! fnc_web_valida_iface_bridge "$antiga"; then
+				ERROR="Error: interfaz no válida."
+				ED_CLAU=""
+				ED=()
+			elif ! fnc_web_valida_nom "${ED[nom]}"; then
+				ERROR="Error: nombre no válido. Letras, cifras, _ . - (sin espacios, máximo 32)."
+			elif [ -z "${ED[bridge]}" ]; then
+				ERROR="Error: bridge no válido. Debe ser br0 ... br99."
+			elif ! fnc_web_valida_vid "${ED[vid]}"; then
+				ERROR="Error: VID no válido. Debe ser un número entre 1 y 4094."
+			elif ! fnc_web_valida_ip_cidr "${ED[ip]}/${ED[cidr]}"; then
+				ERROR="Error: IP/CIDR no válida. Formato: 10.0.10.1 / 24."
+			elif ! fnc_web_ordre ok lan configurar vlan editar "$ED_CLAU" "${ED[bridge]}" "${ED[vid]}" "${ED[nom]}" "${ED[ip]}/${ED[cidr]}"; then
+				ERROR="$ERROR_ORDRE"
+			elif ! fnc_lan_desar_ports_vlan "$nova"; then
+				ERROR="Interfaz guardada, pero los puertos no: $ERROR_ORDRE"
+				ED_CLAU="$nova"
 			else
-				resposta=$(fnc_lan_desar_ports_vlan "$nova")
-				if grep -qi "error" <<< "$resposta"; then
-					ERROR="Interfaz guardada, pero los puertos no: $resposta"
-					ED_CLAU="$nova"
-				else
-					fnc_web_redirigeix "lan_bridge.cgi?ok=iface&iface=$nova#ed-${nova//./_}"
-				fi
+				fnc_web_redirigeix "lan_bridge.cgi?ok=iface&iface=$nova#ed-${nova//./_}"
 			fi
 			;;
 		iface_esborrar)
 			iface=$(fnc_web_camp iface)
-			resposta=$(fnc_dvelazquez lan configurar vlan esborrar "$iface")
-			if grep -q "^OK" <<< "$resposta"; then
+			if ! fnc_web_valida_iface_bridge "$iface"; then
+				ERROR="Error: interfaz no válida."
+			elif fnc_web_ordre ok lan configurar vlan esborrar "$iface"; then
 				fnc_web_redirigeix "lan_bridge.cgi?ok=esborrada&iface=$iface"
 			else
-				ERROR="$resposta"
+				ERROR="$ERROR_ORDRE"
 				ED_CLAU="$iface"
 			fi
 			;;
@@ -109,7 +130,7 @@ esac
 
 if [ "$actiu" != "1" ]; then
 	echo "<div class=\"msg-avis\">La LAN está detenida: los bridges no existen. Se muestra la configuración guardada."
-	echo " <a class=\"btn btn-sm\" href=\"/dvelazquez/lan/lan.cgi?comand=iniciar\">Iniciar la LAN</a></div>"
+	echo " $(fnc_web_boto_accio /dvelazquez/lan/lan.cgi iniciar "Iniciar la LAN")</div>"
 else
 	fnc_lan_avis_aplicar
 fi

@@ -19,17 +19,52 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
 			iface=$(fnc_web_camp iface)
 			[ -z "$iface" ] && iface=$(fnc_web_camp vid)
 			iface=$(fnc_lan_iface "$iface")
-			resposta=$(fnc_dvelazquez lan dhcp guardar "$iface" "$(fnc_web_camp actiu)" "$(fnc_web_camp inici)" \
-				"$(fnc_web_camp fi)" "$(fnc_web_camp hores)" "$(fnc_web_camp dns | tr -d ' ')")
-			[[ "$resposta" == OK* ]] && fnc_web_redirigeix "lan_dhcp.cgi?ok=desat&iface=$iface#if-${iface//./_}" || ERROR="$resposta"
+			actiu=$(fnc_web_camp actiu)
+			inici=$(fnc_web_camp inici)
+			fi=$(fnc_web_camp fi)
+			hores=$(fnc_web_camp hores)
+			dns=$(fnc_web_camp dns | tr -d ' ')
+			if ! fnc_web_valida_iface_bridge "$iface"; then
+				ERROR="Error: VLAN no válida."
+			elif ! [[ "$actiu" =~ ^[01]$ ]]; then
+				ERROR="Error: estado no válido (0 desactivado, 1 activado)."
+			elif ! fnc_web_valida_ip "$inici" || ! fnc_web_valida_ip "$fi"; then
+				ERROR="Error: direcciones del rango no válidas. Formato: 10.0.1.100"
+			elif ! fnc_web_valida_enter "$hores" 1 720; then
+				ERROR="Error: duración de la concesión no válida (1 a 720 horas)."
+			elif ! fnc_web_valida_llista_ips "$dns"; then
+				ERROR="Error: DNS no válidos. IPv4 separadas por comas: 1.1.1.1,8.8.8.8"
+			elif fnc_web_ordre ok lan dhcp guardar "$iface" "$actiu" "$inici" "$fi" "$hores" "$dns"; then
+				fnc_web_redirigeix "lan_dhcp.cgi?ok=desat&iface=$iface#if-${iface//./_}"
+			else
+				ERROR="$ERROR_ORDRE"
+			fi
 			;;
 		reservar)
-			resposta=$(fnc_dvelazquez lan dhcp reservar "$(fnc_web_camp mac | tr -d ' ')" "$(fnc_web_camp ip | tr -d ' ')" "$(fnc_web_camp nom | tr -d ' ')")
-			[[ "$resposta" == OK* ]] && fnc_web_redirigeix "lan_dhcp.cgi?ok=reservat#reserves" || ERROR="$resposta"
+			mac=$(fnc_web_camp mac | tr -d ' ')
+			ip=$(fnc_web_camp ip | tr -d ' ')
+			nom=$(fnc_web_camp nom | tr -d ' ')
+			if ! fnc_web_valida_mac "$mac"; then
+				ERROR="Error: MAC no válida. Formato: 00:11:22:33:44:55"
+			elif ! fnc_web_valida_ip "$ip"; then
+				ERROR="Error: IP no válida. Formato: 10.0.1.50"
+			elif ! [[ "$nom" =~ ^[A-Za-z0-9-]{0,63}$ ]]; then
+				ERROR="Error: nombre no válido. Letras, cifras y guiones (máximo 63)."
+			elif fnc_web_ordre ok lan dhcp reservar "$mac" "$ip" ${nom:+"$nom"}; then
+				fnc_web_redirigeix "lan_dhcp.cgi?ok=reservat#reserves"
+			else
+				ERROR="$ERROR_ORDRE"
+			fi
 			;;
 		alliberar)
-			resposta=$(fnc_dvelazquez lan dhcp alliberar "$(fnc_web_camp mac)")
-			[[ "$resposta" == OK* ]] && fnc_web_redirigeix "lan_dhcp.cgi?ok=alliberat#reserves" || ERROR="$resposta"
+			mac=$(fnc_web_camp mac)
+			if ! fnc_web_valida_mac "$mac"; then
+				ERROR="Error: MAC no válida. Formato: 00:11:22:33:44:55"
+			elif fnc_web_ordre ok lan dhcp alliberar "$mac"; then
+				fnc_web_redirigeix "lan_dhcp.cgi?ok=alliberat#reserves"
+			else
+				ERROR="$ERROR_ORDRE"
+			fi
 			;;
 		*)
 			ERROR="Acción desconocida."
@@ -92,8 +127,10 @@ fnc_dhcp_ports_vlan() {
 fnc_web_capcalera "DHCP"
 fnc_web_titol "Switch · Servidor DHCP" "Reparte IPs a los equipos conectados a los puertos físicos: un rango por cada interfaz bridge (VLAN)" bridge
 
+iface_ok=$(fnc_web_get iface)
+fnc_web_valida_iface_bridge "$iface_ok" || iface_ok=""
 case "$(fnc_web_get ok)" in
-desat) fnc_web_ok "Configuración DHCP de $(fnc_web_get iface) guardada$([ "$lan_activa" = 1 ] && echo " y aplicada")." ;;
+desat) fnc_web_ok "Configuración DHCP de $iface_ok guardada$([ "$lan_activa" = 1 ] && echo " y aplicada")." ;;
 reservat) fnc_web_ok "Reserva guardada: el equipo recibirá siempre esta IP (al renovar la concesión)." ;;
 alliberat) fnc_web_ok "Reserva borrada." ;;
 esac
@@ -116,10 +153,10 @@ echo "<div class=\"stat-row\"><span class=\"muted\">Equipos con IP</span><b>${ES
 echo "<div class=\"stat-row\"><span class=\"muted\">Reservas (IP fija)</span><b>${ESTAT[reserves]:-0}</b></div>"
 if [ "$lan_activa" != "1" ]; then
 	echo "<div class=\"msg-avis\">La LAN está detenida: el servidor DHCP arrancará al iniciarla."
-	echo " <a class=\"btn btn-sm\" href=\"/dvelazquez/lan/lan.cgi?comand=iniciar\">Iniciar la LAN</a></div>"
+	echo " $(fnc_web_boto_accio /dvelazquez/lan/lan.cgi iniciar "Iniciar la LAN")</div>"
 elif [ "$n_vlans" -gt 0 ] && [ "${ESTAT[actiu]}" != "1" ]; then
 	echo "<div class=\"msg-avis\">Hay interfaces con DHCP activado pero el servidor no está en marcha (¿se creó la interfaz con la LAN activa?)."
-	echo " <a class=\"btn btn-sm\" href=\"/dvelazquez/lan/lan.cgi?comand=reiniciar\">Reiniciar la LAN</a></div>"
+	echo " $(fnc_web_boto_accio /dvelazquez/lan/lan.cgi reiniciar "Reiniciar la LAN")</div>"
 fi
 echo "<p class=\"muted\">Como en un router con switch gestionado, el DHCP es <b>por VLAN</b> (cada interfaz <span class=\"mono\">&lt;bridge&gt;.&lt;VID&gt;</span> tiene su red y su rango): cada puerto recibe las direcciones de la VLAN que tiene como <b>untagged</b> (PCs, impresoras...), y en un puerto <b>trunk</b> cada VLAN tagged recibe las suyas (switch, punto de acceso). Para dar DHCP a un puerto, asígnale la VLAN en <a href=\"lan_configurar_bridge.cgi\">LAN → Switch → Puertos</a>.</p>"
 echo "</div>"
@@ -156,7 +193,7 @@ for iface in "${IF_LIST[@]}"; do
 	done
 	# Duración personalizada (guardada desde el CLI)
 	if [[ ! " 1 4 8 12 24 48 168 " == *" ${D_HORES[$iface]} "* ]]; then
-		hores_opts+="<option value=\"${D_HORES[$iface]}\" selected>${D_HORES[$iface]} h</option>"
+		hores_opts+="<option value=\"$(fnc_web_html "${D_HORES[$iface]}")\" selected>$(fnc_web_html "${D_HORES[$iface]}") h</option>"
 	fi
 
 	cat <<EOM

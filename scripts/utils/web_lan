@@ -20,9 +20,12 @@ fnc_lan_carregar() {
 	BRIDGES=()
 	PORT_IFACES=()
 
+	# Lo que devuelve el servicio también se valida: los nombres de bridge, de
+	# puerto y los VIDs se usan como claves y dentro de atributos HTML
 	while IFS='|' read -r nom vid xarxa gw br; do
 		[[ "$vid" =~ ^[0-9]+$ ]] || continue
 		br="${br:-br0}"
+		fnc_web_valida_bridge "$br" || continue
 		iface="$br.$vid"
 		IF_LIST+=("$iface")
 		IF_NOM[$iface]="$nom"
@@ -35,6 +38,10 @@ fnc_lan_carregar() {
 
 	while IFS='|' read -r iface rol estat vel untag tags br; do
 		[ -n "$iface" ] && [ -n "$rol" ] || continue
+		fnc_web_valida_iface "$iface" || continue
+		[[ "$untag" =~ ^[0-9]*$ ]] || untag=0
+		[[ "$tags" =~ ^[0-9,]*$ ]] || tags=0
+		fnc_web_valida_bridge "${br:-br0}" || br=br0
 		n=$((n + 1))
 		PORT_IFACES+=("$iface")
 		PORT_NUM[$iface]=$n
@@ -196,17 +203,11 @@ fnc_lan_frontal_resum() {
 fnc_lan_avis_aplicar() {
 	if [ "$(fnc_dvelazquez lan estat | head -n 1)" = "ACTIVAT" ]; then
 		echo "<div class=\"msg-avis\">La LAN está activa: los cambios que guardes se aplican al reiniciarla."
-		echo " <a class=\"btn btn-sm\" href=\"/dvelazquez/lan/lan.cgi?comand=reiniciar\">Aplicar ahora</a></div>"
+		echo " $(fnc_web_boto_accio /dvelazquez/lan/lan.cgi reiniciar "Aplicar ahora")</div>"
 	fi
 }
 
-# Redirección tras un POST correcto (patrón Post/Redirect/Get)
-fnc_web_redirigeix() {
-	echo "Status: 303 See Other"
-	echo "Location: $1"
-	echo ""
-	exit 0
-}
+# fnc_web_redirigeix (Post/Redirect/Get) está en web_comu
 
 # Patrones HTML para los formularios (la validación real se hace en el servidor)
 PATRO_OCTET='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
@@ -226,7 +227,7 @@ fnc_lan_selector_ports() {
 	[ -n "$iface" ] && vid="${iface#*.}"
 
 	fnc_lan_llegenda
-	echo "  <div class=\"faceplate\" data-editor=\"vlan\" data-vid=\"$vid\" data-bridge=\"$br\">"
+	echo "  <div class=\"faceplate\" data-editor=\"vlan\" data-vid=\"$(fnc_web_html "$vid")\" data-bridge=\"$(fnc_web_html "$br")\">"
 	for port in "${PORT_IFACES[@]}"; do
 		if [ "${PORT_ROL[$port]}" = "wan" ]; then
 			fnc_lan_port div "$port" W "WAN"
@@ -239,7 +240,7 @@ fnc_lan_selector_ports() {
 		fi
 		natiu=""
 		[ "${PORT_UNTAG[$port]}" != "0" ] && natiu="${PORT_UNTAG[$port]}"
-		fnc_lan_port button "$port" "$estat" "" "data-natiu=\"$natiu\" data-pbridge=\"${PORT_BR[$port]}\" data-actiu=\"$(fnc_lan_port_te_vlans "$port" && echo 1 || echo 0)\" aria-label=\"$(fnc_web_html "$port")\"" "amb-nota"
+		fnc_lan_port button "$port" "$estat" "" "data-natiu=\"$(fnc_web_html "$natiu")\" data-pbridge=\"$(fnc_web_html "${PORT_BR[$port]}")\" data-actiu=\"$(fnc_lan_port_te_vlans "$port" && echo 1 || echo 0)\" aria-label=\"$(fnc_web_html "$port")\"" "amb-nota"
 	done
 	echo "  </div>"
 	for port in "${PORT_IFACES[@]}"; do
@@ -265,7 +266,7 @@ fnc_lan_opcions_bridge() {
 	for br in "${BRIDGES[@]}"; do
 		marcat=""
 		[ "$br" = "$sel" ] && marcat=" selected"
-		echo "<option value=\"$br\"$marcat>$br</option>"
+		echo "<option value=\"$(fnc_web_html "$br")\"$marcat>$(fnc_web_html "$br")</option>"
 	done
 	echo "<option value=\"nou\">Nuevo bridge…</option>"
 }
@@ -279,11 +280,13 @@ fnc_lan_bridge_lliure() {
 	echo "br$n"
 }
 
-# Bridge elegido en un formulario (select "bridge" o, si es "nou", el campo "bridge_nou")
+# Bridge elegido en un formulario (select "bridge" o, si es "nou", el campo "bridge_nou").
+# Solo br0 ... br99: si no es válido no escribe nada y devuelve 1
 fnc_lan_bridge_form() {
 	local br
 	br=$(fnc_web_camp bridge)
 	[ "$br" = "nou" ] && br=$(fnc_web_camp bridge_nou | tr -d ' ')
+	fnc_web_valida_bridge "$br" || return 1
 	echo "$br"
 }
 
@@ -320,7 +323,7 @@ fnc_lan_form_vlan() {
 		echo "  <span class=\"hint\">Entre 1 y 4094</span>"
 	else
 		echo "  <label>Interfaz bridge</label>"
-		echo "  <div><b class=\"mono\">$(fnc_web_html "$iface")</b> <span class=\"muted\">· bridge $br, VLAN $vid (se cambian en LAN → Bridge)</span><input type=\"hidden\" name=\"iface\" value=\"$(fnc_web_html "$iface")\"><input type=\"hidden\" name=\"bridge\" value=\"$br\"></div>"
+		echo "  <div><b class=\"mono\">$(fnc_web_html "$iface")</b> <span class=\"muted\">· bridge $(fnc_web_html "$br"), VLAN $(fnc_web_html "$vid") (se cambian en LAN → Bridge)</span><input type=\"hidden\" name=\"iface\" value=\"$(fnc_web_html "$iface")\"><input type=\"hidden\" name=\"bridge\" value=\"$(fnc_web_html "$br")\"></div>"
 	fi
 	echo "  <label for=\"ip_xarxa\">Red (CIDR)</label>"
 	echo "  <input type=\"text\" id=\"ip_xarxa\" name=\"ip_xarxa\" value=\"$(fnc_web_html "$xarxa")\" required pattern=\"$PATRO_CIDR\" placeholder=\"10.0.10.0/24\">"
@@ -343,9 +346,12 @@ fnc_lan_form_vlan() {
 	echo "</form>"
 }
 
-# Guarda los puertos de la interfaz $1 a partir de los campos p_<puerto> del POST
+# Guarda los puertos de la interfaz $1 a partir de los campos p_<puerto> del POST.
+# Devuelve 1 si no se han podido guardar (el motivo queda en ERROR_ORDRE).
+# No se llama dentro de $( ): ERROR_ORDRE se perdería
 fnc_lan_desar_ports_vlan() {
 	local iface="$1" port estat args=()
+	ERROR_ORDRE=""
 	for port in "${PORT_IFACES[@]}"; do
 		[ "${PORT_ROL[$port]}" = "wan" ] && continue
 		estat=$(fnc_web_camp "p_$port")
@@ -353,5 +359,5 @@ fnc_lan_desar_ports_vlan() {
 		args+=("$port:$estat")
 	done
 	[ ${#args[@]} -eq 0 ] && return 0
-	fnc_dvelazquez lan configurar vlan ports "$iface" "${args[@]}"
+	fnc_web_ordre ok lan configurar vlan ports "$iface" "${args[@]}"
 }

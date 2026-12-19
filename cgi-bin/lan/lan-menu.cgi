@@ -24,9 +24,11 @@ fnc_web_capcalera "LAN" sidebar
   <a class="nav-item" href="/dvelazquez/lan/lan_dhcp.cgi" target="body"><span class="ico">&#127991;</span>DHCP</a>
 </div>
 <div class="nav-title">Acciones</div>
-<a class="nav-item" href="/dvelazquez/lan/lan.cgi?comand=iniciar" target="body"><span class="ico">&#9654;</span>Iniciar</a>
-<a class="nav-item" href="/dvelazquez/lan/lan.cgi?comand=aturar" target="body"><span class="ico">&#9632;</span>Detener</a>
-<a class="nav-item" href="/dvelazquez/lan/lan.cgi?comand=reiniciar" target="body"><span class="ico">&#8635;</span>Reiniciar</a>
+<form class="nav-form" method="post" action="/dvelazquez/lan/lan.cgi" target="body">
+  <button class="nav-item" name="comand" value="iniciar"><span class="ico">&#9654;</span>Iniciar</button>
+  <button class="nav-item" name="comand" value="aturar"><span class="ico">&#9632;</span>Detener</button>
+  <button class="nav-item" name="comand" value="reiniciar"><span class="ico">&#8635;</span>Reiniciar</button>
+</form>
 EOM
 
 fnc_web_peu

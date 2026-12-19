@@ -18,15 +18,14 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
 	if ! fnc_web_mateix_origen; then
 		ERROR="Petición rechazada: origen no válido."
 	elif [ "$(fnc_web_camp accio)" = "esborrar" ]; then
-		if [ "$iface" = "br0.1" ] || [ "$iface" = "br0.2" ]; then
+		if ! fnc_web_valida_iface_bridge "$iface"; then
+			ERROR="Error: VLAN no válida."
+		elif [ "$iface" = "br0.1" ] || [ "$iface" = "br0.2" ]; then
 			ERROR="Las VLANs 1 y 2 de br0 están protegidas (sin ellas no se podría administrar el router)."
+		elif fnc_web_ordre ok lan configurar vlan esborrar "$iface"; then
+			fnc_web_redirigeix "lan_configurar_vlan.cgi?ok=esborrada&iface=$iface"
 		else
-			resposta=$(fnc_dvelazquez lan configurar vlan esborrar "$iface")
-			if grep -qi "error" <<< "$resposta"; then
-				ERROR="$resposta"
-			else
-				fnc_web_redirigeix "lan_configurar_vlan.cgi?ok=esborrada&iface=$iface"
-			fi
+			ERROR="$ERROR_ORDRE"
 		fi
 	fi
 fi

@@ -9,11 +9,14 @@ source ../../scripts/utils/web_lan
 ERROR=""
 MISSATGE=""
 REGEX_NOM='^[A-Za-z0-9][A-Za-z0-9_.-]{0,31}$'
+# Crear clientes y cambiar sus claves: solo la cuenta admin. Con la clave
+# pública que quiera, otra cuenta podría quedarse con la IP y el acceso de
+# un cliente que ya existe (o darse acceso a sí misma a la red)
+ES_ADMIN=0
+[ "$REMOTE_USER" = admin ] && ES_ADMIN=1
+MSG_NOMES_ADMIN="Error: solo la cuenta admin puede crear clientes de la VPN o cambiar sus claves."
 
-# Texto para la URL (%XX de cada byte)
-fnc_url() {
-	printf '%s' "$1" | head -c 900 | od -An -tx1 | tr -d ' \n' | sed 's/../%&/g'
-}
+# fnc_url (texto %XX para la URL o una orden) está en web_comu
 
 # Respuesta de una orden: se vuelve a la página por GET con las líneas OK como
 # mensaje y las de error como error. $2: parámetros extra, $3: sección
@@ -35,6 +38,10 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
 		[ "$(fnc_web_get detectar)" = 1 ] && accio=ippublica
 		nom=$(camp nom)
 		[[ "$nom" =~ $REGEX_NOM ]] || nom=""
+		case "$accio" in
+		client_nou | client_clau | client_claus)
+			[ "$ES_ADMIN" = 1 ] || fnc_vpn_resposta "$MSG_NOMES_ADMIN" "" clients ;;
+		esac
 		case "$accio" in
 		activar | desactivar | aplicar)
 			fnc_vpn_resposta "$(fnc_dvelazquez gestio vpn "$accio")" "" estat ;;
@@ -196,7 +203,7 @@ echo "<div class=\"card\" id=\"estat\"><div class=\"card-head\"><h3>Servidor VPN
 if [ "${E[instalat]}" != 1 ]; then
 	echo "<div class=\"msg-error\">Falta WireGuard (paquete <span class=\"mono\">wireguard-tools</span>). Instálalo con <span class=\"mono\">sudo apt install wireguard-tools qrencode</span> o vuelve a ejecutar el instalador de DVelázquez.</div>"
 elif [ "${C[actiu]}" = 1 ] && [ "${E[lan]}" != 1 ]; then
-	echo "<div class=\"msg-avis\">La VPN está activada, pero la LAN está detenida: arrancará al iniciarla. <a class=\"btn btn-sm\" href=\"/dvelazquez/lan/lan.cgi?comand=iniciar\">Iniciar la LAN</a></div>"
+	echo "<div class=\"msg-avis\">La VPN está activada, pero la LAN está detenida: arrancará al iniciarla. $(fnc_web_boto_accio /dvelazquez/lan/lan.cgi iniciar "Iniciar la LAN")</div>"
 elif [ "${C[actiu]}" = 1 ] && [ "${E[actiu]}" != 1 ]; then
 	echo "<div class=\"msg-avis\">La VPN está activada pero no está en marcha: mira <a href=\"#requisits\">Qué hace falta</a> y pulsa <b>Reiniciar VPN</b>.</div>"
 fi
@@ -381,7 +388,9 @@ fi
 ######################################################################
 ###  Formulario de cliente (nuevo / editar)
 ######################################################################
-if [ -n "$CLIENT_EDITAR" ] || [ "$(fnc_web_get nou)" = 1 ] || [ ${#CLIENTS[@]} -eq 0 ]; then
+if [ -z "$CLIENT_EDITAR" ] && [ "$ES_ADMIN" != 1 ]; then
+	[ "$(fnc_web_get nou)" = 1 ] && echo "<div class=\"card\" id=\"form-client\"><div class=\"msg-avis\">Solo la cuenta admin puede añadir clientes a la VPN.</div></div>"
+elif [ -n "$CLIENT_EDITAR" ] || [ "$(fnc_web_get nou)" = 1 ] || [ ${#CLIENTS[@]} -eq 0 ]; then
 	declare -A F=([nom]="" [ip]="" [psk]=1 [keepalive]="${C[keepalive]:-25}" [tunel]=complet [acces]="router,br0.1,inet" [remotes]="" [actiu]=1)
 	editant=""
 	if [ -n "$CLIENT_EDITAR" ]; then

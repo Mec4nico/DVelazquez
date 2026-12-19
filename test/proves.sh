@@ -382,7 +382,7 @@ comprova "barra superior: pestaña LAN" grep -q ">LAN</button>" <<< "$barra"
 menu_lan=$(web lan/lan-menu.cgi)
 comprova "menú LAN: secciones LAN, Switch y Acciones, en este orden" test "$(grep -o 'nav-title">[^<]*' <<< "$menu_lan" | cut -d'>' -f2 | tr '\n' ' ')" = "LAN Switch Acciones "
 comprova "menú LAN: sección LAN con Estado, VLANs y Bridge" bash -c "tr -d '\n' <<< \"\$1\" | grep -qE 'nav-grup-bridge.*>LAN<.*lan.cgi\?comand=estat.*lan_configurar_vlan.cgi.*lan_bridge.cgi.*nav-grup-fisic'" _ "$menu_lan"
-comprova "menú LAN: sección Switch (puertos físicos) con Puertos y DHCP justo después de Bridge" bash -c "tr -d '\n' <<< \"\$1\" | grep -qE 'lan_bridge.cgi.*nav-grup-fisic.*>Switch<.*lan_configurar_bridge.cgi.*lan_dhcp.cgi.*>Acciones<.*comand=iniciar.*comand=aturar.*comand=reiniciar'" _ "$menu_lan"
+comprova "menú LAN: sección Switch (puertos físicos) con Puertos y DHCP justo después de Bridge; Acciones por POST" bash -c "tr -d '\n' <<< \"\$1\" | grep -qE 'lan_bridge.cgi.*nav-grup-fisic.*>Switch<.*lan_configurar_bridge.cgi.*lan_dhcp.cgi.*>Acciones<.*method=\"post\" action=\"/dvelazquez/lan/lan.cgi\".*name=\"comand\" value=\"iniciar\".*value=\"aturar\".*value=\"reiniciar\"'" _ "$menu_lan"
 comprova "páginas de puertos físicos y de interfaces bridge marcadas" bash -c "grep -q 'tipus-fisic' <<< \"\$1\" && grep -q 'tipus-bridge' <<< \"\$2\"" _ "$(web lan/lan_configurar_bridge.cgi)" "$(web lan/lan_bridge.cgi)"
 
 # Un puerto que no se ha configurado nunca entra en el bridge en la VLAN 1
@@ -2793,6 +2793,112 @@ if command -v fail2ban-client >/dev/null && [ -n "$PC1_IP" ]; then
 	comprova "fuerza bruta: desbloqueada, vuelve a llegar" test "$(pc pc1 curl -sk -o /dev/null -w '%{http_code}' --max-time 3 https://$Z_GW/dvelazquez/)" = 302
 fi
 rm -f /tmp/proves-pwn* /tmp/proves-wan.conf
+
+######################################################################
+seccio "8s. Web: XSS, validación y acciones por POST"
+######################################################################
+SOCK=/run/dvelazquez-srv/ordres.sock
+SOCK_NO=/run/proves8s-no-existeix.sock
+for m in wan lan enrutar; do [ "$(cli $m estat | head -1)" = ACTIVAT ] || cli $m iniciar >/dev/null 2>&1; done
+# Usuario normal (no admin) para las pruebas de permisos
+S_USR=provas8s; S_PWD=Prova8sx99
+printf '%s\n' "$S_PWD" | htpasswd -i -B "$DVELAZQUEZ/auth/dvelazquez.htpasswd" "$S_USR" >/dev/null 2>&1
+# Ejecuta un CGI directamente como www-data, con el entorno que le da Apache
+#   s_cgi <cgi> <REMOTE_USER> <cuerpo POST (vacío = GET)> [VARIABLE=valor...]
+s_cgi() {
+	local cgi="$1" u="$2" cos="$3" met=GET
+	shift 3
+	[ -n "$cos" ] && met=POST
+	printf '%s' "$cos" | runuser -u www-data -- env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin \
+		REQUEST_METHOD=$met CONTENT_LENGTH=${#cos} QUERY_STRING= HTTP_HOST=127.0.0.1 \
+		HTTP_ORIGIN=https://127.0.0.1 REMOTE_USER="$u" "$@" \
+		bash -c 'cd "$1" && exec ./"$2"' _ "$DVELAZQUEZ/cgi-bin/${cgi%/*}" "${cgi##*/}"
+}
+# fnc_url de web_comu (en un subshell: no cambia nada de las pruebas)
+s_url() { ( source "$DVELAZQUEZ/scripts/utils/web_comu"; fnc_url "$1" ); }
+
+# XSS reflejado: el bridge del formulario se valida (br0 ... br99) y se escapa
+r=$(web_post_html lan/lan_nova_vlan.cgi "accio=desar&nom=Xss8s&vid=3950&ip_xarxa=10.39.50.0%2F24&ip_gateway=10.39.50.1%2F24&bridge=nou&bridge_nou=br1%22%3E%3Cscript%3Ealert(8)%3C%2Fscript%3E")
+comprova "XSS: bridge con <script> en Crear VLAN rechazado" conte "$r" 'bridge no válido'
+comprova_no "XSS: el <script> del bridge no se refleja en la página" conte "$r" '<script>alert(8)'
+comprova_no "XSS: ni dentro de un atributo (data-bridge)" conte "$r" 'data-bridge="br1"'
+comprova "XSS: la VLAN 3950 no se crea" bash -c "! echo 'lan configurar vlan mostrar' | nc -U $SOCK | grep -q '|3950|'"
+r=$(web_post_html lan/lan_bridge.cgi "accio=iface_desar&iface=&nom=Xss8s&bridge=nou&bridge_nou=br1%22%3E%3Cimg%20src%3Dx%3E&vid=3950&ip=10.39.50.1&cidr=24")
+comprova "XSS (LAN → Bridge): bridge con HTML rechazado" conte "$r" 'bridge no válido'
+comprova_no "XSS (LAN → Bridge): el HTML no se refleja" conte "$r" '<img src=x>'
+r=$(curl -s -b "$(sessio "$AUTH")" -H 'Origin: https://evil.test' --data 'accio=desar&nom=ZzEco8s&vid=3950&ip_xarxa=10.39.50.0%2F24&ip_gateway=10.39.50.1%2F24&bridge=br1%22%3E%3Cscript%3E' "$WEB/lan/lan_nova_vlan.cgi")
+comprova "origen no válido: Crear VLAN rechazado" conte "$r" 'origen no válido'
+comprova_no "origen no válido: no se vuelve a mostrar nada de lo enviado" conte "$r" 'ZzEco8s'
+# Validación en la web: un valor con espacios no se convierte en varios argumentos
+comprova "validación: STP «0 1» rechazado por la web (no llega como dos argumentos)" conte "$(web_post_html lan/lan_bridge.cgi 'accio=desar&stp=0%201&ageing=300')" 'STP debe ser 0'
+comprova "validación: MAC con espacios rechazada (DHCP)" conte "$(web_post_html lan/lan_dhcp.cgi 'accio=alliberar&mac=00:11:22:33:44:55%20x')" 'MAC no válida'
+comprova "validación: puerta de enlace no válida en Modificar VLAN" conte "$(web_post_html lan/lan_modificar_vlan.cgi 'accio=desar&vid=1&nom=Admin&ip_xarxa=10.0.1.0%2F24&ip_gateway=10.0.1.1%2F24%20x')" 'puerta de enlace no válida'
+# CR/LF: nunca añade cabeceras a la respuesta (redirección)
+h=$(curl -s -D - -o /dev/null -b "$(sessio "$AUTH")" -H "$ORIGIN" --data 'accio=iface_esborrar&iface=br0.3950%0D%0ASet-Cookie:%20proves8s=1' "$WEB/lan/lan_bridge.cgi")
+comprova_no "CR/LF en iface (LAN → Bridge): no aparece ninguna cabecera nueva" grep -qi '^Set-Cookie: *proves8s' <<< "$h"
+h=$(curl -s -D - -o /dev/null -b "$(sessio "$AUTH")" -H "$ORIGIN" --data 'accio=desar&iface=br0.1%0D%0ASet-Cookie:%20proves8s=1&actiu=0&inici=10.0.1.100&fi=10.0.1.150&hores=12&dns=1.1.1.1' "$WEB/lan/lan_dhcp.cgi")
+comprova_no "CR/LF en iface (DHCP): no aparece ninguna cabecera nueva" grep -qi '^Set-Cookie: *proves8s' <<< "$h"
+r=$( ( source "$DVELAZQUEZ/scripts/utils/web_comu"; fnc_web_redirigeix $'a.cgi?iface=br0.30\r\nSet-Cookie: proves8s=1' ) )
+comprova "fnc_web_redirigeix: quita CR/LF de la Location (una sola cabecera)" bash -c "grep -qx 'Location: a.cgi?iface=br0.30Set-Cookie: proves8s=1' <<< \"\$1\" && ! grep -q '^Set-Cookie' <<< \"\$1\"" _ "$r"
+# fnc_url con od -v: 16 bytes iguales o más ya no se resumen con '*'
+A40=$(printf 'a%.0s' $(seq 40))
+comprova "fnc_url: 40 caracteres iguales se codifican enteros (sin '*')" test "$(s_url "$A40")" = "$(printf '%%61%.0s' $(seq 40))"
+D40="$A40.proves8s.test"
+r=$(web_post gestio/gestio_dns.cgi "accio=permetre&domini=$D40")
+comprova "fnc_url: un dominio con 40 letras iguales llega entero al servicio (DNS local)" bash -c "grep -q '^303 .*m=%4f%4b' <<< \"\$1\" && grep -q '^OK' <<< \"\$(echo 'gestio dns treure $D40' | nc -U $SOCK)\"" _ "$r"
+# Servicio de órdenes que no responde: error, nunca «guardado» ni «Hecho.»
+r=$(s_cgi wan/wan-configurar.cgi admin 'int=wan0&mode=dhcp' DVELAZQUEZ_SOCKET=$SOCK_NO)
+comprova "sin servicio: guardar la WAN dice que el servicio no responde" conte "$r" 'El servicio de órdenes no responde'
+comprova_no "sin servicio: guardar la WAN no dice «Configuración guardada»" conte "$r" 'Configuración guardada'
+r=$(s_cgi lan/lan_bridge.cgi admin 'accio=desar&stp=0&ageing=300' DVELAZQUEZ_SOCKET=$SOCK_NO)
+comprova "sin servicio: LAN → Bridge muestra el error" conte "$r" 'El servicio de órdenes no responde'
+comprova_no "sin servicio: LAN → Bridge no redirige como si se hubiera guardado" conte "$r" '^Status: 303'
+r=$(s_cgi wan/wan.cgi admin '' DVELAZQUEZ_SOCKET=$SOCK_NO)
+comprova "sin servicio: el estado (fnc_web_resposta) muestra el error y no «Hecho.»" bash -c "grep -q 'El servicio de órdenes no responde' <<< \"\$1\" && ! grep -q 'Hecho.' <<< \"\$1\"" _ "$(grep -o 'msg-[a-z]*">[^<]*' <<< "$r")"
+comprova "con servicio: el mismo CGI funciona (lo anterior era por el socket)" conte "$(s_cgi wan/wan.cgi admin '')" 'badge-ok'
+# DEBUG-LOG: el propio CGI comprueba que sea admin
+comprova "DEBUG-LOG: debug.cgi da 403 a un usuario normal (comprobación del CGI)" conte "$(s_cgi debug/debug.cgi "$S_USR" '')" '^Status: 403'
+comprova "DEBUG-LOG: debug-dades.cgi da 403 a un usuario normal (comprobación del CGI)" conte "$(s_cgi debug/debug-dades.cgi "$S_USR" '' 'QUERY_STRING=format=text&n=10')" '^Status: 403'
+comprova "DEBUG-LOG: por Apache, un usuario normal tampoco entra" test "$(web_codi debug/debug.cgi "$S_USR:$S_PWD")" != 200
+comprova "DEBUG-LOG: admin sí entra" test "$(web_codi debug/debug.cgi)" = 200
+# Acciones: solo por POST del mismo origen, y después 303 (F5 no las repite)
+cli enrutar iniciar >/dev/null 2>&1
+r=$(curl -s -b "$(sessio "$AUTH")" -e "$WEB/enrutar/enrutar-menu.cgi" "$WEB/enrutar/enrutar.cgi?comand=aturar")
+comprova "GET ?comand=aturar (aunque venga de la web) no detiene nada" test "$(cli enrutar estat | head -1)" = ACTIVAT
+comprova "GET ?comand=aturar: avisa de que no se ha hecho nada" conte "$r" 'No se ha hecho nada'
+r=$(curl -s -b "$(sessio "$AUTH")" "$WEB/enrutar/enrutar.cgi?comand=estat")
+comprova_no "GET ?comand=estat sin Referer: ya no dice «Acción rechazada»" conte "$r" 'Acción rechazada'
+comprova "GET ?comand=estat sin Referer: muestra el estado" conte "$r" 'badge-ok'
+r=$(curl -s -b "$(sessio "$AUTH")" -H 'Origin: https://evil.test' --data comand=aturar "$WEB/enrutar/enrutar.cgi")
+comprova "POST comand=aturar de otro origen: rechazado" conte "$r" 'origen no válido'
+comprova "POST comand=aturar de otro origen: no detiene nada" test "$(cli enrutar estat | head -1)" = ACTIVAT
+r=$(web_post enrutar/enrutar.cgi "comand=aturar")
+comprova "POST comand=aturar del mismo origen: 303 a ?fet=aturar" grep -q '^303 .*enrutar.cgi?fet=aturar&m=' <<< "$r"
+comprova "POST comand=aturar del mismo origen: detiene el enrutamiento" test "$(cli enrutar estat | head -1)" = DESACTIVAT
+comprova "tras la redirección: página con el resultado de la acción" conte "$(web 'enrutar/enrutar.cgi?fet=aturar')" 'Enrutar · Detener'
+comprova "POST comand=borrar: acción desconocida" conte "$(web_post_html enrutar/enrutar.cgi 'comand=borrar')" 'Acción desconocida'
+r=$(web_post enrutar/enrutar.cgi "comand=iniciar")
+comprova "POST comand=iniciar: vuelve a arrancar (303)" bash -c "grep -q '^303 .*fet=iniciar' <<< \"\$1\" && [ \"\$(echo 'enrutar estat' | nc -U $SOCK | head -1)\" = ACTIVAT ]" _ "$r"
+menus_8s=""
+# Solo las líneas del menú (la página lleva los estilos: no se pasa entera a bash -c)
+for m in wan enrutar lan; do menus_8s+=$(web "$m/$m-menu.cgi" | grep -E "nav-|<form|comand"); done
+comprova "menús WAN y Enrutar: Iniciar / Detener son botones POST" bash -c "grep -q 'action=\"/dvelazquez/wan/wan.cgi\"' <<< \"\$1\" && grep -q 'action=\"/dvelazquez/enrutar/enrutar.cgi\"' <<< \"\$1\" && grep -q '<form class=\"nav-form\" method=\"post\"' <<< \"\$1\"" _ "$menus_8s"
+comprova_no "menús: ningún enlace ?comand=iniciar|aturar|reiniciar" grep -qE 'comand=(iniciar|aturar|reiniciar)' <<< "$menus_8s"
+# VPN: una cuenta normal no puede crear clientes ni cambiar la clave de uno que ya existe
+cli gestio vpn client esborrar seg8s >/dev/null 2>&1; cli gestio vpn client esborrar seg8s2 >/dev/null 2>&1
+cli gestio vpn client afegir nom=seg8s >/dev/null 2>&1
+clau_abans=$(cli gestio vpn clients | awk -F'|' '$1 == "seg8s" {print $3}')
+K8=$(command -v wg >/dev/null && wg genkey | wg pubkey); K8=${K8:-$(printf 'B%.0s' $(seq 42))A=}
+r=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' -b "$(sessio "$S_USR:$S_PWD")" -H "$ORIGIN" --data-urlencode accio=client_clau --data-urlencode nom=seg8s --data-urlencode "clau_publica=$K8" "$WEB/gestio/gestio_vpn.cgi")
+comprova "VPN: una cuenta normal no puede cambiar la clave de un cliente existente" bash -c "grep -q '^303 .*e=%45%72%72%6f%72' <<< \"\$1\" && [ -n '$clau_abans' ] && [ \"\$(echo 'gestio vpn clients' | nc -U $SOCK | awk -F'|' '\$1 == \"seg8s\" {print \$3}')\" = '$clau_abans' ]" _ "$r"
+r=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' -b "$(sessio "$S_USR:$S_PWD")" -H "$ORIGIN" --data-urlencode accio=client_claus --data-urlencode nom=seg8s "$WEB/gestio/gestio_vpn.cgi")
+comprova "VPN: una cuenta normal no puede generar claves nuevas a un cliente" bash -c "grep -q '^303 .*e=%45%72%72%6f%72' <<< \"\$1\" && [ \"\$(echo 'gestio vpn clients' | nc -U $SOCK | awk -F'|' '\$1 == \"seg8s\" {print \$3}')\" = '$clau_abans' ]" _ "$r"
+r=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' -b "$(sessio "$S_USR:$S_PWD")" -H "$ORIGIN" --data-urlencode accio=client_nou --data-urlencode nom=seg8s2 --data-urlencode ip_mode=auto --data-urlencode origen=client --data-urlencode "clau_publica=$K8" --data-urlencode actiu=1 "$WEB/gestio/gestio_vpn.cgi")
+comprova "VPN: una cuenta normal no puede crear clientes (con su propia clave)" bash -c "grep -q '^303 .*e=%45%72%72%6f%72' <<< \"\$1\" && ! echo 'gestio vpn clients' | nc -U $SOCK | grep -q '^seg8s2|'" _ "$r"
+r=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' -b "$(sessio "$AUTH")" -H "$ORIGIN" --data-urlencode accio=client_clau --data-urlencode nom=seg8s --data-urlencode "clau_publica=$K8" "$WEB/gestio/gestio_vpn.cgi")
+comprova "VPN: admin sí puede cambiar la clave del cliente" bash -c "grep -q '^303 .*client=seg8s' <<< \"\$1\" && [ \"\$(echo 'gestio vpn clients' | nc -U $SOCK | awk -F'|' '\$1 == \"seg8s\" {print \$3}')\" = '$K8' ]" _ "$r"
+cli gestio vpn client esborrar seg8s >/dev/null 2>&1; cli gestio vpn client esborrar seg8s2 >/dev/null 2>&1
+htpasswd -D "$DVELAZQUEZ/auth/dvelazquez.htpasswd" "$S_USR" >/dev/null 2>&1
 
 ######################################################################
 seccio "9. Reiniciar y detener"

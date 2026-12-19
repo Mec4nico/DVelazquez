@@ -36,7 +36,17 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
 		# Se vuelve a pedir la contraseña: una sesión robada o abierta no basta
 		fnc_web_error "La contraseña de $USUARI_ADMIN no es correcta: no se ha desinstalado nada."
 	else
-		resposta=$(fnc_dvelazquez desinstalar confirmar "$FRASE")
+		# El desinstalador vuelve a comprobar la frase (install/uninstall_dvz --web).
+		# Solo se manda tal cual si son palabras sencillas (letras y cifras separadas
+		# por un espacio: el servicio separa por espacios y el desinstalador las vuelve
+		# a juntar igual). Si no, va codificada %XX como el resto de texto libre
+		# (el desinstalador tendría que decodificarla)
+		if [[ "$FRASE" =~ ^[A-Za-z0-9]+( [A-Za-z0-9]+)*$ ]]; then
+			frase_ordre="$FRASE"
+		else
+			frase_ordre=$(fnc_url "$FRASE")
+		fi
+		resposta=$(fnc_dvelazquez desinstalar confirmar "$frase_ordre")
 		if [[ "$resposta" == OK* ]]; then
 			# La página final sustituye toda la ventana (el menú y los marcos
 			# dejarán de funcionar cuando se borre Apache)
@@ -88,7 +98,7 @@ EOM
 			fnc_web_peu
 			exit 0
 		else
-			fnc_web_error "No se ha podido iniciar la desinstalación: $resposta"
+			fnc_web_error "No se ha podido iniciar la desinstalación: ${resposta:-$MSG_SENSE_RESPOSTA}"
 		fi
 	fi
 fi

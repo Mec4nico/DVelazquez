@@ -30,25 +30,29 @@ ip_xarxa="${IF_XARXA[$iface]}"
 ip_gateway="${IF_GW[$iface]}"
 
 if [ "$REQUEST_METHOD" = "POST" ]; then
-	nom=$(fnc_web_camp nom)
-	ip_xarxa=$(fnc_web_camp ip_xarxa)
-	ip_gateway=$(fnc_web_camp ip_gateway)
-
 	if ! fnc_web_mateix_origen; then
+		# No se vuelve a mostrar nada de lo enviado: el formulario sale con lo guardado
 		ERROR="Petición rechazada: origen no válido."
 	else
-		resposta=$(fnc_dvelazquez lan configurar vlan modificar "$iface" "$nom" "$ip_xarxa" "$ip_gateway" 2>&1)
-		# Los errores de sqlite van a stderr y socat no los devuelve:
-		# se comprueba que los datos guardados sean los pedidos
-		desat=$(fnc_dvelazquez lan configurar vlan mostrar | grep "|${IF_VID[$iface]}|.*|${IF_BR[$iface]}$")
-		if grep -qi "error" <<< "$resposta"; then
-			ERROR="$resposta"
-		elif [ "$desat" != "$nom|${IF_VID[$iface]}|$ip_xarxa|$ip_gateway|${IF_BR[$iface]}" ]; then
-			ERROR="No se ha podido guardar: la red o la puerta de enlace ya las usa otra VLAN."
+		nom=$(fnc_web_camp nom)
+		ip_xarxa=$(fnc_web_camp ip_xarxa)
+		ip_gateway=$(fnc_web_camp ip_gateway)
+		if ! fnc_web_valida_nom "$nom"; then
+			ERROR="Error: nombre no válido. Letras, cifras, _ . - (sin espacios, máximo 32)."
+		elif ! fnc_web_valida_ip_cidr "$ip_xarxa"; then
+			ERROR="Error: red no válida. Formato: 10.0.10.0/24."
+		elif ! fnc_web_valida_ip_cidr "$ip_gateway"; then
+			ERROR="Error: puerta de enlace no válida. Formato: 10.0.10.1/24."
+		elif ! fnc_web_ordre ok lan configurar vlan modificar "$iface" "$nom" "$ip_xarxa" "$ip_gateway"; then
+			ERROR="$ERROR_ORDRE"
 		else
-			resposta=$(fnc_lan_desar_ports_vlan "$iface")
-			if grep -qi "error" <<< "$resposta"; then
-				ERROR="$resposta"
+			# Los errores de sqlite van a stderr y no llegan a la web:
+			# se comprueba que los datos guardados sean los pedidos
+			desat=$(fnc_dvelazquez lan configurar vlan mostrar | grep "|${IF_VID[$iface]}|.*|${IF_BR[$iface]}$")
+			if [ "$desat" != "$nom|${IF_VID[$iface]}|$ip_xarxa|$ip_gateway|${IF_BR[$iface]}" ]; then
+				ERROR="No se ha podido guardar: la red o la puerta de enlace ya las usa otra VLAN."
+			elif ! fnc_lan_desar_ports_vlan "$iface"; then
+				ERROR="$ERROR_ORDRE"
 			else
 				fnc_web_redirigeix "lan_configurar_vlan.cgi?ok=modificada&iface=$iface"
 			fi

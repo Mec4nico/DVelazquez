@@ -4,15 +4,48 @@
 ###  Funciones comunes de las páginas CGI
 ######################################################################
 
-# Socket Unix del servicio dvelazquez_srv (root:www-data 0660)
-DVELAZQUEZ_SOCKET="/run/dvelazquez-srv/ordres.sock"
+# Socket Unix del servicio dvelazquez_srv (root:www-data 0660). Las pruebas
+# pueden cambiarlo desde el entorno (Apache no deja que el navegador lo haga)
+DVELAZQUEZ_SOCKET="${DVELAZQUEZ_SOCKET:-/run/dvelazquez-srv/ordres.sock}"
+MSG_SENSE_RESPOSTA="El servicio de órdenes no responde."
 
 # Envía una orden al servicio dvelazquez_srv y devuelve la respuesta.
-# Los saltos de línea se quitan: una petición = una sola orden
+# Los saltos de línea se quitan: una petición = una sola orden.
+# Si el servicio no responde (socket caído) no escribe nada y devuelve != 0
 fnc_dvelazquez() {
 	local ordre="$*"
 	ordre="${ordre//[$'\r\n']/ }"
-	printf '%s\n' "$ordre" | nc -U "$DVELAZQUEZ_SOCKET"
+	printf '%s\n' "$ordre" | nc -U "$DVELAZQUEZ_SOCKET" 2>/dev/null
+}
+
+# Envía una orden y comprueba la respuesta. $1 lo que se espera:
+#   ok    una línea que empiece por OK
+#   text  cualquier respuesta que no esté vacía
+#   -     nada (la orden puede no escribir nada si va bien)
+# Deja la respuesta en RESPOSTA y devuelve 0 si ha ido bien; si no, deja el
+# motivo en ERROR_ORDRE (el servicio no responde o el error que ha devuelto)
+fnc_web_ordre() {
+	local espera="$1" codi
+	shift
+	ERROR_ORDRE=""
+	RESPOSTA=$(fnc_dvelazquez "$@")
+	codi=$?
+	if [ "$codi" -ne 0 ] && [ -z "$RESPOSTA" ]; then
+		ERROR_ORDRE="$MSG_SENSE_RESPOSTA"
+	elif grep -qi "error" <<< "$RESPOSTA"; then
+		ERROR_ORDRE="$RESPOSTA"
+	elif [ "$espera" = "ok" ] && ! grep -q "^OK" <<< "$RESPOSTA"; then
+		ERROR_ORDRE="${RESPOSTA:-$MSG_SENSE_RESPOSTA}"
+	elif [ "$espera" = "text" ] && [ -z "$(tr -d '[:space:]' <<< "$RESPOSTA")" ]; then
+		ERROR_ORDRE="$MSG_SENSE_RESPOSTA"
+	fi
+	[ -z "$ERROR_ORDRE" ]
+}
+
+# Texto para la URL o para una orden (%XX de cada byte, máximo 900 bytes).
+# -v: sin él, od resume con '*' las líneas repetidas (16 bytes iguales o más)
+fnc_url() {
+	printf '%s' "$1" | head -c 900 | od -An -v -tx1 | tr -d ' \n' | sed 's/../%&/g'
 }
 
 ######################################################################
@@ -64,6 +97,70 @@ fnc_web_mateix_origen() {
 	origen="${origen#*://}"
 	origen="${origen%%/*}"
 	[ "$origen" = "$HTTP_HOST" ]
+}
+
+######################################################################
+###  Validación de los campos (la misma que hace el servicio en
+###  scripts/utils/utils: así un valor con espacios o saltos de línea
+###  nunca se convierte en varios argumentos ni llega a una cabecera)
+######################################################################
+
+WEB_OCTET='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
+WEB_REGEX_IP="^${WEB_OCTET}\\.${WEB_OCTET}\\.${WEB_OCTET}\\.${WEB_OCTET}$"
+WEB_REGEX_IP_CIDR="^${WEB_OCTET}\\.${WEB_OCTET}\\.${WEB_OCTET}\\.${WEB_OCTET}/(3[0-2]|[12]?[0-9])$"
+
+# IPv4 sin máscara (192.168.1.1)
+fnc_web_valida_ip() {
+	[[ "$1" =~ $WEB_REGEX_IP ]]
+}
+
+# IPv4 con máscara CIDR (10.0.1.1/24)
+fnc_web_valida_ip_cidr() {
+	[[ "$1" =~ $WEB_REGEX_IP_CIDR ]]
+}
+
+# Lista de IPv4 separadas por comas (1.1.1.1,8.8.8.8)
+fnc_web_valida_llista_ips() {
+	local ip
+	[[ "$1" =~ ^[0-9.]+(,[0-9.]+)*$ ]] || return 1
+	for ip in ${1//,/ }; do
+		fnc_web_valida_ip "$ip" || return 1
+	done
+}
+
+# VLAN ID 1-4094
+fnc_web_valida_vid() {
+	[[ "$1" =~ ^[1-9][0-9]{0,3}$ ]] && [ "$1" -le 4094 ]
+}
+
+# Bridge de la LAN: br0 ... br99
+fnc_web_valida_bridge() {
+	[[ "$1" =~ ^br(0|[1-9][0-9]?)$ ]]
+}
+
+# Interfaz de bridge <bridge>.<vid> (br0.10, br1.10...)
+fnc_web_valida_iface_bridge() {
+	[[ "$1" == *.* ]] && fnc_web_valida_bridge "${1%%.*}" && fnc_web_valida_vid "${1#*.}"
+}
+
+# Nombre de interfaz de red (como el kernel: máx. 15, sin espacios ni '/')
+fnc_web_valida_iface() {
+	[[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,14}$ ]]
+}
+
+# Nombre (de VLAN...): letras, cifras, _ . - (sin espacios)
+fnc_web_valida_nom() {
+	[[ "$1" =~ ^[A-Za-z0-9_.-]{1,32}$ ]]
+}
+
+# MAC 00:11:22:33:44:55
+fnc_web_valida_mac() {
+	[[ "$1" =~ ^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$ ]]
+}
+
+# Número entero entre $2 y $3 (sin ceros a la izquierda)
+fnc_web_valida_enter() {
+	[[ "$1" =~ ^(0|[1-9][0-9]{0,8})$ ]] && [ "$1" -ge "$2" ] && [ "$1" -le "$3" ]
 }
 
 ######################################################################
@@ -154,8 +251,67 @@ fnc_web_resposta() {
 	elif [ -n "$(tr -d '[:space:]' <<< "$resposta")" ]; then
 		echo "<pre>$(fnc_web_html "$resposta")</pre>"
 	else
-		fnc_web_ok "Hecho."
+		# Las órdenes que se muestran aquí (estado) siempre escriben algo:
+		# sin respuesta es que el servicio no está
+		fnc_web_error "$MSG_SENSE_RESPOSTA"
 	fi
+}
+
+# Redirección (patrón Post/Redirect/Get). Se quitan los caracteres de control:
+# un valor con CR/LF nunca puede añadir cabeceras a la respuesta
+fnc_web_redirigeix() {
+	local url="${1//[[:cntrl:]]/}"
+	echo "Status: 303 See Other"
+	echo "Location: $url"
+	echo ""
+	exit 0
+}
+
+######################################################################
+###  Acciones de un módulo (iniciar, detener, reiniciar)
+######################################################################
+# Solo por POST desde la propia web, y después se redirige (Post/Redirect/Get):
+# un enlace abierto desde otro sitio no hace nada y F5 no repite la acción.
+
+# Ejecuta la acción pedida por POST (campo comand) y redirige a la página con
+# ?fet=<acción>&m=<salida>. Si no se puede, deja el motivo en ACCIO_ERROR.
+#   $1 página  $2 módulo (wan, lan, enrutar)  $3... acciones permitidas
+fnc_web_accio_post() {
+	local pagina="$1" modul="$2" comand sortida
+	shift 2
+	ACCIO_ERROR=""
+	[ "$REQUEST_METHOD" = "POST" ] || return 0
+	fnc_web_llegir_post
+	comand=$(fnc_web_camp comand)
+	if ! fnc_web_mateix_origen; then
+		ACCIO_ERROR="Acción rechazada: origen no válido. Usa los botones de la web."
+	elif ! [[ "$comand" =~ ^[a-z]+$ ]] || [[ " $* " != *" $comand "* ]]; then
+		ACCIO_ERROR="Acción desconocida."
+	else
+		sortida=$(fnc_dvelazquez "$modul" "$comand" 2>&1)
+		fnc_web_redirigeix "$pagina?fet=$comand&m=$(fnc_url "$sortida")"
+	fi
+}
+
+# Acción ya hecha (?fet= tras la redirección): la escribe si es una de $@
+fnc_web_accio_feta() {
+	local fet
+	fet=$(fnc_web_get fet)
+	[[ "$fet" =~ ^[a-z]+$ ]] && [[ " $* " == *" $fet "* ]] && echo "$fet"
+}
+
+# Aviso para los enlaces antiguos (?comand=iniciar por GET): no se hace nada
+fnc_web_accio_get() {
+	local comand
+	comand=$(fnc_web_get comand)
+	[ -n "$comand" ] && [[ " $* " == *" $comand "* ]] || return 0
+	fnc_web_error "Acción rechazada: las acciones solo se aceptan con los botones de la web. No se ha hecho nada."
+}
+
+# Botón que envía una acción por POST (iniciar, detener...) a otra página.
+#   $1 página  $2 acción (campo comand)  $3 texto  $4 clases (btn btn-sm)  $5 target
+fnc_web_boto_accio() {
+	echo "<form class=\"inline\" method=\"post\" action=\"$(fnc_web_html "$1")\"${5:+ target=\"$(fnc_web_html "$5")\"}><input type=\"hidden\" name=\"comand\" value=\"$(fnc_web_html "$2")\"><button class=\"${4:-btn btn-sm}\">$(fnc_web_html "$3")</button></form>"
 }
 
 ######################################################################

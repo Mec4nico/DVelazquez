@@ -8,10 +8,7 @@ source ../../scripts/utils/web_lan
 
 ERROR=""
 
-# Texto para la URL (%XX de cada byte)
-fnc_url() {
-	printf '%s' "$1" | head -c 900 | od -An -tx1 | tr -d ' \n' | sed 's/../%&/g'
-}
+# fnc_url (texto %XX para la URL o una orden) está en web_comu
 
 fnc_trafic_resposta() {
 	local m e

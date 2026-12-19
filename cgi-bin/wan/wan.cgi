@@ -2,15 +2,17 @@
 
 source ../../scripts/utils/web_comu
 
-fnc_web_capcalera "WAN"
+ACCIONS="iniciar aturar"
 
-comand=$(fnc_web_get comand)
-# Las acciones (iniciar/detener...) solo desde la propia web: un enlace
-# abierto desde otro sitio (correo, chat) no lleva el origen y se rechaza (CSRF)
-if [ -n "$comand" ] && ! fnc_web_mateix_origen; then
-	fnc_web_error "Acción rechazada: origen no válido. Usa los botones de la web."
-	comand=""
-fi
+# Las acciones (iniciar/detener) solo por POST desde la propia web y después
+# se redirige aquí (?fet=...): un enlace abierto desde otro sitio (correo,
+# chat) no hace nada (CSRF) y F5 no repite la acción
+fnc_web_accio_post wan.cgi wan $ACCIONS
+
+fnc_web_capcalera "WAN"
+[ -n "$ACCIO_ERROR" ] && fnc_web_error "$ACCIO_ERROR"
+fnc_web_accio_get $ACCIONS
+comand=$(fnc_web_accio_feta $ACCIONS)
 
 # Resumen de la configuración y de la dirección actual de la WAN
 fnc_resum_wan() {
@@ -35,7 +37,7 @@ case $comand in
 iniciar|aturar)
 	[ "$comand" = "aturar" ] && txt_accio="Detener" || txt_accio="Iniciar"
 	fnc_web_titol "WAN · $txt_accio" "Resultado de la acción"
-	sortida=$(fnc_dvelazquez wan "$comand")
+	sortida=$(fnc_web_get m)
 	fnc_web_resposta "$(fnc_dvelazquez wan estat)"
 	[ -n "$sortida" ] && echo "<h3>Salida</h3><pre>$(fnc_web_html "$sortida")</pre>"
 	;;

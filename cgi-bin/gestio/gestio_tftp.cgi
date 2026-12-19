@@ -9,10 +9,7 @@ source ../../scripts/utils/web_lan
 ERROR=""
 MISSATGE=""
 
-# Texto para la URL (%XX de cada byte)
-fnc_url() {
-	printf '%s' "$1" | head -c 900 | od -An -tx1 | tr -d ' \n' | sed 's/../%&/g'
-}
+# fnc_url (texto %XX para la URL o una orden) está en web_comu
 
 # Respuesta de una orden: se vuelve a la página por GET (al recargar no se
 # repite la acción) con las líneas OK como mensaje y las de error como error.
@@ -138,7 +135,7 @@ echo "<div class=\"card\"><div class=\"card-head\"><h3>Servidor TFTP</h3>$badge<
 if [ "${E[instalat]}" != 1 ]; then
 	echo "<div class=\"msg-error\">Falta el servidor TFTP (paquete <span class=\"mono\">tftpd-hpa</span>). Instálalo con <span class=\"mono\">sudo apt install tftpd-hpa</span> o vuelve a ejecutar el instalador de DVelázquez.</div>"
 elif [ "${C[actiu]}" = 1 ] && [ "${E[admin]}" != 1 ]; then
-	echo "<div class=\"msg-avis\">El TFTP está activado, pero la LAN está detenida: arrancará al iniciarla (escucha en la VLAN Admin). <a class=\"btn btn-sm\" href=\"/dvelazquez/lan/lan.cgi?comand=iniciar\">Iniciar la LAN</a></div>"
+	echo "<div class=\"msg-avis\">El TFTP está activado, pero la LAN está detenida: arrancará al iniciarla (escucha en la VLAN Admin). $(fnc_web_boto_accio /dvelazquez/lan/lan.cgi iniciar "Iniciar la LAN")</div>"
 elif [ "${C[actiu]}" = 1 ] && [ "${E[actiu]}" != 1 ]; then
 	echo "<div class=\"msg-avis\">El TFTP está activado pero no está en marcha: revisa el registro de abajo y pulsa <b>Reiniciar servidor</b>.</div>"
 fi

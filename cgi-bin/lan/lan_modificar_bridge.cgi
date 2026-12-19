@@ -12,7 +12,8 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
 	iface=$(fnc_web_camp interface)
 fi
 
-if [ -z "${PORT_NUM[$iface]}" ] || [ "${PORT_ROL[$iface]}" != "lan" ]; then
+# El puerto debe ser uno de los que devuelve el servicio (nombre validado)
+if ! fnc_web_valida_iface "$iface" || [ -z "${PORT_NUM[$iface]}" ] || [ "${PORT_ROL[$iface]}" != "lan" ]; then
 	fnc_web_capcalera "Puerto"
 	fnc_web_titol "Puerto"
 	fnc_web_error "El puerto indicado no existe o no es un puerto LAN."
@@ -37,6 +38,12 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
 	else
 		bridge=$(fnc_web_camp bridge)
 		[ -z "$bridge" ] && bridge="$br_port"
+	fi
+	if [ -n "$ERROR" ]; then
+		:
+	elif ! fnc_web_valida_bridge "$bridge"; then
+		ERROR="Error: bridge no válido. Debe ser br0 ... br99."
+	else
 		untag=0
 		tags=()
 		for fila in "${FILES[@]}"; do
@@ -51,11 +58,10 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
 			esac
 		done
 		llista=$(IFS=,; echo "${tags[*]}")
-		resposta=$(fnc_dvelazquez lan configurar bridge establir "$iface" "$untag" "${llista:-0}" "$bridge")
-		if grep -qi "error" <<< "$resposta"; then
-			ERROR="$resposta"
-		else
+		if fnc_web_ordre ok lan configurar bridge establir "$iface" "$untag" "${llista:-0}" "$bridge"; then
 			fnc_web_redirigeix "lan_configurar_bridge.cgi?ok=port&interface=$iface"
+		else
+			ERROR="$ERROR_ORDRE"
 		fi
 	fi
 fi

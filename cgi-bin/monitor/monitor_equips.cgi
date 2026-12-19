@@ -9,10 +9,7 @@ source ../../scripts/utils/web_lan
 ERROR=""
 REGEX_MAC='^[0-9a-f]{2}(:[0-9a-f]{2}){5}$'
 
-# Texto para la URL o el CLI (%XX de cada byte)
-fnc_url() {
-	printf '%s' "$1" | head -c 900 | od -An -v -tx1 | tr -d ' \n' | sed 's/../%&/g'
-}
+# fnc_url (texto %XX para la URL o una orden) está en web_comu
 
 # Filtros (validados): VLAN, estado (online / offline), solo nuevos y búsqueda
 fnc_filtres() {

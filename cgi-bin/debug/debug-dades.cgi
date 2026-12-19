@@ -7,6 +7,16 @@
 
 source ../../scripts/utils/web_comu
 
+# Lleva todo lo que se ejecuta (y lo que se ha escrito): solo la cuenta admin
+# (Apache también lo restringe: <LocationMatch ...debug/> Require user admin)
+if [ "$REMOTE_USER" != admin ]; then
+	echo "Status: 403 Forbidden"
+	echo "Content-type: text/plain; charset=utf-8"
+	echo ""
+	echo "Solo la cuenta admin"
+	exit 0
+fi
+
 n=$(fnc_web_get n)
 [[ "$n" =~ ^[1-9][0-9]{0,4}$ ]] && [ "$n" -le 20000 ] || n=500
 veure=$(fnc_web_get veure)

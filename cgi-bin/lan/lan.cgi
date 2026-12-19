@@ -2,25 +2,27 @@
 
 source ../../scripts/utils/web_lan
 
+ACCIONS="iniciar aturar reiniciar"
+
+# Las acciones (iniciar/detener...) solo por POST desde la propia web y
+# después se redirige aquí (?fet=...): un enlace abierto desde otro sitio
+# (correo, chat) no hace nada (CSRF) y F5 no repite la acción
+fnc_web_accio_post lan.cgi lan $ACCIONS
+
 fnc_web_capcalera "LAN"
+[ -n "$ACCIO_ERROR" ] && fnc_web_error "$ACCIO_ERROR"
+fnc_web_accio_get $ACCIONS
 
-comand=$(fnc_web_get comand)
-# Las acciones (iniciar/detener...) solo desde la propia web: un enlace
-# abierto desde otro sitio (correo, chat) no lleva el origen y se rechaza (CSRF)
-if [ -n "$comand" ] && ! fnc_web_mateix_origen; then
-	fnc_web_error "Acción rechazada: origen no válido. Usa los botones de la web."
-	comand=""
-fi
-
-case $comand in
+fet=$(fnc_web_accio_feta $ACCIONS)
+case $fet in
 iniciar|aturar|reiniciar)
-	case $comand in
+	case $fet in
 	iniciar) txt_comand="Iniciar" ;;
 	aturar) txt_comand="Detener" ;;
 	*) txt_comand="Reiniciar" ;;
 	esac
 	fnc_web_titol "LAN · $txt_comand" "Resultado de la acción"
-	sortida=$(fnc_dvelazquez lan "$comand" 2>&1)
+	sortida=$(fnc_web_get m)
 	estat=$(fnc_dvelazquez lan estat)
 	fnc_web_resposta "$(head -n 1 <<< "$estat")"
 	[ -n "$sortida" ] && echo "<h3>Salida</h3><pre>$(fnc_web_html "$sortida")</pre>"
