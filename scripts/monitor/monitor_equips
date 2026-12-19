@@ -31,6 +31,13 @@
 # Va con la LAN: al iniciarla arranca un temporizador (dvelazquez-equips.timer)
 # que recoge cada EQUIPS_INTERVAL segundos; al pararla se para.
 #
+# Inundación de MAC (macof y similares: miles de MAC inventadas): como mucho
+# EQUIPS_MAX_NOUS_VLAN equipos nuevos por VLAN y EQUIPS_MAX_NOUS en total en
+# cada recogida, y nunca más de EQUIPS_MAX_TOTAL en el inventario. Por encima,
+# los nuevos no se añaden y sale un solo evento por VLAN («Posible inundación
+# de MAC en ...», como mucho cada EQUIPS_AVIS_INUNDACIO segundos). Los equipos
+# sin aprobar que no se ven en N días (caducitat, de fábrica 30) se borran.
+#
 # Órdenes (monitor equips ...):
 #   mostrar [nous]                 mac|ip|vlan|port|nom|fabricant|primer|darrer|online|aprovat|etiqueta
 #                                  (ip, vlan y port pueden ser listas separadas por comas)
@@ -39,6 +46,7 @@
 #   oblidar <mac>                  lo borra del inventario (si vuelve, sale como nuevo)
 #   etiqueta <mac> [<texto %XX>]   pone (o quita, sin texto) la etiqueta
 #   estat                          clave|valor del estado
+#   caducitat [<días>]             días sin verlo tras los que se borra un equipo sin aprobar (0 = nunca)
 #   aplicar                        arranca el temporizador si la LAN está en marcha
 #   aturar                         para el temporizador
 
@@ -50,6 +58,11 @@ EQUIPS_ONLINE=150                     # visto hace menos de esto = en línea
 EQUIPS_BLOQUEIG="${EQUIPS_BLOQUEIG:-/run/dvelazquez/equips.lock}"
 EQUIPS_LEASES="${EQUIPS_LEASES:-/var/lib/dvelazquez/dhcp.leases}"
 EQUIPS_ETIQUETA_MAX=64                # caracteres
+EQUIPS_MAX_NOUS_VLAN=32               # equipos nuevos por VLAN en una recogida (más = inundación)
+EQUIPS_MAX_NOUS=64                    # equipos nuevos en total en una recogida
+EQUIPS_MAX_TOTAL=5000                 # equipos en el inventario
+EQUIPS_AVIS_INUNDACIO=1800            # como mucho un aviso de inundación por VLAN cada 30 min
+EQUIPS_CADUCITAT=30                   # días (de fábrica) sin verlo para borrar un equipo sin aprobar
 
 source "$DIR_SCRIPTS/utils/esdeveniments"
 
@@ -193,6 +206,14 @@ fnc_equips_afegeix() {
 	if [[ ",$llista," == *",$e,"* ]]; then echo "$llista"; else echo "${llista:+$llista,}$e"; fi
 }
 
+# Lo mismo sobre una variable (p. ej. "E_PORT[$mac]"), sin abrir otro proceso:
+# con una inundación de MAC se llama miles de veces
+fnc_equips_afegeix_a() {
+	local -n _ll="$1"
+	[ -n "$2" ] || return 0
+	[[ ",$_ll," == *",$2,"* ]] || _ll="${_ll:+$_ll,}$2"
+}
+
 ######################################################################
 ###  Fabricante (OUI)
 ######################################################################
@@ -205,27 +226,70 @@ fnc_equips_font_oui() {
 	else echo taula; fi
 }
 
-fnc_equips_fabricant() {
-	local mac="${1,,}" pre nom=""
-	fnc_equips_valida_mac "$mac" || return 0
-	# Bit «administrada localmente»: MAC aleatoria (privacidad de móviles y
-	# portátiles), de una máquina virtual o de un contenedor
-	if (( (16#${mac:0:2} & 2) != 0 )); then
-		echo "MAC local o aleatoria"
-		return 0
-	fi
-	pre=${mac//:/}
-	pre=${pre:0:6}
-	pre=${pre^^}
-	case "$(fnc_equips_font_oui)" in
-	ieee-data) nom=$(grep -m1 -i "^${pre:0:2}-${pre:2:2}-${pre:4:2}[[:space:]]" "$EQUIPS_OUI_IEEE" | sed 's/^.*(hex)[[:space:]]*//') ;;
-	nmap) nom=$(grep -m1 -i "^$pre " "$EQUIPS_OUI_NMAP" | cut -d' ' -f2-) ;;
-	wireshark) nom=$(grep -m1 -i "^${pre:0:2}:${pre:2:2}:${pre:4:2}[[:space:]]" "$EQUIPS_OUI_WS" | awk -F'\t' '{print ($3 != "" ? $3 : $2)}') ;;
+# Fabricante de varias MAC de una vez (una MAC por línea en la entrada):
+# escribe «mac|fabricante». Una sola pasada por la lista del IEEE (no un grep
+# por MAC). Bit «administrada localmente»: MAC aleatoria (privacidad de móviles
+# y portátiles), de una máquina virtual o de un contenedor
+fnc_equips_fabricants() {
+	local font fitxer=/dev/null tmp
+	tmp=$(mktemp) || return 0
+	{
+		sed 's/^/M /'
+		printf '%s\n' "$EQUIPS_OUI_TAULA" | sed '/^$/d; s/^/T /'
+	} > "$tmp"
+	font=$(fnc_equips_font_oui)
+	case "$font" in
+	ieee-data) fitxer=$EQUIPS_OUI_IEEE ;;
+	nmap) fitxer=$EQUIPS_OUI_NMAP ;;
+	wireshark) fitxer=$EQUIPS_OUI_WS ;;
 	esac
-	[ -n "$nom" ] || nom=$(grep -m1 "^$pre|" <<< "$EQUIPS_OUI_TAULA" | cut -d'|' -f2)
-	# Sin | ni caracteres raros (se guarda y se enseña tal cual)
-	nom=$(printf '%s' "$nom" | LC_ALL=C tr -cd '[:print:]' | tr -d '|' | cut -c1-48)
-	echo "${nom% }"
+	LC_ALL=C awk -v font="$font" -v primer="$tmp" '
+		# Sin | ni caracteres raros (se guarda y se enseña tal cual)
+		function neteja(s) { gsub(/[^[:print:]]/, "", s); gsub(/\|/, "", s); s = substr(s, 1, 48); sub(/ +$/, "", s); return s }
+		FILENAME == primer {
+			if ($1 == "M") {
+				m = tolower($2)
+				if (m !~ /^[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]$/) next
+				n++; mac[n] = m
+				p = toupper(substr(m, 1, 2) substr(m, 4, 2) substr(m, 7, 2)); pre[n] = p; cal[p] = 1
+			} else if ($1 == "T") {
+				s = substr($0, 3); k = index(s, "|")
+				if (k > 0 && !(substr(s, 1, k - 1) in taula)) taula[substr(s, 1, k - 1)] = substr(s, k + 1)
+			}
+			next
+		}
+		font == "ieee-data" {
+			if (index($0, "(hex)") == 0) next
+			p = toupper($1); gsub(/-/, "", p)
+			if ((p in cal) && !(p in nom)) { s = $0; sub(/^.*\(hex\)[ \t]*/, "", s); nom[p] = s }
+			next
+		}
+		font == "nmap" {
+			p = toupper($1)
+			if ((p in cal) && !(p in nom)) { s = $0; sub(/^[^ ]+ /, "", s); nom[p] = s }
+			next
+		}
+		font == "wireshark" {
+			split($0, f, "\t"); p = toupper(f[1]); gsub(/:/, "", p)
+			if (length(p) == 6 && (p in cal) && !(p in nom)) nom[p] = (f[3] != "" ? f[3] : f[2])
+			next
+		}
+		END {
+			for (i = 1; i <= n; i++) {
+				d = index("0123456789abcdef", substr(mac[i], 2, 1)) - 1
+				if (int(d / 2) % 2 == 1) { print mac[i] "|MAC local o aleatoria"; continue }
+				p = pre[i]; s = (p in nom) ? neteja(nom[p]) : ""
+				if (s == "" && (p in taula)) s = neteja(taula[p])
+				print mac[i] "|" s
+			}
+		}' "$tmp" "$fitxer"
+	rm -f "$tmp"
+}
+
+fnc_equips_fabricant() {
+	local mac="${1,,}"
+	fnc_equips_valida_mac "$mac" || return 0
+	printf '%s\n' "$mac" | fnc_equips_fabricants | cut -d'|' -f2-
 }
 
 ######################################################################
@@ -281,9 +345,9 @@ fnc_equips_llegir_fonts() {
 		[[ "$master" =~ ^br[0-9]{1,2}$ ]] || continue
 		fnc_equips_valida_port "$port" && [ "$port" != "$master" ] || continue
 		E_PRESENT[$mac]=1
-		E_PORT[$mac]=$(fnc_equips_afegeix "${E_PORT[$mac]}" "$port")
+		fnc_equips_afegeix_a "E_PORT[$mac]" "$port"
 		if [[ "$vlan" =~ ^[1-9][0-9]{0,3}$ ]]; then
-			E_VLANS[$mac]=$(fnc_equips_afegeix "${E_VLANS[$mac]}" "$master.$vlan")
+			fnc_equips_afegeix_a "E_VLANS[$mac]" "$master.$vlan"
 		fi
 	done < <(fnc_equips_font_fdb)
 
@@ -306,8 +370,8 @@ fnc_equips_llegir_fonts() {
 		STALE | NOARP) ;;
 		*) continue ;;
 		esac
-		ip_neigh[$mac]=$(fnc_equips_afegeix "${ip_neigh[$mac]}" "$ip")
-		vlan_neigh[$mac]=$(fnc_equips_afegeix "${vlan_neigh[$mac]}" "$dev")
+		fnc_equips_afegeix_a "ip_neigh[$mac]" "$ip"
+		fnc_equips_afegeix_a "vlan_neigh[$mac]" "$dev"
 	done < <(fnc_equips_font_neigh)
 
 	# Concesiones del DHCP: "caduca mac ip nombre id"
@@ -343,12 +407,49 @@ fnc_equips_text_vlans() {
 	echo "${t:-VLAN desconocida}"
 }
 
+# Días sin verlo tras los que se borra un equipo sin aprobar (0 = nunca)
+fnc_equips_dies_caducitat() {
+	local d
+	d=$(fnc_equips_meta caducitat)
+	[[ "$d" =~ ^[0-9]{1,4}$ ]] || d=$EQUIPS_CADUCITAT
+	echo "$((10#$d))"
+}
+
+# caducitat [<días>]
+fnc_equips_caducitat() {
+	fnc_equips_bd
+	if [ -z "$1" ]; then
+		echo "caducitat|$(fnc_equips_dies_caducitat)"
+		return 0
+	fi
+	[[ "$1" =~ ^[0-9]{1,4}$ ]] && [ "$((10#$1))" -le 3650 ] || { echo "Error: días no válidos (0 = nunca, hasta 3650)"; return 1; }
+	fnc_equips_sql "INSERT OR REPLACE INTO meta (clau, valor) VALUES ('caducitat', '$((10#$1))');"
+	if [ "$((10#$1))" = 0 ]; then
+		echo "OK Los equipos sin aprobar no se borran nunca"
+	else
+		echo "OK Los equipos sin aprobar que no se vean en $((10#$1)) día(s) se borran del inventario"
+	fi
+}
+
+# Aviso de inundación de MAC en una VLAN ($1; ? = sin VLAN), $2 equipos
+# nuevos. Como mucho uno por VLAN cada EQUIPS_AVIS_INUNDACIO segundos
+fnc_equips_avis_inundacio() {
+	local vk="$1" n="$2" ara clau t
+	ara=$(date +%s)
+	clau="inundacio:$vk"
+	t=$(fnc_equips_meta "$clau")
+	[[ "$t" =~ ^[0-9]+$ ]] && [ $((ara - t)) -lt "$EQUIPS_AVIS_INUNDACIO" ] && return 0
+	fnc_equips_sql "INSERT OR REPLACE INTO meta (clau, valor) VALUES ('$clau', '$ara');"
+	if [ "$vk" = "?" ]; then t="una VLAN desconocida"; else t=$(fnc_equips_text_vlans "$vk"); fi
+	fnc_esdeveniment equips avis "Posible inundación de MAC en $t: $n equipos nuevos en una recogida (más de $EQUIPS_MAX_NOUS_VLAN por VLAN o $EQUIPS_MAX_NOUS en total): no se añaden al inventario"
+}
+
 # recollir [auto]
 fnc_equips_recollir() {
 	local mode="$1" ara mac sql="" nous=0 vistos=0 inicial=0 v vistes nou_v nom_v etq
-	local ip vlan port nom fab
-	local -A ant_aprovat=() ant_vistes=() ant_etiqueta=()
-	local -a esdev=()
+	local ip vlan port nom fab vk total max dies caducats=0 fora=0
+	local -A ant_aprovat=() ant_vistes=() ant_etiqueta=() n_vlan=() inunda=() n_fora=() fabs=()
+	local -a esdev=() candidats=()
 	declare -gA VLAN_NOM=()
 
 	if ! fnc_equips_lan_activa; then
@@ -362,6 +463,11 @@ fnc_equips_recollir() {
 	flock -w 20 7 || { echo "Error: ya hay una recogida en curso"; return 1; }
 
 	ara=$(date +%s)
+	# Equipos sin aprobar que hace días que no se ven: fuera
+	dies=$(fnc_equips_dies_caducitat)
+	if [ "$dies" -gt 0 ]; then
+		caducats=$(fnc_equips_sql "DELETE FROM equip WHERE aprovat = 0 AND darrer < $((ara - dies * 86400)); SELECT changes();")
+	fi
 	fnc_equips_llegir_fonts
 	while IFS='|' read -r v nom_v; do
 		fnc_equips_valida_iface "$v" && VLAN_NOM[$v]=$nom_v
@@ -373,17 +479,36 @@ fnc_equips_recollir() {
 	done < <(fnc_equips_sql "SELECT mac, aprovat, vlans_vistes, etiqueta FROM equip;")
 	[ -z "$(fnc_equips_meta inicialitzat)" ] && inicial=1
 
+	# Equipos nuevos por VLAN (la primera en la que se ven; ? = sin VLAN). Con
+	# más de EQUIPS_MAX_NOUS_VLAN en una VLAN es una inundación de MAC: no se
+	# añade ninguno de esa VLAN (salvo en la primera recogida, inventario vacío)
+	for mac in "${!E_PRESENT[@]}"; do
+		[ -n "${ant_aprovat[$mac]}" ] && continue
+		vk=${E_VLANS[$mac]%%,*}; vk=${vk:-?}
+		n_vlan[$vk]=$(( ${n_vlan[$vk]:-0} + 1 ))
+	done
+	if [ "$inicial" != 1 ]; then
+		for vk in "${!n_vlan[@]}"; do
+			[ "${n_vlan[$vk]}" -gt "$EQUIPS_MAX_NOUS_VLAN" ] && inunda[$vk]=1
+		done
+	fi
+	# Cuántos nuevos caben en esta recogida
+	total=$(fnc_equips_sql "SELECT COUNT(*) FROM equip;")
+	max=$((EQUIPS_MAX_TOTAL - ${total:-0}))
+	[ "$inicial" != 1 ] && [ "$max" -gt "$EQUIPS_MAX_NOUS" ] && max=$EQUIPS_MAX_NOUS
+
 	for mac in "${!E_PRESENT[@]}"; do
 		vistos=$((vistos + 1))
 		ip=${E_IPS[$mac]}; vlan=${E_VLANS[$mac]}; port=${E_PORT[$mac]}; nom=${E_NOM[$mac]}
 		if [ -z "${ant_aprovat[$mac]}" ]; then
-			# Equipo nuevo
-			nous=$((nous + 1))
-			fab=$(fnc_equips_fabricant "$mac")
-			sql+="INSERT OR IGNORE INTO equip (mac, ip, vlan, port, nom, fabricant, primer, darrer, vlans_vistes)
-				VALUES ('$mac', '$ip', '$vlan', '$port', '$nom', $(fnc_equips_sql_text "$fab"), $ara, $ara, '$vlan');
-"
-			esdev+=("Equipo nuevo en $(fnc_equips_text_vlans "$vlan"): $mac${fab:+ ($fab)}${ip:+, IP $ip}${port:+, puerto $port}${nom:+, nombre $nom}")
+			# Equipo nuevo (si cabe)
+			vk=${vlan%%,*}; vk=${vk:-?}
+			if [ -n "${inunda[$vk]}" ] || [ "${#candidats[@]}" -ge "$max" ]; then
+				n_fora[$vk]=$(( ${n_fora[$vk]:-0} + 1 ))
+				fora=$((fora + 1))
+				continue
+			fi
+			candidats+=("$mac")
 		else
 			vistes=${ant_vistes[$mac]}
 			nou_v=""
@@ -405,6 +530,20 @@ fnc_equips_recollir() {
 "
 		fi
 	done
+	# Fabricantes de los nuevos: una sola pasada por la lista
+	if [ "${#candidats[@]}" -gt 0 ]; then
+		while IFS='|' read -r mac fab; do
+			[ -n "$mac" ] && fabs[$mac]=$fab
+		done < <(printf '%s\n' "${candidats[@]}" | fnc_equips_fabricants)
+	fi
+	for mac in "${candidats[@]}"; do
+		nous=$((nous + 1))
+		ip=${E_IPS[$mac]}; vlan=${E_VLANS[$mac]}; port=${E_PORT[$mac]}; nom=${E_NOM[$mac]}; fab=${fabs[$mac]}
+		sql+="INSERT OR IGNORE INTO equip (mac, ip, vlan, port, nom, fabricant, primer, darrer, vlans_vistes)
+			VALUES ('$mac', '$ip', '$vlan', '$port', '$nom', $(fnc_equips_sql_text "$fab"), $ara, $ara, '$vlan');
+"
+		esdev+=("Equipo nuevo en $(fnc_equips_text_vlans "$vlan"): $mac${fab:+ ($fab)}${ip:+, IP $ip}${port:+, puerto $port}${nom:+, nombre $nom}")
+	done
 	fnc_equips_sql "BEGIN;
 $sql
 INSERT OR REPLACE INTO meta (clau, valor) VALUES ('darrera', '$ara');
@@ -420,12 +559,17 @@ COMMIT;" || { echo "Error: no se ha podido guardar el inventario"; return 1; }
 			fnc_esdeveniment equips avis "$v"
 		done
 	fi
+	# Inundación de MAC: un solo aviso por VLAN (con el total de nuevos)
+	for vk in "${!n_fora[@]}"; do
+		fnc_equips_avis_inundacio "$vk" "${n_vlan[$vk]}"
+	done
 
 	if [ "$mode" = auto ]; then
 		[ "$nous" -gt 0 ] && echo "Equipos nuevos: $nous"
+		[ "$fora" -gt 0 ] && echo "Posible inundación de MAC: $fora equipo(s) nuevo(s) sin añadir"
 		return 0
 	fi
-	echo "OK Recogida: $vistos equipo(s) en la red, $nous nuevo(s)"
+	echo "OK Recogida: $vistos equipo(s) en la red, $nous nuevo(s)$([ "$fora" -gt 0 ] && echo ", $fora sin añadir (posible inundación de MAC)")$([ "${caducats:-0}" -gt 0 ] && echo ", $caducats sin aprobar borrado(s) por no verse en $dies día(s)")"
 }
 
 ######################################################################
@@ -461,6 +605,7 @@ fnc_equips_estat() {
 	echo "darrera|$(fnc_equips_meta darrera)"
 	echo "interval|$EQUIPS_INTERVAL"
 	echo "fabricants|$(fnc_equips_font_oui)"
+	echo "caducitat|$(fnc_equips_dies_caducitat)"
 }
 
 ######################################################################
@@ -579,8 +724,9 @@ fnc_monitor_equips() {
 	oblidar) fnc_equips_oblidar "$@" ;;
 	etiqueta) fnc_equips_etiqueta "$@" ;;
 	estat) fnc_equips_estat ;;
+	caducitat) fnc_equips_caducitat "$@" ;;
 	aplicar) fnc_equips_aplicar ;;
 	aturar) fnc_equips_aturar ;;
-	*) echo "Error: opción desconocida, falta [ mostrar | recollir | aprovar | oblidar | etiqueta | estat | aplicar | aturar ]" ;;
+	*) echo "Error: opción desconocida, falta [ mostrar | recollir | aprovar | oblidar | etiqueta | estat | caducitat | aplicar | aturar ]" ;;
 	esac
 }

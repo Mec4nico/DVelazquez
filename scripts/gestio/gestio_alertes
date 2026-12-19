@@ -817,6 +817,8 @@ fnc_alertes_classifica() {
 		elif [[ "$text" == "Equipo aprobado "* ]] && [[ "$text" == *" visto en otra VLAN"* ]]; then tipus=equip_vlan
 		fi
 		[[ "${text,,}" =~ ([0-9a-f]{2}(:[0-9a-f]{2}){5}) ]] && clau=${BASH_REMATCH[1]}
+		# Inundación de MAC (un aviso por VLAN): como un equipo nuevo, sin repetir por VLAN
+		[[ "$text" == "Posible inundación de MAC en "* ]] && { tipus=equip_nou; clau="inundacio:${text%%:*}"; }
 		;;
 	vigila)
 		case "$text" in
@@ -1393,6 +1395,38 @@ fnc_alertes_retalla() {
 ###  Una ronda
 ######################################################################
 
+# Lo que toca la cola, los pendientes o los destinatarios fuera de la ronda
+# (resumen diario, vaciar la cola, activar, destinatarios) va con el mismo
+# bloqueo que la ronda: si no, la ronda reescribiría la cola al acabar y se
+# perdería lo añadido (o volvería lo borrado) mientras enviaba
+fnc_alertes_amb_bloqueig() {
+	local rc
+	mkdir -p "${ALERTES_BLOQUEIG%/*}"
+	exec 5> "$ALERTES_BLOQUEIG"
+	if ! flock -w 90 5; then
+		exec 5>&-
+		echo "Error: hay una ronda de envío en curso: vuelve a intentarlo en un momento"
+		return 1
+	fi
+	"$@"
+	rc=$?
+	exec 5>&-
+	return $rc
+}
+
+fnc_alertes_diari_ordre() {
+	fnc_alertes_llegir_conf
+	fnc_alertes_falta | grep -q . && { echo "Error: $(fnc_alertes_falta)"; return 1; }
+	mkdir -p "$ALERTES_DIR"
+	fnc_alertes_diari
+	echo "OK Resumen diario en la cola: sale en la próxima comprobación"
+}
+
+fnc_alertes_cua_buidar() {
+	rm -f "$AL_F_CUA" "$AL_F_CUA.tmp" "$AL_F_SENSE" "$AL_F_ESPERA"
+	echo "OK Cola de envío vaciada"
+}
+
 fnc_alertes_processar() {
 	local mode="$1"
 	fnc_alertes_llegir_conf
@@ -1504,27 +1538,20 @@ fnc_gestio_alertes() {
 	mostrar) fnc_alertes_mostrar ;;
 	guardar) fnc_alertes_guardar "$@" ;;
 	token) fnc_alertes_token "$@" ;;
-	destinatari) fnc_alertes_destinatari "$@" ;;
+	destinatari) fnc_alertes_amb_bloqueig fnc_alertes_destinatari "$@" ;;
 	buscar) fnc_alertes_buscar ;;
 	comprovar) fnc_alertes_comprovar ;;
 	provar) fnc_alertes_provar ;;
-	diari)
-		fnc_alertes_llegir_conf
-		fnc_alertes_falta | grep -q . && { echo "Error: $(fnc_alertes_falta)"; return 1; }
-		mkdir -p "$ALERTES_DIR"
-		fnc_alertes_diari
-		echo "OK Resumen diario en la cola: sale en la próxima comprobación"
-		;;
-	activar) fnc_alertes_activar 1 ;;
-	desactivar) fnc_alertes_activar 0 ;;
+	diari) fnc_alertes_amb_bloqueig fnc_alertes_diari_ordre ;;
+	activar) fnc_alertes_amb_bloqueig fnc_alertes_activar 1 ;;
+	desactivar) fnc_alertes_amb_bloqueig fnc_alertes_activar 0 ;;
 	aplicar) fnc_alertes_aplicar ;;
 	aturar) fnc_alertes_aturar ;;
 	estat) fnc_alertes_estat ;;
 	historial) fnc_alertes_historial "$@" ;;
 	cua)
 		[ "$1" = buidar ] || { echo "Error: falta [ buidar ]"; return 1; }
-		rm -f "$AL_F_CUA" "$AL_F_SENSE" "$AL_F_ESPERA"
-		echo "OK Cola de envío vaciada"
+		fnc_alertes_amb_bloqueig fnc_alertes_cua_buidar
 		;;
 	processar) fnc_alertes_processar "$@" ;;
 	esdeveniment) fnc_alertes_esdeveniment "$@" ;;

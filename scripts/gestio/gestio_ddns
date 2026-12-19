@@ -22,6 +22,9 @@
 # La configuración está en ddns.conf (se lee sin ejecutarlo; Guardar Config y
 # paquete del TFTP). El token / contraseña se guarda aparte en
 # /etc/dvelazquez/ddns/token (solo root): no va en el paquete ni en el DEBUG-LOG.
+# Junto a él, /etc/dvelazquez/ddns/desti guarda a quién pertenece
+# (proveedor|servidor|usuario): si ddns.conf apunta a otro sitio (paquete
+# importado, archivo editado a mano), el token no se manda.
 #
 # Órdenes (gestio ddns ...):
 #   mostrar                        clave|valor (token|1 si hay token, nunca el valor)
@@ -39,6 +42,7 @@ source "$DIR_SCRIPTS/utils/esdeveniments"
 DDNS_CONF="$DIR_SCRIPTS/gestio/ddns.conf"
 DDNS_DIR_SECRET="${DDNS_DIR_SECRET:-/etc/dvelazquez/ddns}"
 DDNS_TOKEN="$DDNS_DIR_SECRET/token"
+DDNS_DESTI="$DDNS_DIR_SECRET/desti"            # proveedor|servidor|usuario del token
 DDNS_DIR_DADES="/var/lib/dvelazquez/ddns"
 DDNS_DARRERA="$DDNS_DIR_DADES/darrera"          # fecha|ok/error|IP|mensaje
 DDNS_DARRERA_OK="$DDNS_DIR_DADES/darrera_ok"    # fecha|IP de la última actualización correcta
@@ -159,6 +163,28 @@ fnc_ddns_te_token() {
 	[ -s "$DDNS_TOKEN" ]
 }
 
+# A quién se manda el token con la configuración actual: proveedor|servidor|usuario
+# (DuckDNS: siempre el mismo servidor y sin usuario)
+fnc_ddns_desti_actual() {
+	if [ "${DDNS[PROVEIDOR]}" = duckdns ]; then
+		echo "duckdns||"
+	else
+		echo "${DDNS[PROVEIDOR]}|${DDNS[SERVIDOR]}|${DDNS[USUARI]}"
+	fi
+}
+
+# A quién pertenece el token guardado (vacío si no se sabe)
+fnc_ddns_desti_token() {
+	[ -f "$DDNS_DESTI" ] && head -n 1 "$DDNS_DESTI"
+}
+
+# El token guardado se puede mandar a donde apunta la configuración actual
+fnc_ddns_desti_ok() {
+	local d
+	d=$(fnc_ddns_desti_token)
+	[ -n "$d" ] && [ "$d" = "$(fnc_ddns_desti_actual)" ]
+}
+
 # Texto sin codificar de un valor %XX
 fnc_ddns_decodifica() {
 	printf '%b' "${1//%/\\x}"
@@ -198,14 +224,17 @@ fnc_ddns_falta() {
 		[ -n "${DDNS[SERVIDOR]}" ] || { echo "falta el servidor del proveedor"; return; }
 		[ -n "${DDNS[USUARI]}" ] || { echo "falta el usuario"; return; }
 	fi
+	fnc_ddns_desti_ok || echo "$(fnc_ddns_text_desti)"
+}
+
+fnc_ddns_text_desti() {
+	echo "el token guardado es de otro proveedor, servidor o usuario (¿configuración importada o editada?): vuelve a escribir el token o la contraseña"
 }
 
 fnc_ddns_guardar() {
-	local parell clau v token="" nou_token=0 d abans
+	local parell clau v token="" nou_token=0 d
 	[ $# -gt 0 ] || { echo "Error: falta clave=valor (claves: ${DDNS_CLAUS,,} token)"; return 1; }
 	fnc_ddns_llegir_conf
-	# Proveedor, servidor y usuario a los que pertenece el token guardado
-	abans="${DDNS[PROVEIDOR]}|${DDNS[SERVIDOR]}|${DDNS[USUARI]}"
 	for parell in "$@"; do
 		[[ "$parell" == *=* ]] || { echo "Error: '$parell' no es clave=valor"; return 1; }
 		clau=${parell%%=*}; v=${parell#*=}
@@ -240,14 +269,18 @@ fnc_ddns_guardar() {
 	fi
 	# El token / contraseña guardado solo se manda a quien pertenece: si cambia el
 	# proveedor, el servidor o el usuario hay que volver a escribirlo (si no, se
-	# podría enviar a un servidor cualquiera sin conocerlo)
-	if [ "$nou_token" = 0 ] && fnc_ddns_te_token && [ "$abans" != "${DDNS[PROVEIDOR]}|${DDNS[SERVIDOR]}|${DDNS[USUARI]}" ]; then
+	# podría enviar a un servidor cualquiera sin conocerlo). Se compara con el
+	# destino guardado junto al token, no con ddns.conf (que puede venir de un
+	# paquete importado)
+	if [ "$nou_token" = 0 ] && fnc_ddns_te_token && ! fnc_ddns_desti_ok; then
 		echo "Error: al cambiar el proveedor, el servidor o el usuario hay que volver a escribir el token o la contraseña"
 		return 1
 	fi
 	if [ "$nou_token" = 1 ]; then
-		(umask 077 && mkdir -p "$DDNS_DIR_SECRET" && printf '%s\n' "$token" > "$DDNS_TOKEN.tmp" && mv -f "$DDNS_TOKEN.tmp" "$DDNS_TOKEN")
-		chmod 700 "$DDNS_DIR_SECRET"; chmod 600 "$DDNS_TOKEN"
+		(umask 077 && mkdir -p "$DDNS_DIR_SECRET" && printf '%s\n' "$token" > "$DDNS_TOKEN.tmp" &&
+			fnc_ddns_desti_actual > "$DDNS_DESTI.tmp" &&
+			mv -f "$DDNS_TOKEN.tmp" "$DDNS_TOKEN" && mv -f "$DDNS_DESTI.tmp" "$DDNS_DESTI")
+		chmod 700 "$DDNS_DIR_SECRET"; chmod 600 "$DDNS_TOKEN" "$DDNS_DESTI"
 	fi
 	token=""
 	fnc_ddns_escriure_conf
@@ -367,11 +400,19 @@ fnc_ddns_text_dyndns2() {
 
 # actualitzar [auto]
 fnc_ddns_actualitzar() {
-	local mode="$1" falta ip ip_pub ant_t="" ant_ip="" ara url resp rc linia ok=1 msg codi
+	local mode="$1" falta ip ip_pub ant_t="" ant_ip="" ara url resp rc linia ok=1 msg codi token
 	fnc_ddns_llegir_conf
+	mkdir -p "$DDNS_DIR_DADES" /run/dvelazquez
+	# El token solo se manda a quien pertenece: si la configuración apunta a otro
+	# proveedor, servidor o usuario no se envía (se apunta el error y sale un
+	# evento la primera vez)
+	if fnc_ddns_te_token && ! fnc_ddns_desti_ok; then
+		fnc_ddns_apunta error "" "token sin enviar: $(fnc_ddns_text_desti)"
+		echo "Error: token sin enviar: $(fnc_ddns_text_desti)"
+		return 1
+	fi
 	falta=$(fnc_ddns_falta)
 	[ -n "$falta" ] && { echo "Error: $falta"; return 1; }
-	mkdir -p "$DDNS_DIR_DADES" /run/dvelazquez
 	exec 8> "$DDNS_BLOQUEIG"
 	flock -w 30 8 || { echo "Error: ya hay una actualización en curso"; return 1; }
 
@@ -398,10 +439,20 @@ fnc_ddns_actualitzar() {
 		fi
 	fi
 
-	# La URL (con el token) va por stdin a curl: no se ve en la lista de procesos
+	# La URL (con el token) va por stdin a curl: no se ve en la lista de procesos.
+	# Todo lo que va entre comillas en la configuración de curl (-K) se escapa
+	token=$(head -n 1 "$DDNS_TOKEN")
 	if [ "${DDNS[PROVEIDOR]}" = duckdns ]; then
-		url="$DDNS_URL_DUCKDNS?domains=${DDNS[DOMINIS]}&token=$(head -n 1 "$DDNS_TOKEN")&ip=$ip&verbose=true"
-		resp=$(printf 'url = "%s"\n' "$url" | curl -s --max-time 20 -A "DVelazquez/$VERSIO" -K - 2>&1)
+		# A DuckDNS solo se manda un token de DuckDNS (nunca una contraseña de dyndns2)
+		if ! [[ "$token" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]; then
+			token=""
+			fnc_ddns_apunta error "" "el token guardado no es un token de DuckDNS: vuelve a escribirlo"
+			echo "Error: el token guardado no es un token de DuckDNS: vuelve a escribirlo"
+			return 1
+		fi
+		url="$DDNS_URL_DUCKDNS?domains=${DDNS[DOMINIS]}&token=$token&ip=$ip&verbose=true"
+		token=""
+		resp=$(printf 'url = "%s"\n' "$(fnc_ddns_k "$url")" | curl -s --max-time 20 -A "DVelazquez/$VERSIO" -K - 2>&1)
 		rc=$?
 		url=""
 		if [ "$rc" != 0 ]; then
@@ -414,9 +465,10 @@ fnc_ddns_actualitzar() {
 		fi
 	else
 		url="$DDNS_ESQUEMA://${DDNS[SERVIDOR]}/nic/update?hostname=${DDNS[DOMINIS]}${ip:+&myip=$ip}"
-		resp=$(printf 'url = "%s"\nuser = "%s:%s"\n' "$url" "${DDNS[USUARI]}" "$(fnc_ddns_k "$(head -n 1 "$DDNS_TOKEN")")" |
+		resp=$(printf 'url = "%s"\nuser = "%s:%s"\n' "$(fnc_ddns_k "$url")" "$(fnc_ddns_k "${DDNS[USUARI]}")" "$(fnc_ddns_k "$token")" |
 			curl -s --max-time 20 -A "DVelazquez/$VERSIO router" -K - 2>&1)
 		rc=$?
+		token=""
 		if [ "$rc" != 0 ]; then
 			ok=0; msg="no se ha podido conectar con ${DDNS[SERVIDOR]} (curl $rc)"
 		else

@@ -2174,7 +2174,8 @@ comprova "DNS local: no se puede bloquear un nombre del dominio local" grep -q '
 comprova_no "DNS local: nada de lo rechazado ha llegado a dns.conf" bash -c "grep -v '^#' '$DVELAZQUEZ/scripts/gestio/dns.conf' | grep -qE ';|reboot|:tot|desconeguda|http:|espacio|99999|redirigir'"
 
 # Activar con el DNS de Internet simulado y las listas de pruebas
-r=$(cli gestio dns guardar "servidors=203.0.113.1#5300" domini=lan bloqueig=1 resposta=nul registre=1 llistes=oisd-small,urlhaus vlans=)
+# (la VLAN de pc1 es de confianza: los nombres que dan sus equipos por DHCP se publican)
+r=$(cli gestio dns guardar "servidors=203.0.113.1#5300" domini=lan bloqueig=1 resposta=nul registre=1 llistes=oisd-small,urlhaus vlans= "fiables=${D_IF1##*.}")
 comprova "DNS local: guardar la configuración" grep -q '^OK Configuración del DNS local guardada' <<< "$r"
 r=$(cli gestio dns activar)
 comprova "DNS local: activar" grep -q '^OK DNS local activado' <<< "$r"
@@ -2769,10 +2770,10 @@ rm -f "$TS/firma"; sqlite3 "$TS/dvelazquez.db" "ALTER TABLE dhcp_reserva ADD COL
 comprova "importar: base de datos con expresiones en el esquema (CHECK) rechazada" grep -q 'esquema que no es de DVelázquez' <<< "$(cli config importar comprovar /tmp/proves-seg-mod.tgz)"
 rm -rf "$TS" /tmp/proves-seg-mod.tgz $PAQ_S
 # DNS dinámico: el token guardado no se puede mandar a otro servidor
-DD_CONF="$DVELAZQUEZ/scripts/gestio/ddns.conf"; cp -a "$DD_CONF" /tmp/proves-ddns.conf; [ -e /etc/dvelazquez/ddns/token ] && cp -a /etc/dvelazquez/ddns/token /tmp/proves-ddns.token
+DD_CONF="$DVELAZQUEZ/scripts/gestio/ddns.conf"; cp -a "$DD_CONF" /tmp/proves-ddns.conf; rm -rf /tmp/proves-ddns.secret; [ -d /etc/dvelazquez/ddns ] && cp -a /etc/dvelazquez/ddns /tmp/proves-ddns.secret
 cli gestio ddns guardar proveidor=duckdns dominis=segtest token=11111111-2222-3333-4444-555555555555 >/dev/null
 comprova "DDNS: cambiar a otro servidor sin volver a escribir el token se rechaza" grep -q 'hay que volver a escribir el token' <<< "$(cli gestio ddns guardar proveidor=dyndns2 servidor=evil.example usuari=x dominis=a.example.com)"
-cp -a /tmp/proves-ddns.conf "$DD_CONF"; rm -f /etc/dvelazquez/ddns/token; [ -e /tmp/proves-ddns.token ] && mv /tmp/proves-ddns.token /etc/dvelazquez/ddns/token; rm -f /tmp/proves-ddns.conf
+cp -a /tmp/proves-ddns.conf "$DD_CONF"; rm -rf /etc/dvelazquez/ddns; [ -d /tmp/proves-ddns.secret ] && mv /tmp/proves-ddns.secret /etc/dvelazquez/ddns; rm -f /tmp/proves-ddns.conf
 cli gestio ddns aplicar >/dev/null 2>&1
 # Listas propias del DNS: nada de IPs ni de la red local
 comprova "DNS: lista propia con IP rechazada (SSRF)" grep -q '^Error' <<< "$(cli gestio dns url afegir https://10.0.1.1/lista.txt)"
@@ -2899,6 +2900,167 @@ r=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' -b "$(sessio "$AUTH")
 comprova "VPN: admin sí puede cambiar la clave del cliente" bash -c "grep -q '^303 .*client=seg8s' <<< \"\$1\" && [ \"\$(echo 'gestio vpn clients' | nc -U $SOCK | awk -F'|' '\$1 == \"seg8s\" {print \$3}')\" = '$K8' ]" _ "$r"
 cli gestio vpn client esborrar seg8s >/dev/null 2>&1; cli gestio vpn client esborrar seg8s2 >/dev/null 2>&1
 htpasswd -D "$DVELAZQUEZ/auth/dvelazquez.htpasswd" "$S_USR" >/dev/null 2>&1
+######################################################################
+seccio "8t. Servicios: DDNS, nombres DNS, VPN, alertas, equipos e instalador"
+######################################################################
+# Se guarda todo lo que se toca y se deja como estaba al final
+for m in wan lan enrutar; do [ "$(cli $m estat | head -1)" = ACTIVAT ] || cli $m iniciar >/dev/null 2>&1; done
+T_BAK=$(mktemp -d)
+T_DB="$DVELAZQUEZ/scripts/bd/dvelazquez.db"
+T_ESDEV=/var/lib/dvelazquez/esdeveniments
+for f in ddns.conf dns.conf vpn.conf; do cp -a "$DVELAZQUEZ/scripts/gestio/$f" "$T_BAK/$f"; done
+[ -d /etc/dvelazquez/ddns ] && cp -a /etc/dvelazquez/ddns "$T_BAK/ddns-secret"
+[ -d /var/lib/dvelazquez/ddns ] && cp -a /var/lib/dvelazquez/ddns "$T_BAK/ddns-dades"
+[ -f "$T_ESDEV" ] && cp -a "$T_ESDEV" "$T_BAK/esdeveniments"
+T_DHCP=$(sqlite3 "$T_DB" ".mode insert dhcp" "SELECT * FROM dhcp;"; sqlite3 "$T_DB" ".mode insert dhcp_reserva" "SELECT * FROM dhcp_reserva;")
+t_enc() { printf '%s' "$1" | od -An -tx1 | tr -d ' \n' | sed 's/../%&/g'; }
+t_ev_n() { grep -c -- "$1" "$T_ESDEV" 2>/dev/null || true; }
+
+# DNS dinámico: el token queda ligado a proveedor|servidor|usuario
+cli gestio ddns desactivar >/dev/null 2>&1
+rm -rf /etc/dvelazquez/ddns /var/lib/dvelazquez/ddns
+r=$(cli gestio ddns guardar proveidor=duckdns dominis=proves8t "token=$(t_enc 11111111-2222-3333-4444-555555555555)")
+comprova "DDNS: al guardar el token se guarda su destino (duckdns, solo root)" bash -c "grep -q '^OK' <<< \"\$1\" && [ \"\$(cat /etc/dvelazquez/ddns/desti)\" = 'duckdns||' ] && [ \"\$(stat -c '%U %a' /etc/dvelazquez/ddns/desti)\" = 'root 600' ]" _ "$r"
+# Lo que haría un paquete importado (o editar ddns.conf a mano): otro servidor y usuario
+sed -i -e 's/^DDNS_PROVEIDOR=.*/DDNS_PROVEIDOR=dyndns2/' -e 's/^DDNS_SERVIDOR=.*/DDNS_SERVIDOR=evil.example/' \
+	-e 's/^DDNS_USUARI=.*/DDNS_USUARI=x/' -e 's/^DDNS_DOMINIS=.*/DDNS_DOMINIS=a.example.com/' "$DVELAZQUEZ/scripts/gestio/ddns.conf"
+n_ev=$(t_ev_n '|ddns|error|DNS dinámico: falla la actualización')
+r=$(cli gestio ddns actualitzar)
+comprova "DDNS: ddns.conf cambiado a otro servidor → no manda el token (error claro y evento)" bash -c "grep -q '^Error: token sin enviar: el token guardado es de otro proveedor' <<< \"\$1\" && [ \"\$(grep -c '|ddns|error|DNS dinámico: falla la actualización' $T_ESDEV)\" -gt $n_ev ] && grep -q '|error||token sin enviar' /var/lib/dvelazquez/ddns/darrera" _ "$r"
+comprova "DDNS: tampoco arranca el temporizador y el estado dice qué falta" bash -c "grep -q '^Error: no se puede activar: el token guardado es de otro' <<< \"\$(echo 'gestio ddns activar' | nc -U /run/dvelazquez-srv/ordres.sock)\" && grep -q '^falta|el token guardado es de otro' <<< \"\$(echo 'gestio ddns estat' | nc -U /run/dvelazquez-srv/ordres.sock)\""
+comprova "DDNS: guardar otra cosa sin volver a escribir el token se rechaza" grep -q 'hay que volver a escribir el token' <<< "$(cli gestio ddns guardar interval=7)"
+r=$(cli gestio ddns guardar "token=$(t_enc 'pa"s\w')")
+comprova "DDNS: con el token escrito de nuevo, el destino pasa a ser el nuevo" bash -c "grep -q '^OK' <<< \"\$1\" && [ \"\$(cat /etc/dvelazquez/ddns/desti)\" = 'dyndns2|evil.example|x' ]" _ "$r"
+# Una contraseña de dyndns2 nunca va a DuckDNS
+sed -i -e 's/^DDNS_PROVEIDOR=.*/DDNS_PROVEIDOR=duckdns/' -e 's/^DDNS_DOMINIS=.*/DDNS_DOMINIS=proves8t/' "$DVELAZQUEZ/scripts/gestio/ddns.conf"
+comprova "DDNS: la contraseña de dyndns2 no se manda a DuckDNS" grep -q '^Error: token sin enviar' <<< "$(cli gestio ddns actualitzar)"
+echo 'duckdns||' > /etc/dvelazquez/ddns/desti
+comprova "DDNS: a DuckDNS solo va un token con su formato" grep -q '^Error: el token guardado no es un token de DuckDNS' <<< "$(cli gestio ddns actualitzar)"
+cli gestio ddns aturar >/dev/null 2>&1
+install -m 644 "$T_BAK/ddns.conf" "$DVELAZQUEZ/scripts/gestio/ddns.conf"
+rm -rf /etc/dvelazquez/ddns /var/lib/dvelazquez/ddns
+[ -d "$T_BAK/ddns-secret" ] && cp -a "$T_BAK/ddns-secret" /etc/dvelazquez/ddns
+[ -d "$T_BAK/ddns-dades" ] && cp -a "$T_BAK/ddns-dades" /var/lib/dvelazquez/ddns
+
+# Dominio local: solo sufijos privados
+cli gestio dns desactivar >/dev/null 2>&1
+for d in com example.com local fabrica.local lan.com arpa; do
+	comprova "DNS local: dominio $d rechazado" grep -q '^Error: domini: dominio local no válido: solo dominios privados' <<< "$(cli gestio dns guardar "domini=$d")"
+done
+for d in fabrica.lan home.arpa casa.internal localdomain; do
+	comprova "DNS local: dominio $d aceptado" grep -q '^OK' <<< "$(cli gestio dns guardar "domini=$d")"
+done
+comprova "DNS local: el de fábrica (lan) sigue valiendo y FIABLES de fábrica = VLAN 1" bash -c "grep -q '^OK' <<< \"\$(echo 'gestio dns guardar domini=lan' | nc -U /run/dvelazquez-srv/ordres.sock)\" && grep -qx 'DNS_DOMINI=lan' '$DVELAZQUEZ/scripts/config/fabrica/dns.conf' && grep -qx 'fiables|1' <<< \"\$(echo 'gestio dns mostrar' | nc -U /run/dvelazquez-srv/ordres.sock)\""
+comprova "DNS local: FIABLES no válido rechazado" grep -q '^Error: fiables' <<< "$(cli gestio dns guardar fiables=0,5000)"
+
+# DNS local: no arranca si otro programa tiene el puerto 53 de una IP del router (y no se guarda)
+T_GW=$(cli gestio dns vlans | awk -F'|' '$5 != "-" && $6 == 1 {print $2; exit}')
+if [ -n "$T_GW" ]; then
+	python3 -c 'import socket, sys, time; s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind((sys.argv[1], 53)); time.sleep(20)' "$T_GW" >/dev/null 2>&1 &
+	T_PY=$!; sleep 1
+	r=$(cli gestio dns activar)
+	comprova "DNS local: puerto 53 de $T_GW ocupado → Error y dns.conf sin activar" bash -c "grep -q '^Error: no se puede activar: el puerto 53 de $T_GW ya lo usa otro programa' <<< \"\$1\" && grep -qx 'DNS_ACTIU=0' '$DVELAZQUEZ/scripts/gestio/dns.conf'" _ "$r"
+	kill "$T_PY" 2>/dev/null; wait "$T_PY" 2>/dev/null
+fi
+
+# Nombres locales: el nombre que dice un equipo solo se publica desde las VLANs de confianza
+cli gestio dns guardar "servidors=192.168.77.53" fiables=1 >/dev/null
+cli gestio dns activar >/dev/null
+T_IF1=$(cli gestio dns vlans | awk -F'|' '$1 ~ /\.1$/ && $5 != "-" && $6 == 1 {print $1 "|" $2; exit}')
+T_IFN=$(cli gestio dns vlans | awk -F'|' '$1 !~ /\.1$/ && $5 != "-" && $6 == 1 {print $1 "|" $2; exit}')
+if [ -n "$T_IF1" ] && [ -n "$T_IFN" ]; then
+	T_P1=${T_IF1#*|}; T_P1=${T_P1%.*}; T_PN=${T_IFN#*|}; T_PN=${T_PN%.*}
+	cli lan dhcp reservar 02:00:00:8b:00:01 "$T_P1.95" camara8t >/dev/null
+	T_DD="$DVELAZQUEZ/scripts/gestio/dns_dhcp"
+	"$T_DD" add 02:00:00:8b:00:02 "$T_PN.96" intrus8t
+	comprova "nombres: una concesión de una VLAN que no es de confianza (${T_IFN%|*}) no se publica" bash -c "! grep -q 'intrus8t' <<< \"\$1\"" _ "$(cli gestio dns noms)"
+	"$T_DD" del 02:00:00:8b:00:02 "$T_PN.96" intrus8t
+	"$T_DD" add 02:00:00:8b:00:03 "$T_PN.97" camara8t
+	comprova "nombres: un equipo de otra VLAN no le quita el nombre a una reserva" bash -c "[ \"\$(grep -c '|camara8t\.lan$' <<< \"\$1\")\" = 1 ] && grep -qx '$T_P1.95|camara8t.lan' <<< \"\$1\"" _ "$(cli gestio dns noms)"
+	"$T_DD" del 02:00:00:8b:00:03 "$T_PN.97" camara8t
+	"$T_DD" add 02:00:00:8b:00:04 "$T_P1.98" camara8t
+	comprova "nombres: ni uno de la VLAN de confianza" bash -c "[ \"\$(grep -c '|camara8t\.lan$' <<< \"\$1\")\" = 1 ] && grep -qx '$T_P1.95|camara8t.lan' <<< \"\$1\"" _ "$(cli gestio dns noms)"
+	"$T_DD" del 02:00:00:8b:00:04 "$T_P1.98" camara8t
+	"$T_DD" add 02:00:00:8b:00:05 "$T_P1.99" propi8t
+	comprova "nombres: una concesión de la VLAN de confianza (${T_IF1%|*}) sí se publica" grep -qx "$T_P1.99|propi8t.lan" <<< "$(cli gestio dns noms)"
+	"$T_DD" del 02:00:00:8b:00:05 "$T_P1.99" propi8t
+fi
+
+# VPN: las redes remotas de un cliente no pueden tapar el DNS ni la puerta de enlace de la WAN
+cli gestio vpn desactivar >/dev/null 2>&1
+r=$(cli gestio vpn client afegir nom=t8dns remotes=192.168.77.0/24)
+comprova "VPN: red remota con el DNS de Internet del DNS local (192.168.77.53) rechazada" bash -c "grep -q 'contiene 192.168.77.53 (DNS de Internet del DNS local)' <<< \"\$1\" && ! grep -q '^VPN_CLIENT=t8dns|' '$DVELAZQUEZ/scripts/gestio/vpn.conf'" _ "$r"
+comprova "VPN: red remota que no tapa nada aceptada" grep -q '^OK' <<< "$(cli gestio vpn client afegir nom=t8rem remotes=192.168.79.0/24)"
+cli gestio vpn activar >/dev/null
+comprova "VPN: la ruta a la red remota va con métrica alta (9000)" bash -c "ip -4 route show dev wg0 | grep -q '^192.168.79.0/24 .*metric 9000'"
+cp -a "$DVELAZQUEZ/scripts/gestio/vpn.conf" "$T_BAK/vpn-actiu.conf"
+r=$(cli gestio vpn guardar port=53)
+comprova "VPN: guardar port=53 con el DNS local en marcha → Error, vpn.conf sin cambios y la VPN sigue" bash -c "grep -q '^Error: no se guarda: el puerto UDP 53 ya lo usa otro programa' <<< \"\$1\" && cmp -s '$DVELAZQUEZ/scripts/gestio/vpn.conf' '$T_BAK/vpn-actiu.conf' && wg show wg0 listen-port | grep -qx 51820" _ "$r"
+# El DNS de Internet pasa a estar en la red remota: al aplicar, ese cliente no se conecta
+cli gestio dns guardar "servidors=192.168.79.53" >/dev/null
+n_ev=$(t_ev_n '|vpn|avis|VPN: el cliente t8rem no se conecta')
+r=$(cli gestio vpn aplicar)
+comprova "VPN: al aplicar, un cliente cuya red tapa el DNS se queda fuera con aviso y evento" bash -c "grep -q '^Aviso: el cliente t8rem no se conecta: la red 192.168.79.0/24 contiene 192.168.79.53' <<< \"\$1\" && ! wg show wg0 allowed-ips | grep -q '192.168.79.0/24' && ! ip -4 route show dev wg0 | grep -q 192.168.79.0 && [ \"\$(grep -c '|vpn|avis|VPN: el cliente t8rem no se conecta' $T_ESDEV)\" -gt $n_ev ] && grep -q '^VPN_CLIENT=t8rem|.*|1|router$' '$DVELAZQUEZ/scripts/gestio/vpn.conf'" _ "$r"
+cli gestio vpn desactivar >/dev/null 2>&1
+cli gestio vpn client esborrar t8rem >/dev/null 2>&1
+
+# Alertas: vaciar la cola espera a que acabe la ronda de envío (mismo bloqueo)
+mkdir -p /run/dvelazquez
+flock /run/dvelazquez/alertes.lock sleep 3 &
+T_FL=$!; sleep 0.5
+t0=$(date +%s); cli gestio alertes cua buidar >/dev/null; t1=$(date +%s)
+comprova "alertas: «vaciar cola» espera al bloqueo de la ronda" test $((t1 - t0)) -ge 2
+wait "$T_FL" 2>/dev/null
+
+# Equipos: inundación de MAC (fuentes simuladas, inventario en una carpeta aparte)
+T_EQ=$(mktemp -d)
+t_flood() {
+	bash -c 'source "$1/scripts/utils/variables.conf"; source "$DIR_SCRIPTS/utils/utils"
+		EQUIPS_DIR="$2"; EQUIPS_BLOQUEIG="$2/lock"; source "$DIR_SCRIPTS/monitor/monitor_equips"; ESDEV_FITXER="$2/esdev"
+		fnc_equips_font_neigh() { :; }; fnc_equips_font_leases() { :; }; fnc_equips_font_reserves() { :; }
+		fnc_equips_font_fdb() { local i; for ((i = 0; i < $3; i++)); do printf "02:f1:00:00:%02x:%02x dev port3 vlan 3 master br0\n" $((i / 256)) $((i % 256)); done; }
+		fnc_equips_recollir' _ "$DVELAZQUEZ" "$T_EQ" "$1"
+}
+t_flood 0 >/dev/null; t_flood 2 >/dev/null
+r=$(t_flood 300)
+comprova "equipos: 298 MAC nuevas en una VLAN → no se añaden (posible inundación)" bash -c "grep -q ', 0 nuevo(s), 298 sin añadir (posible inundación de MAC)' <<< \"\$1\" && [ \"\$(sqlite3 '$T_EQ/equips.db' 'SELECT COUNT(*) FROM equip;')\" = 2 ]" _ "$r"
+t_flood 300 >/dev/null
+comprova "equipos: un solo evento de inundación (no uno por MAC ni uno por recogida)" bash -c "[ \"\$(grep -c '|equips|avis|Posible inundación de MAC en .*br0\.3.*: 298 equipos nuevos' '$T_EQ/esdev')\" = 1 ] && [ \"\$(grep -c 'Equipo nuevo' '$T_EQ/esdev')\" = 2 ]"
+sqlite3 "$T_EQ/equips.db" "UPDATE equip SET darrer = darrer - 40 * 86400;"
+r=$(t_flood 0)
+comprova "equipos: los sin aprobar que no se ven en 30 días se borran" bash -c "grep -q '2 sin aprobar borrado(s) por no verse en 30 día(s)' <<< \"\$1\" && [ \"\$(sqlite3 '$T_EQ/equips.db' 'SELECT COUNT(*) FROM equip;')\" = 0 ]" _ "$r"
+rm -rf "$T_EQ"
+
+# Instalador: lo que excluye el tar (nombres sin «./») y variables que se conservan
+T_IN=$(mktemp -d)
+mkdir -p "$T_IN/src/scripts/bd" "$T_IN/src/scripts/scr_x" "$T_IN/src/cgi-bin/lan/bak" "$T_IN/src/cgi-bin/scr_y"
+for f in scripts/bd/dvelazquez.db scripts/bd/dvelazquez.db-journal scripts/bd/lan_bd scripts/scr_x/a cgi-bin/lan/bak/l.cgi cgi-bin/lan/ok.cgi cgi-bin/scr_y/b; do echo x > "$T_IN/src/$f"; done
+L=$(bash -c 'eval "$(sed -n "/^fnc_tar_instalacio() {/,/^}/p" "$1/install/install_dvz")"; fnc_tar_instalacio "$2/src" cgi-bin scripts | tar -tf -' _ "$DVELAZQUEZ" "$T_IN")
+comprova "instalador: el tar no lleva la base de datos del repositorio ni copias antiguas" bash -c "grep -qx 'scripts/bd/lan_bd' <<< \"\$1\" && grep -qx 'cgi-bin/lan/ok.cgi' <<< \"\$1\" && ! grep -qE '^(scripts/bd/dvelazquez\.db|cgi-bin/lan/bak|cgi-bin/scr_|scripts/scr_)' <<< \"\$1\"" _ "$L"
+mkdir -p "$T_IN/desti/scripts/utils"
+printf 'X=1\nINTERFICIES_FISIQUES="wan0 port1 port2"\nINTERFICIES_RESERVADES="eth9"\n' > "$T_IN/desti/scripts/utils/variables.conf"
+r=$(bash -c 'eval "$(awk "/^fnc_vars_[a-z]*\\(\\) \\{/,/^}/" "$1/install/install_dvz")"; f="$2/desti/scripts/utils/variables.conf"
+	v=$(fnc_vars_conservades "$f"); cp "$1/scripts/utils/variables.conf" "$f"; sed -i "s/^INTERFICIES_\(FISIQUES\|RESERVADES\)=.*/INTERFICIES_\1=\"\"/" "$f"
+	fnc_vars_restaura "$f" "$v" >/dev/null; fnc_vars_reserva "$f" eth0 eth9 >/dev/null; grep "^INTERFICIES_" "$f"' _ "$DVELAZQUEZ" "$T_IN")
+comprova "instalador: reinstalar conserva INTERFICIES_FISIQUES y añade (sin repetir) a INTERFICIES_RESERVADES" bash -c "grep -qx 'INTERFICIES_FISIQUES=\"wan0 port1 port2\"' <<< \"\$1\" && grep -qx 'INTERFICIES_RESERVADES=\"eth9 eth0\"' <<< \"\$1\"" _ "$r"
+comprova "instalador: la instalación del laboratorio conserva INTERFICIES_FISIQUES" grep -qE '^INTERFICIES_FISIQUES="[^"]+"' "$DVELAZQUEZ/scripts/utils/variables.conf"
+rm -rf "$T_IN"
+if [ -f /etc/fail2ban/jail.d/dvelazquez.conf ]; then
+	comprova "fail2ban: la jaula usa los puertos configurados de la web" bash -c "source '$DVELAZQUEZ/install/install_variables.conf'; grep -qx \"port = \$APACHE_PORT_HTTP,\$APACHE_PORT_HTTPS\" /etc/fail2ban/jail.d/dvelazquez.conf"
+fi
+
+# Limpieza: todo como estaba
+cli gestio dns aturar >/dev/null 2>&1
+for f in dns.conf vpn.conf; do install -m 644 "$T_BAK/$f" "$DVELAZQUEZ/scripts/gestio/$f"; done
+sqlite3 "$T_DB" "DELETE FROM dhcp; DELETE FROM dhcp_reserva;"
+[ -n "$T_DHCP" ] && sqlite3 "$T_DB" <<< "$T_DHCP"
+cli lan dhcp aplicar >/dev/null 2>&1
+cli gestio dns aplicar >/dev/null 2>&1
+cli gestio vpn aplicar >/dev/null 2>&1
+cli gestio ddns aplicar >/dev/null 2>&1
+rm -f /etc/dvelazquez/wireguard/clients/t8*.key /etc/dvelazquez/wireguard/clients/t8*.psk
+if [ -f "$T_BAK/esdeveniments" ]; then cp -a "$T_BAK/esdeveniments" "$T_ESDEV"; else rm -f "$T_ESDEV"; fi
+rm -rf "$T_BAK"
 
 ######################################################################
 seccio "9. Reiniciar y detener"

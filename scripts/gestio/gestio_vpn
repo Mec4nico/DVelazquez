@@ -53,6 +53,9 @@ VPN_MAX_CLIENTS=250
 VPN_PORT_SRV=1234
 # Un cliente se considera conectado si ha hecho el saludo en los últimos 3 minutos
 VPN_CONNECTAT=180
+# Métrica de las rutas a las redes de detrás de los clientes: alta, para que
+# nunca ganen a una ruta de la WAN
+VPN_METRICA=9000
 
 # Clave de WireGuard: 32 bytes en base64 (44 caracteres, acaba en =)
 VPN_REGEX_CLAU='^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$'
@@ -344,9 +347,86 @@ fnc_vpn_tipus_ip() {
 	fi
 }
 
+# IPs que el router necesita para salir a Internet y que nunca pueden ir por
+# la VPN: ip|qué es. Los DNS de Internet del DNS local (dns.conf), el DNS y la
+# puerta de enlace de la WAN (wan.conf) y los que ha dado el DHCP de la WAN
+fnc_vpn_ips_critiques() {
+	local s w ip
+	{
+		s=$(sed -n 's/^DNS_SERVIDORS=//p' "$DIR_SCRIPTS/gestio/dns.conf" 2>/dev/null | tail -n 1)
+		for ip in ${s//,/ }; do echo "${ip%%#*}|DNS de Internet del DNS local"; done
+		echo "$(fnc_vpn_wan_conf DNS)|DNS de la WAN"
+		echo "$(fnc_vpn_wan_conf PE)|puerta de enlace de la WAN"
+		w=$(fnc_vpn_wan_conf INT)
+		if [[ "$w" =~ ^[A-Za-z0-9._-]{1,15}$ ]]; then
+			for ip in $(command ip -4 route show default dev "$w" 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "via") print $(i + 1)}'); do
+				echo "$ip|puerta de enlace de la WAN"
+			done
+			for ip in $(timeout 3 resolvectl dns "$w" 2>/dev/null | sed 's/^[^:]*://'); do
+				echo "$ip|DNS de la WAN (DHCP)"
+			done
+			if command -v dhcpcd >/dev/null 2>&1; then
+				timeout 3 dhcpcd -4 -U "$w" 2>/dev/null | tr -d "'\"" | awk -F= '
+					$1 == "domain_name_servers" { n = split($2, a, " "); for (i = 1; i <= n; i++) print a[i] "|DNS de la WAN (DHCP)" }
+					$1 == "routers" { n = split($2, a, " "); for (i = 1; i <= n; i++) print a[i] "|puerta de enlace de la WAN (DHCP)" }'
+			fi
+		fi
+	} | while IFS='|' read -r ip s; do
+		fnc_valida_ip "$ip" && echo "$ip|$s"
+	done | awk -F'|' '!vist[$1]++'
+}
+
+# ¿Alguna de las redes $1 (separadas por comas) contiene una IP de $2 (salida de
+# fnc_vpn_ips_critiques)? Escribe la primera y devuelve 0
+fnc_vpn_remotes_critiques() {
+	local x ip d
+	for x in ${1//,/ }; do
+		while IFS='|' read -r ip d; do
+			[ -n "$ip" ] || continue
+			fnc_vpn_solapen "$x" "$ip/32" && { echo "la red $x contiene $ip ($d): el router dejaría de llegar a ella por la WAN"; return 0; }
+		done <<< "$2"
+	done
+	return 1
+}
+
+# Clientes activos cuyas redes remotas contienen una IP que el router necesita
+# para salir a Internet: no se conectan (se desactivan solo en memoria, no en
+# vpn.conf), con un aviso y un evento. Al arrancar o al aplicar cambios
+fnc_vpn_omet_critics() {
+	local i e crit
+	local -A c=()
+	crit=$(fnc_vpn_ips_critiques)
+	[ -n "$crit" ] || return 0
+	for i in "${!VPN_CL[@]}"; do
+		fnc_vpn_parse "${VPN_CL[$i]}" c
+		[ "${c[actiu]}" = 1 ] && [ -n "${c[remotes]}" ] || continue
+		e=$(fnc_vpn_remotes_critiques "${c[remotes]}" "$crit") || continue
+		c[actiu]=0
+		VPN_CL[$i]=$(fnc_vpn_linia c)
+		echo "Aviso: el cliente ${c[nom]} no se conecta: $e"
+		fnc_esdeveniment vpn avis "VPN: el cliente ${c[nom]} no se conecta: $e"
+	done
+	return 0
+}
+
+# ¿El puerto UDP $1 lo usa otro programa (no la VPN en marcha)? Escribe el
+# motivo y devuelve 0 si está ocupado
+fnc_vpn_port_ocupat() {
+	local ifc propi="" vius
+	ifc=$(fnc_vpn_if_actiu) && propi=$(command wg show "$ifc" listen-port 2>/dev/null)
+	[ "$propi" = "$1" ] && return 1
+	vius=$(command ss -Hulpn "sport = :$1" 2>/dev/null)
+	[ -n "$vius" ] || return 1
+	echo "el puerto UDP $1 ya lo usa otro programa$(grep -o 'users:(("[^"]*"' <<< "$vius" | head -n 1 | cut -d'"' -f2 | sed 's/^/: /')"
+	return 0
+}
+
 # Comprueba que todo encaje (red de la VPN, IPs y redes de los clientes).
-# Escribe una línea "Error: ..." por problema
+# Escribe una línea "Error: ..." por problema. $1: cliente (o * todos) cuyas
+# redes remotas tampoco pueden contener las IPs que el router necesita para
+# salir a Internet (DNS, puerta de enlace)
 fnc_vpn_comprova() {
+	local critic="$1" crit="" e
 	# Redes de la WAN (una red remota no puede tapar la salida a Internet)
 	local wan_xarxes a2
 	for a2 in $(command ip -4 -o addr show dev "$(fnc_interface_wan)" 2>/dev/null | awk '{print $4}'); do
@@ -356,6 +436,7 @@ fnc_vpn_comprova() {
 	local -a rem=() vlans=()
 	local -A c=()
 	fnc_vpn_xarxa
+	[ -n "$critic" ] && crit=$(fnc_vpn_ips_critiques)
 	mapfile -t vlans < <(fnc_vpn_vlans)
 	for a in "${vlans[@]}"; do
 		IFS='|' read -r i x nom <<< "$a"
@@ -372,6 +453,9 @@ fnc_vpn_comprova() {
 		[[ "$ips" == *" ${c[ip]} "* ]] && echo "Error: la IP ${c[ip]} está repetida (cliente ${c[nom]})"
 		[[ "$claus" == *" ${c[clau]} "* ]] && echo "Error: el cliente ${c[nom]} tiene la misma clave pública que otro"
 		noms+="${c[nom]} "; ips+="${c[ip]} "; claus+="${c[clau]} "
+		if [ -n "$crit" ] && [ -n "${c[remotes]}" ] && { [ "$critic" = "*" ] || [ "$critic" = "${c[nom]}" ]; }; then
+			e=$(fnc_vpn_remotes_critiques "${c[remotes]}" "$crit") && echo "Error: cliente ${c[nom]}: $e"
+		fi
 		for x in ${c[remotes]//,/ }; do
 			fnc_vpn_solapen "$x" "${VPN[XARXA]}" && echo "Error: la red $x (detrás de ${c[nom]}) se solapa con la de la VPN"
 			for a in "${vlans[@]}"; do
@@ -462,7 +546,7 @@ fnc_vpn_rutes() {
 		fnc_vpn_parse "$l" c
 		[ "${c[actiu]}" = 1 ] || continue
 		for r in ${c[remotes]//,/ }; do
-			ip route replace "$r" dev "$ifc"
+			ip route replace "$r" dev "$ifc" metric "$VPN_METRICA"
 		done
 	done
 }
@@ -585,6 +669,8 @@ fnc_vpn_aplicar() {
 		head -n 5 <<< "$err"
 		return 1
 	fi
+	# Un cliente cuyas redes tapan el DNS o la puerta de enlace de la WAN no se conecta
+	fnc_vpn_omet_critics
 	ifc=${VPN[INTERFICIE]}
 	if command ip link show "$ifc" &>/dev/null; then
 		echo "Error: ya hay una interfaz $ifc que no es de DVelázquez: pon otro nombre a la interfaz de la VPN"
@@ -638,6 +724,7 @@ fnc_vpn_sincronitza() {
 		fnc_vpn_aplicar
 		return
 	fi
+	fnc_vpn_omet_critics
 	for l in "${VPN_CL[@]}"; do
 		fnc_vpn_parse "$l" c
 		[ "${c[actiu]}" = 1 ] || continue
@@ -697,10 +784,16 @@ fnc_vpn_guardar() {
 		head -n 5 <<< "$err"
 		return 1
 	fi
+	# Antes de escribir nada: el puerto no lo puede tener otro programa (p. ej. el
+	# DNS local en el 53); si no, la VPN se pararía y no volvería a arrancar
+	if [ "${VPN[ACTIU]}" = 1 ] && command ip link show br0 &>/dev/null && err=$(fnc_vpn_port_ocupat "${VPN[PORT]}"); then
+		echo "Error: no se guarda: $err"
+		return 1
+	fi
 	fnc_vpn_escriure_conf
 	echo "OK Configuración de la VPN guardada. Si has cambiado el puerto, la dirección pública, la red, el DNS o la MTU, vuelve a pasar la configuración a los clientes"
-	[ "${VPN[ACTIU]}" = 1 ] && fnc_vpn_aplicar
-	return 0
+	[ "${VPN[ACTIU]}" = 1 ] || return 0
+	fnc_vpn_aplicar
 }
 
 fnc_vpn_activar() {
@@ -710,6 +803,10 @@ fnc_vpn_activar() {
 		fnc_vpn_wg || { echo "Error: falta WireGuard (paquete wireguard-tools): sudo apt install wireguard-tools"; return 1; }
 		err=$(fnc_vpn_comprova)
 		[ -n "$err" ] && { head -n 5 <<< "$err"; return 1; }
+		if command ip link show br0 &>/dev/null && err=$(fnc_vpn_port_ocupat "${VPN[PORT]}"); then
+			echo "Error: no se puede activar: $err"
+			return 1
+		fi
 	fi
 	VPN[ACTIU]=$1
 	fnc_vpn_escriure_conf
@@ -804,7 +901,7 @@ fnc_vpn_client_afegir() {
 	fi
 
 	VPN_CL+=("$(fnc_vpn_linia c)")
-	err=$(fnc_vpn_comprova)
+	err=$(fnc_vpn_comprova "${c[nom]}")
 	if [ -n "$err" ]; then
 		rm -f "$tmp_clau" "$tmp_psk"
 		head -n 5 <<< "$err"
@@ -836,7 +933,7 @@ fnc_vpn_client_modificar() {
 		fnc_vpn_wg && fnc_vpn_dir_claus || { echo "Error: falta WireGuard (paquete wireguard-tools)"; return 1; }
 	fi
 	VPN_CL[$i]=$(fnc_vpn_linia c)
-	err=$(fnc_vpn_comprova)
+	err=$(fnc_vpn_comprova "$nom")
 	[ -n "$err" ] && { head -n 5 <<< "$err"; return 1; }
 	if [ "${c[psk]}" = 1 ] && [ "$psk_antic" != 1 ]; then
 		fnc_vpn_genera_psk "$(fnc_vpn_fitxer_psk "$nom")"
@@ -1099,7 +1196,7 @@ fnc_vpn_requisits() {
 		echo "error|kernel|El núcleo de Linux no tiene el módulo wireguard (Ubuntu 24.04 lo trae de serie: revisa el núcleo instalado)."
 	fi
 	command -v qrencode >/dev/null 2>&1 || echo "avis|qr|Falta qrencode (sudo apt install qrencode): sin él no se pueden mostrar los códigos QR para el móvil."
-	err=$(fnc_vpn_comprova)
+	err=$(fnc_vpn_comprova "*")
 	if [ -n "$err" ]; then
 		while IFS= read -r e; do echo "error|solapa|${e#Error: }"; done <<< "$err"
 	fi
